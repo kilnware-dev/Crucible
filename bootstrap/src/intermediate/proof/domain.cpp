@@ -138,6 +138,8 @@ void Engine::check_scalar_lifetime(const State& state,const Value& pointer,Sourc
     if (!address.scalar_lifetime) return;
     if (address.kind!=AddressKind::Region) fail(span,"scalar object designation has no backing provenance");
     const auto& region=state.regions.at(address.region);
+    if (region.alive==Liveness::Live && region.typed_prefix && region.typed_prefix->generation==address.scalar_lifetime)
+        return;
     const auto found=region.scalar_lifetimes.find(address.scalar_origin);
     if (region.alive!=Liveness::Live || found==region.scalar_lifetimes.end() || found->second!=address.scalar_lifetime)
         fail(span,"memory access uses an invalidated lifetime of a scalar placement object");
@@ -145,11 +147,17 @@ void Engine::check_scalar_lifetime(const State& state,const Value& pointer,Sourc
 
 Value Engine::bind_scalar_lifetime(const State& state,Value pointer,Type type) const {
     auto& address=pointer.address;
-    if (address.scalar_lifetime || !scalar(type) || address.kind!=AddressKind::Region ||
-        address.sum_member || address.offset_symbol || !address.offset.exact()) return pointer;
+    if (address.scalar_lifetime || !scalar(type) || address.kind!=AddressKind::Region || address.sum_member) return pointer;
     const auto& region=state.regions.at(address.region);
     if (region.alive!=Liveness::Live) return pointer;
     const auto width=size(type);
+    if (region.typed_prefix && width && same_object_type(region.typed_prefix->type,type) &&
+        typed_prefix_covers(state,region,address,*width)) {
+        address.scalar_lifetime=region.typed_prefix->generation;
+        address.scalar_origin=address.offset.exact()?address.offset.low:0;
+        return pointer;
+    }
+    if (address.offset_symbol || !address.offset.exact()) return pointer;
     const auto last=width?add(address.offset.low,*width):std::optional<i64>{};
     if (!last) return pointer;
     auto containing=region.scalar_lifetimes.upper_bound(address.offset.low);
@@ -263,6 +271,9 @@ bool Engine::contextual(const Function& fn) const {
     });
 }
 void Engine::thread_access(State& state,Id id,bool write,SourceSpan span,bool lifetime) {
+    const auto access_kind=state.regions.at(id).kind;
+    if ((write || lifetime) && (access_kind==RegionKind::Parameter || access_kind==RegionKind::Global || access_kind==RegionKind::External))
+        state.quantified_read_ok=false;
     if (state.independent_library_globals && (write || lifetime) && state.regions.at(id).kind==RegionKind::Global) {
         if (state.regions.at(id).read_only)
             fail(span,"independent library entry cannot change immutable global storage or its lifetime");
@@ -365,6 +376,8 @@ void Engine::access(State& state, const Value& designation, Type type, bool writ
     const auto pointer=resolve_designation(state,designation,type);
     if (pointer.address.kind==AddressKind::Region) {
         thread_access(state,pointer.address.region,write,span);
+        if (state.quantified_read_input(pointer.address.region) && (!state.quantified_read_ok || write))
+            fail(span,"quantified input read requires unchanged incoming memory");
         // Field pointers do not outlive their complete object. Releases of
         // potentially aliased abstract roots remain caller requirements.
         const auto& designated=state.regions.at(pointer.address.region);
@@ -445,7 +458,12 @@ void Engine::access(State& state, const Value& designation, Type type, bool writ
                 region.parameter_typed_lifetime && region.alive==Liveness::Live && region.nullness==Nullness::NonNull &&
                 std::all_of(region.possible_releases.begin(),region.possible_releases.end(),[&](Id killed){
                     return state.disjoint.contains(pair(pointer.address.region,killed));});
-            if ((!state.infer_requirements && !established_loop_input) || !region.parameter || !same_object_type(region.object_type,type))
+            const bool quantified_member=!write && !state.loop_read_bounds.empty() &&
+                state.quantified_read_input(pointer.address.region) &&
+                std::all_of(region.possible_releases.begin(),region.possible_releases.end(),[&](Id killed) {
+                    return state.disjoint.contains(pair(pointer.address.region,killed));
+                });
+            if ((!state.infer_requirements && !established_loop_input && !quantified_member) || !region.parameter || !same_object_type(region.object_type,type))
                 fail(span,"cannot prove that the argument refers to a live '"+name+"' object");
             for (auto killed:region.possible_releases) if (!state.disjoint.contains(pair(pointer.address.region,killed))) {
                 state.require("distinct allocation identities: "+describe_region(state,killed)+" and "+describe_region(state,pointer.address.region),span);
@@ -491,7 +509,31 @@ void Engine::access(State& state, const Value& designation, Type type, bool writ
     }
     if (region.nullness == Nullness::Null && region.kind == RegionKind::Parameter)
         fail(span, "memory access on a path proven to contain a null pointer with no live region");
+    if (region.typed_prefix) {
+        const auto stride=size(region.typed_prefix->type);
+        if (region.alive!=Liveness::Live || region.nullness!=Nullness::NonNull ||
+            !stride || !same_object_type(region.typed_prefix->type,type) ||
+            !typed_prefix_covers(state,region,pointer.address,*width) ||
+            (*stride>1 && (!offset.exact() || pointer.address.offset_symbol || offset.low%*stride)))
+            fail(span,"access requires a live element of the proved typed prefix");
+        if (write?region.read_only:!region.readable) fail(span,"typed prefix access lacks the required storage permission");
+        for (const auto killed:region.possible_releases) if (!state.disjoint.contains(pair(pointer.address.region,killed))) {
+            if (!state.infer_requirements || region.kind!=RegionKind::Parameter || !region.parameter)
+                fail(span,"typed prefix access may use an invalidated allocation lifetime");
+            state.require("distinct allocation identities: "+describe_region(state,pointer.address.region)+" and "+
+                describe_region(state,killed),span);state.disjoint.insert(pair(pointer.address.region,killed));
+        }
+        return;
+    }
+    if (region.retired_typed_prefix) fail(span,"memory access uses an invalidated lifetime of a retired scalar prefix");
     if (region.kind == RegionKind::Parameter && !region.declared_bytes) {
+        // Independent input-lifetime inference never resurrects a retired
+        // slot or assumes access to a potentially overlapping old object.
+        for (const auto& [start,retired]:region.ended_objects) {
+            const auto finish=add(start,size(retired).value_or(0));
+            if (!finish || !offset.bounded() || !end || (offset.low<*finish && start<*end))
+                fail(span,"memory access uses an invalidated lifetime");
+        }
         if (loop_bound) {
             // This is a quantified incoming-state obligation, not a
             // fabricated allocation. Concrete call contexts have no
@@ -511,7 +553,12 @@ void Engine::access(State& state, const Value& designation, Type type, bool writ
             std::all_of(region.possible_releases.begin(),region.possible_releases.end(),[&](Id killed){
                 return state.disjoint.contains(pair(pointer.address.region,killed));}))
             return;
-        if (!state.infer_requirements || !region.parameter || (!end && !infer_symbolic)) fail(span, "caller has not established a live region");
+        const bool quantified_member=!write && !state.loop_read_bounds.empty() && region.parent &&
+            state.quantified_read_input(pointer.address.region) && offset.exact() && !pointer.address.offset_symbol &&
+            std::all_of(region.possible_releases.begin(),region.possible_releases.end(),[&](Id killed) {
+                return state.disjoint.contains(pair(pointer.address.region,killed));
+            });
+        if ((!state.infer_requirements && !quantified_member) || !region.parameter || (!end && !infer_symbolic)) fail(span, "caller has not established a live region");
         for (const auto killed : region.possible_releases) {
             if (state.disjoint.contains(pair(killed, pointer.address.region))) continue;
             state.require("distinct allocation identities: " + describe_region(state, killed) + " and " +
@@ -646,13 +693,14 @@ Value Engine::load(State& state, const Value& pointer, Type type, SourceSpan spa
     }
     access(state, pointer, type, false, span);
     auto& region = state.regions.at(pointer.address.region);
-    const bool initialized=region.initialized_all || (byte_type(type) && initialized_range(state,region,pointer.address,1));
+    const bool initialized=region.initialized_all || (region.typed_prefix && region.typed_prefix->initialized &&
+        same_object_type(region.typed_prefix->type,type)) || (byte_type(type) && initialized_range(state,region,pointer.address,1));
     if (pointer.address.offset_symbol) {
         if (auto at=region.symbolic_cells.find(pointer.address.offset_symbol);
             at!=region.symbolic_cells.end() && same_object_type(at->second.type,type)) {
             auto value=at->second.value; value.type=type; return value;
         }
-        if (!initialized && (region.kind!=RegionKind::Parameter || region.declared_bytes))
+        if (!initialized && (region.kind!=RegionKind::Parameter || region.declared_bytes || region.typed_prefix))
             fail(span,"load requires initialization of this symbolic object or byte");
     }
     if (pointer.address.offset.exact() && !pointer.address.offset_symbol) {
@@ -677,7 +725,8 @@ Value Engine::load(State& state, const Value& pointer, Type type, SourceSpan spa
             return state.remember(value);
         }
     }
-    if (!initialized && (region.kind != RegionKind::Parameter || region.declared_bytes)) {
+    if (!initialized && (region.kind != RegionKind::Parameter || region.declared_bytes || region.typed_prefix ||
+        (pointer.address.offset.exact() && region.objects.contains(pointer.address.offset.low)))) {
         const auto offsets=pointer.address.offset;
         // A variable byte index can read a set of initialized elements.
         // Establish every member of that bounded range; never infer that
@@ -708,8 +757,20 @@ Value Engine::load(State& state, const Value& pointer, Type type, SourceSpan spa
     // write clears the cell; actual calls check the required initialization.
     if (region.kind==RegionKind::Parameter && region.parent && region.parameter &&
         same_object_type(region.object_type,type) && pointer.address.offset.exact() &&
-        pointer.address.offset.low==0 && !pointer.address.offset_symbol && state.infer_requirements) {
+        pointer.address.offset.low==0 && !pointer.address.offset_symbol &&
+        (state.infer_requirements || (!state.loop_read_bounds.empty() && state.quantified_read_input(pointer.address.region)))) {
         auto value=symbolic_input(state,type,*region.parameter,region.parameter_path,span);
+        if (state.quantified_read_input(pointer.address.region)) {
+            if (value.address.kind==AddressKind::Region) {
+                auto& pointee=state.regions.at(value.address.region);
+                pointee.quantified_read_origin=true;pointee.read_only=true;
+            } else if (integer_width(builtin(type),program.target_layout.pointer_size) &&
+                state.interval(value).low_known && state.interval(value).low>=0) {
+                // A field value of this representative is fixed while
+                // proving its own nested read-only scan.
+                state.loop_read_bounds.insert(value.symbol);
+            }
+        }
         region.cells.insert_or_assign(0,Cell{type,value});
         return value;
     }
@@ -871,7 +932,7 @@ void Engine::invalidate(State& state, Id id, SourceSpan span) {
     auto& region = state.regions.at(id);
     if (region.alive == Liveness::Dead) fail(span, "lifetime already invalidated: " + describe_region(state, id));
     region.alive = Liveness::Dead;
-    region.scalar_lifetimes.clear();
+    region.scalar_lifetimes.clear();region.typed_prefix.reset();
     region.cells.clear(); region.symbolic_cells.clear(); region.objects.clear(); region.initialized_ranges.clear();
     if (region.kind == RegionKind::Parameter) {
         for (auto& [other_id, other] : state.regions)

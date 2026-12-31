@@ -179,6 +179,10 @@ private:
     bool covered(const State&, const Region&, const Address&, i64 width) const;
     std::optional<Id> inferred_loop_read_bound(const State&,const Region&,const Address&,i64 width) const;
     bool initialized_range(const State&,const Region&,const Address&,i64 width) const;
+    bool typed_prefix_covers(const State&, const Region&, const Address&, i64 width) const;
+    bool counted_extent_fits(const State&, const Region&, const Value& count, i64 stride) const;
+    bool counted_extent_equal(const State&, const Region::TypedPrefix&, const Value& byte_count) const;
+    void typed_prefix_transition(State&, const Value&, const Value& count, Type, bool begin, SourceSpan);
     void lifetime_transition(State&, Frame&, const Function::LifetimeTransition&);
     std::vector<Outcome> opaque_call(const Function&, State, const std::vector<Value>&, Id caller_frame, SourceSpan);
     void invalidate(State&, Id, SourceSpan);

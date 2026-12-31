@@ -179,7 +179,7 @@ void Engine::leave_frame(State& state, Id frame, Id caller, const Value& result,
                 state.effects.push_back("transfer failure payload ownership");
                 continue;
             }
-            if (!terminated && ((region.placement_object && region.alive==Liveness::Live) || region.declared_bytes || !region.objects.empty()))
+            if (!terminated && ((region.placement_object && region.alive==Liveness::Live) || region.declared_bytes || region.has_objects()))
                 undestroyed(span,state,id,"scope exit leaves a placement-constructed object alive");
             if (region.storage_frame==frame) region.storage_ended=true;
             end_stack(state,id,span);
@@ -220,14 +220,14 @@ void Engine::leave_frame(State& state, Id frame, Id caller, const Value& result,
                 for (const auto& [offset,child]:region.object_regions) reown(reown,child);
                 if (region.kind==RegionKind::Resource) state.effects.push_back("transfer ownership of " + describe_region(state,id));
                 if (region.declared_bytes) state.effects.push_back("transfer constructed byte lifetime obligation of " + describe_region(state,id));
-            } else if (region.declared_bytes || !region.objects.empty())
+            } else if (region.declared_bytes || region.has_objects())
                 undestroyed(span,state,id,"scope exit leaves constructed byte lifetimes undiscarded");
             else if (region.kind==RegionKind::Resource) fail(span,"scope exit leaves an owned resource unreleased: " + describe_region(state,id));
         }
     }
     const auto* exiting=call_stack.empty()?nullptr:program.find(call_stack.back());
     if (!state.running_program && !terminated && caller==0 && exiting && identifiers.find(exiting->name)=="main")
-        for (const auto& [id,region]:state.regions) if (region.declared_bytes || !region.objects.empty())
+        for (const auto& [id,region]:state.regions) if (region.declared_bytes || region.has_objects())
             undestroyed(span,state,id,"normal program boundary leaves a construction obligation outstanding");
     if (transferred->type.reference_access && transferred->address.kind == AddressKind::Region &&
         state.regions.at(transferred->address.region).alive == Liveness::Dead)
@@ -531,6 +531,7 @@ std::vector<Outcome> Engine::invoke(const Function& fn, State state, const std::
     Id caller_frame, SourceSpan call_span) {
     budget(call_span);
     if (fn.abstract_contract) {
+        state.quantified_read_ok=false;
         if (!fn.external || primitives.contains(fn.id.index()) || fn.blocks.empty())
             fail(call_span,"abstract foreign contract has a conflicting or incomplete model");
         // Pure scalar guards and explicitly modeled resource-local memory
@@ -1246,7 +1247,7 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
             !source->address.offset.exact() || source->address.offset.low!=0) return {};
         const auto& region=state.regions.at(source->address.region);
         if (region.kind!=RegionKind::Stack || region.alive!=Liveness::Live || region.storage_ended || region.parent || region.backing ||
-            region.placement_object || region.occupant || region.declared_bytes || region.discarded_range || !region.objects.empty() ||
+            region.placement_object || region.occupant || region.declared_bytes || region.discarded_range || region.has_objects() ||
             !region.fields.empty() || !region.object_regions.empty() || region.cells.size()!=1 || !region.cells.contains(0) ||
             !same_object_type(region.cells.at(0).type,ins.type) || !region.symbolic_cells.empty()) return {};
         stable_address_cells.insert(source->address.region);
@@ -1264,7 +1265,7 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
         const auto& r=state.regions.at(a.region);
         if (r.kind!=RegionKind::Stack || r.alive!=Liveness::Live || r.storage_ended || r.read_only ||
             !r.storage_frame || r.owner_frame!=r.storage_frame || r.parent || r.backing || r.placement_object ||
-            r.declared_bytes || r.discarded_range || r.occupant || !r.objects.empty() || !r.object_regions.empty() ||
+            r.declared_bytes || r.discarded_range || r.occupant || r.has_objects() || !r.object_regions.empty() ||
             !r.fields.empty() || state.pending_relinquish.contains(a.region) ||
             !same_object_type(r.object_type,type) || r.cells.size()!=1 || !r.cells.contains(0) ||
             !same_object_type(r.cells.at(0).type,type) ||
@@ -1465,7 +1466,7 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
                     auto& r=current.regions.at(a.region);
                     if (r.kind!=RegionKind::Stack || r.owner_frame!=frame.id || r.storage_frame!=frame.id ||
                         r.alive!=Liveness::Live || !scalar(r.object_type) || r.parent || r.backing || r.placement_object ||
-                        r.declared_bytes || r.discarded_range || r.occupant || !r.objects.empty() || !r.object_regions.empty() ||
+                        r.declared_bytes || r.discarded_range || r.occupant || r.has_objects() || !r.object_regions.empty() ||
                         current.pending_relinquish.contains(a.region)) return false;
                     r.storage_ended=true;
                     end_stack(current,a.region,event.span);
@@ -1481,12 +1482,18 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
                         args.push_back(std::move(value));
                     }
                     const auto* linear=linear_summary(*callee);
-                    const bool branching_readonly=readonly_helper(*callee) && !closed_scalar_function(*callee) &&
-                        (!linear || linear->writes_external);
+                    const bool branching_readonly=readonly_helper(*callee) && (!linear || linear->writes_external);
                     if (branching_readonly) {
                         auto outcomes=call(*callee,current,args,frame.id,ins.span);
                         if (outcomes.empty() || std::any_of(outcomes.begin(),outcomes.end(),[](const auto& result) {return result.terminated;}))
                             return false;
+                        if (outcomes.size()==1) {
+                            // Preserve exact value identity and relational
+                            // conditions for a single deterministic outcome.
+                            current=std::move(outcomes.front().state);
+                            assign(values,ins.result,std::move(outcomes.front().result));
+                            continue;
+                        }
                         // The effect check forbids all observable writes.
                         // Preserve the entry state, collect every path's
                         // requirements, and conservatively join only the
@@ -1494,6 +1501,7 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
                         const auto kind=builtin(ins.type);
                         auto joined=mathematical_range(outcomes.front().state,outcomes.front().result,kind,pointer_size);
                         for (const auto& result:outcomes) {
+                            current.quantified_read_ok &= result.state.quantified_read_ok;
                             const auto range=mathematical_range(result.state,result.result,kind,pointer_size);
                             joined.low=math_min(joined.low,range.low);joined.high=math_max(joined.high,range.high);
                             for (const auto& requirement:result.state.requirements)
@@ -1601,11 +1609,13 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
             for (auto& alternative:candidate_exits) {
                 alternative.state.infer_requirements=state.infer_requirements;
                 alternative.state.loop_read_bounds=state.loop_read_bounds;
+                alternative.state.quantified_read_ok &= induction.quantified_read_ok;
                 for (const auto& requirement:induction.requirement_origins)
                     alternative.state.require(requirement.message,requirement.span);
                 alternative.state.effects.push_back("verified side exit of inductive loop");
             }
             exiting.effects.push_back("verified inductive loop with a strictly progressing finite integer bound and checked read-only memory access");
+            exiting.quantified_read_ok &= induction.quantified_read_ok;
             // Discard speculative body facts; the continuing state is the
             // widened header filtered by its actual exit condition.
             for (auto value:body_defs) exit_frame.values.erase(value);
@@ -1671,7 +1681,7 @@ std::optional<Engine::Json> Engine::preservation_value(const State& state, const
 }
 std::optional<Engine::Json> Engine::preservation_region(const State& state, const Region& region) const {
     if (region.alive!=Liveness::Live || region.kind==RegionKind::Parameter || region.kind==RegionKind::External ||
-        region.discarded_range || region.declared_bytes || !region.objects.empty() ||
+        region.discarded_range || region.declared_bytes || region.has_objects() ||
         !region.symbolic_cells.empty() || !region.initialized_ranges.empty()) return {};
     Json result = Json::array({static_cast<int>(region.kind),static_cast<int>(region.nullness),
         region.owner_frame,region.storage_frame,region.backing,region.backing_offset,region.occupant,
@@ -1839,7 +1849,7 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                     if (list_storage) {
                         const auto verify_cleanup=[&](auto&& self,Id id)->void {
                             const auto& region=state.regions.at(id);
-                            if (region.declared_bytes || !region.objects.empty() ||
+                            if (region.declared_bytes || region.has_objects() ||
                                 (region.placement_object && region.alive==Liveness::Live) ||
                                 state.pending_relinquish.contains(id) ||
                                 (region.occupant && state.regions.at(region.occupant).alive==Liveness::Live))
@@ -1955,7 +1965,7 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                 thread_access(state,id,true,span,true);
                 if (event.kind==End::SumPayloadEnd) {
                     if (!region.parent || region.alive!=Liveness::Live || region.owner_frame!=frame.id ||
-                        region.declared_bytes || !region.objects.empty() || !state.pending_relinquish.contains(id) ||
+                        region.declared_bytes || region.has_objects() || !state.pending_relinquish.contains(id) ||
                         state.pending_relinquish.at(id)!=frame.id)
                         fail(span,"tagged-union payload relocation has no matching live responsibility");
                     auto& parent=state.regions.at(region.parent);
@@ -1990,7 +2000,7 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                         if (auto at=region.fields.find(event.member_index); at!=region.fields.end()) {
                             auto& child=state.regions.at(at->second);
                             if (child.alive!=Liveness::Live || child.parent!=id || !same_object_type(child.object_type,payload_type) ||
-                                child.declared_bytes || !child.objects.empty() || state.pending_relinquish.contains(at->second))
+                                child.declared_bytes || child.has_objects() || state.pending_relinquish.contains(at->second))
                                 fail(span,"active tagged-union payload destruction has no matching live responsibility");
                             child.explicit_end_origin=span;end_stack(state,at->second,span);
                         } else if (!scalar(payload_type) || !sum.payload || !same_object_type(sum.payload->type,payload_type))
@@ -2012,7 +2022,7 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                     auto& child=state.regions.at(member.address.region);
                     if (child.alive!=Liveness::Live || child.discarded_range)
                         fail(span,"ordinary destruction would destroy an unoccupied member; reconstruct or abandon the enclosing object");
-                    if (child.declared_bytes || !child.objects.empty())
+                    if (child.declared_bytes || child.has_objects())
                         undestroyed(span,state,member.address.region,"member destruction leaves independently constructed objects alive");
                     const auto remember_end=[&](auto&& self,Id ended)->void {
                         auto& target=state.regions.at(ended);target.explicit_end_origin=span;
@@ -2043,7 +2053,7 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                         auto pending=state.pending_relinquish.find(id);
                         if (pending==state.pending_relinquish.end() || pending->second!=frame.id)
                             fail(span,"member lifetime end has no matching extraction");
-                        if (region.declared_bytes || !region.objects.empty())
+                        if (region.declared_bytes || region.has_objects())
                             undestroyed(span,state,id,"member extraction leaves independently constructed objects alive");
                         state.pending_relinquish.erase(pending);
                         const auto remember_end=[&](auto&& self,Id ended)->void {
@@ -2058,7 +2068,7 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                 if (event.kind==End::Scope || event.kind==End::ConditionalScope) {
                     if (region.kind != RegionKind::Stack || region.owner_frame != frame.id)
                         fail(span,"scope cleanup is not a local storage endpoint");
-                    if (region.declared_bytes || !region.objects.empty() || (region.placement_object && region.alive==Liveness::Live) ||
+                    if (region.declared_bytes || region.has_objects() || (region.placement_object && region.alive==Liveness::Live) ||
                         (region.occupant && state.regions.at(region.occupant).alive==Liveness::Live))
                         undestroyed(span,state,id,"storage scope ends with a placement-constructed object still alive");
                     if (region.storage_frame==frame.id) region.storage_ended=true;
@@ -2101,7 +2111,7 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                         continue;
                     }
                     state.pending_relinquish.erase(id);
-                    if (region.declared_bytes || !region.objects.empty())
+                    if (region.declared_bytes || region.has_objects())
                         undestroyed(span,state,id,"explicit lifetime end does not destroy independently constructed objects");
                     if (event.kind==End::Abandon) {
                         const auto note=[&](auto&& self,const Region& owner)->void {
@@ -2109,7 +2119,7 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                                 const auto& value=cell.value;
                                 if (value.address.kind!=AddressKind::Region) continue;
                                 auto& target=state.regions.at(value.address.region);
-                                if (target.declared_bytes || !target.objects.empty()) target.abandonment_origin=span;
+                                if (target.declared_bytes || target.has_objects()) target.abandonment_origin=span;
                             }
                             for (const auto& [field,child]:owner.fields) self(self,state.regions.at(child));
                         };
@@ -2378,7 +2388,7 @@ std::vector<Outcome> Engine::run_program(const Function& entry,State state,const
             continue;
         }
         for (const auto& [id,region]:result.state.regions) {
-            if (region.declared_bytes || !region.objects.empty() || (region.placement_object && region.alive==Liveness::Live))
+            if (region.declared_bytes || region.has_objects() || (region.placement_object && region.alive==Liveness::Live))
                 undestroyed(exit,result.state,id,"normal program boundary leaves a construction obligation outstanding");
             if (region.kind==RegionKind::Resource && region.alive==Liveness::Live)
                 fail(exit,"normal program boundary leaves an owned resource unreleased");
@@ -2678,7 +2688,7 @@ Verification Engine::run(const std::set<usize>& disconnected_providers,
                     fail(start.state.global_cleanup.back().span,
                         "library global destruction requires a verified inter-call lifetime contract");
                 for (const auto& [id,region]:start.state.regions) {
-                    if (region.declared_bytes || !region.objects.empty())
+                    if (region.declared_bytes || region.has_objects())
                         undestroyed(startup_span,start.state,id,"library initialization leaves an unsupported constructed storage obligation");
                     if (region.kind==RegionKind::Resource && region.alive==Liveness::Live)
                         fail(startup_span,"library initialization leaves an unsupported owned global resource");
@@ -2864,6 +2874,14 @@ Verification Engine::run(const std::set<usize>& disconnected_providers,
                 }
             }
             if (inferred_record && !mutable_scalar_entry) entry["interfaceState"]="requires verified caller state; no record summary published";
+            // This is a new independent proof entry, not a nested call.
+            // Checked library startup precedes these fresh incoming
+            // parameters. No representative from an earlier proof may
+            // enter with them. Subsequent writes still disable inference.
+            if (state.infer_requirements && !state.active_child && !state.child_first_id &&
+                std::none_of(state.regions.begin(),state.regions.end(),[](const auto& region) {
+                    return region.second.quantified_read_origin;
+                })) state.quantified_read_ok=true;
             auto results=fn.id == test_entry || (executable && identifiers.find(fn.name)=="main")
                 ? run_program(fn,std::move(state),arguments) : invoke(fn,std::move(state),arguments,0,fn.span);
             if (independent_global) for (const auto& result:results) {
@@ -2877,7 +2895,7 @@ Verification Engine::run(const std::set<usize>& disconnected_providers,
                         const auto cell=region.cells.find(0);
                         if (region.alive!=Liveness::Live || region.kind!=RegionKind::Global ||
                             region.placement_object || region.storage_ended || region.occupant || region.declared_bytes ||
-                            !region.objects.empty() || cell==region.cells.end() ||
+                            region.has_objects() || cell==region.cells.end() ||
                             !same_object_type(cell->second.type,region.object_type) ||
                             !same_object_type(cell->second.value.type,region.object_type) ||
                             cell->second.value.address.kind!=AddressKind::Unknown)

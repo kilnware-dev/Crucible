@@ -20,30 +20,56 @@ namespace std {
     meta const i32 native_file_close_on_exec = 524288;
     meta const i32 native_file_begin = 0;
 
-    fn valid_native_utf8_path(string_view path) -> bool {
-        usize index = 0;
-        while (index < path.size()) {
-            u08 first = (u08)path.data()[index];
-            if (first < 0x80) { ++index; continue; }
-            usize count = 0;
-            if (first >= 0xc2 && first <= 0xdf) { count = 2; }
-            else if (first >= 0xe0 && first <= 0xef) { count = 3; }
-            else if (first >= 0xf0 && first <= 0xf4) { count = 4; }
-            else { return false; }
-            if (count > path.size() - index) { return false; }
-            u08 second = (u08)path.data()[index + 1];
-            if (second < 0x80 || second > 0xbf) { return false; }
-            if (first == 0xe0 && second < 0xa0) { return false; }
-            if (first == 0xed && second > 0x9f) { return false; }
-            if (first == 0xf0 && second < 0x90) { return false; }
-            if (first == 0xf4 && second > 0x8f) { return false; }
-            for (usize part = 2; part < count; ++part) {
-                u08 next = (u08)path.data()[index + part];
-                if (next < 0x80 || next > 0xbf) { return false; }
-            }
-            index += count;
+    // The UTF-8 machine counts ordinary remaining continuation bytes
+    // (0..3) and remembers exceptional second-byte constraints separately.
+    // These are scalar states, not indexes into a table or memory offsets.
+    meta const u08 utf8_after_e0 = 4;
+    meta const u08 utf8_after_ed = 5;
+    meta const u08 utf8_after_f0 = 6;
+    meta const u08 utf8_after_f4 = 7;
+    meta const u08 utf8_invalid = 8;
+
+    fn utf8_transition(u08 expected, u08 byte) -> u08 {
+        if (expected == 0) {
+            if (byte < 0x80) { return 0; }
+            if (byte >= 0xc2 && byte <= 0xdf) { return 1; }
+            if (byte == 0xe0) { return utf8_after_e0; }
+            if (byte == 0xed) { return utf8_after_ed; }
+            if (byte >= 0xe1 && byte <= 0xef) { return 2; }
+            if (byte == 0xf0) { return utf8_after_f0; }
+            if (byte == 0xf4) { return utf8_after_f4; }
+            if (byte >= 0xf1 && byte <= 0xf3) { return 3; }
+            return utf8_invalid;
         }
-        return true;
+
+        if (byte < 0x80 || byte > 0xbf) { return utf8_invalid; }
+        if (expected == utf8_after_e0) {
+            if (byte < 0xa0) { return utf8_invalid; }
+            return 1;
+        }
+        if (expected == utf8_after_ed) {
+            if (byte > 0x9f) { return utf8_invalid; }
+            return 1;
+        }
+        if (expected == utf8_after_f0) {
+            if (byte < 0x90) { return utf8_invalid; }
+            return 2;
+        }
+        if (expected == utf8_after_f4) {
+            if (byte > 0x8f) { return utf8_invalid; }
+            return 2;
+        }
+        if (expected <= 3) { return expected - (u08)1; }
+        return utf8_invalid;
+    }
+
+    fn valid_native_utf8_path(string_view path) -> bool {
+        u08 expected = 0;
+        for (usize index = 0; index < path.size(); ++index) {
+            expected = utf8_transition(expected, (u08)path.data()[index]);
+            if (expected == utf8_invalid) { return false; }
+        }
+        return expected == 0;
     }
 
     fn append_file_diagnostic(mut string& message, string_view text) ! allocation_failure | overflow {

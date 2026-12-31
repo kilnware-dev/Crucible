@@ -129,9 +129,27 @@ struct Region {
     std::map<i64,Id> object_regions; // live independent class overlays
     std::map<i64, Type> ended_objects; // retired byte ranges not yet reconstructed
     std::map<i64, Id> scalar_lifetimes; // exact placed scalar object generations
+    // A counted trivial placement loop establishes every member of one
+    // homogeneous prefix, without allocating a proof object per element.
+    // All members keep this generation until the complete prefix ends.
+    struct TypedPrefix {
+        Type type;
+        Interval count;
+        Id count_symbol{};
+        Id generation{};
+        bool initialized{};
+    };
+    std::optional<TypedPrefix> typed_prefix;
+    bool retired_typed_prefix{};
+    bool has_objects() const { return !objects.empty() || typed_prefix.has_value(); }
     // A release of another unclassified parameter may also have invalidated
     // this parameter. A subsequent access requires distinct provenance.
     std::set<Id> possible_releases;
+    // Representative of an arbitrary element in a read-only input-array
+    // induction, scoped to the speculative iteration. Its physical offset
+    // is not known and must never be treated as an exact byte address.
+    Id quantified_index{};
+    bool quantified_read_origin{};
 };
 
 struct State {
@@ -189,12 +207,22 @@ struct State {
     // parameter values may bound a newly inferred *read-only* byte range.
     // Other numeric/lifetime inference stays disabled in the widened state.
     std::set<Id> loop_read_bounds;
+    // A quantified read models arbitrary incoming element values, not the
+    // unknown result of a preceding parameter mutation. Keep the initial
+    // readonly slice conservative across any possible external write.
+    bool quantified_read_ok{true};
 
     Id fresh() { return next_id++; }
+    bool quantified_read_input(Id id) const {
+        for (;id;id=regions.at(id).parent)
+            if (regions.at(id).quantified_read_origin) return true;
+        return false;
+    }
     bool inferred_array_subobject(Id id) const {
         for (;id;id=regions.at(id).parent) {
             const auto& region=regions.at(id);
-            if (region.kind==RegionKind::Parameter && region.backing && region.parent==region.backing) return true;
+            if (region.kind==RegionKind::Parameter &&
+                (region.quantified_read_origin || (region.backing && region.parent==region.backing))) return true;
         }
         return false;
     }
