@@ -1,0 +1,25 @@
+# Check-only actual field relocation and reconstruction; old owner identity and fresh field identity.
+
+[subobject_missing_rebuild]
+source = "subobject_missing_rebuild.cb"
+basis = "implementation"
+state-proofs = true
+reject = { code = "CAT1010", message = "ordinary destruction would destroy an unoccupied member; reconstruct or abandon the enclosing object", line = 9 }
+
+[subobject_reconstructed]
+source = "subobject_reconstructed.cb"
+basis = "implementation"
+state-proofs = true
+check = true
+
+[subobject_stale_alias]
+source = "subobject_stale_alias.cb"
+basis = "implementation"
+state-proofs = true
+reject = { code = "CAT1010", message = "class access uses an invalidated lifetime", line = 20 }
+
+[subobject_abandon_parent]
+source = "subobject_abandon_parent.cb"
+basis = "implementation"
+state-proofs = true
+check = true
