@@ -12,8 +12,10 @@ bool Engine::class_tail_contains(const State& state,const Region& region,i64 off
     if (index<tail.first || index==std::numeric_limits<i64>::max()) return false;
     auto end=tail.end;
     if (tail.end_symbol) if (auto found=state.intervals.find(tail.end_symbol);found!=state.intervals.end()) end=found->second;
-    return (end.low_known && end.low>index) ||
-        (tail.end_symbol && proven_integer_at_least(state,tail.end_symbol,index+1));
+    if ((end.low_known && end.low>index) ||
+        (tail.end_symbol && proven_integer_at_least(state,tail.end_symbol,index+1))) return true;
+    const auto bound=affine_interval(state,tail.end,tail.end_symbol);
+    return bound && affine_order(state,AffineBound{{},index},*bound,true);
 }
 
 Value Engine::materialize_class_tail(State& state,Id backing,i64 offset,Type pointer_type,SourceSpan span) {
@@ -30,6 +32,8 @@ Value Engine::materialize_class_tail(State& state,Id backing,i64 offset,Type poi
             !root.objects.contains(offset) || !same_object_type(root.objects.at(offset),tail.type))
             fail(span,"class element has an invalidated or incompatible lifetime");
     } else {
+        if (tail.opaque_input || (!tail.type.pointer_depth && !tail.prototype.record_elements))
+            fail(span,"caller-owned occupied range requires the actual element state, not a default prototype");
         const auto stride=size(tail.type),alignment=native_alignment(tail.type);
         if (!stride || !alignment) fail(span,"summarized class has no native layout");
         Region object;
@@ -42,9 +46,15 @@ Value Engine::materialize_class_tail(State& state,Id backing,i64 offset,Type poi
         Value receiver;receiver.type=tail.type;++receiver.type.pointer_depth;receiver.type.set_mutable_pointee(true);
         receiver.address={AddressKind::Region,element,{0,0}};
         Value prototype=tail.prototype;
-        prototype.record_elements=std::make_shared<std::map<usize,Value>>();
-        for (const auto& [slot,value]:*tail.prototype.record_elements)
-            prototype.record_elements->emplace(slot,state.remember(value));
+        if (tail.type.pointer_depth) {
+            if (prototype.address.kind!=AddressKind::Null || !same_object_type(prototype.type,tail.type))
+                fail(span,"pointer range has no verified default pointer value");
+            prototype=state.remember(prototype);
+        } else {
+            prototype.record_elements=std::make_shared<std::map<usize,Value>>();
+            for (const auto& [slot,value]:*tail.prototype.record_elements)
+                prototype.record_elements->emplace(slot,state.remember(value));
+        }
         store(state,receiver,prototype,tail.type,span);
     }
     Value result;result.type=pointer_type;result.address={AddressKind::Region,element,{0,0}};
@@ -142,6 +152,69 @@ std::optional<Value> Engine::uniform_class_probe(const Function* method,Type typ
     return prototype;
 }
 
+// Verify actual ordinary destructor semantics on an unknown input
+// object. Unknown members remain requirements, never a default prototype.
+// Only receiver-local writes and discharging owned input resources can be
+// generalized across a caller-owned range.
+bool Engine::input_class_destructor_probe(const Function* method,Type type,SourceSpan span) {
+    if (!method) return true;
+    if (method->parameters.size()!=1 || method->external || method->blocks.empty() ||
+        builtin(method->return_type)!=K::kw_void) return false;
+    auto receiver_type=method->parameters.front().type;
+    if (receiver_type.pointer_depth!=1) return false;
+    receiver_type.remove_pointers();receiver_type.reference_access=0;
+    if (!same_object_type(receiver_type,type)) return false;
+    std::set<usize> visited;std::vector<const Function*> pending{method};
+    while (!pending.empty()) {
+        const auto* function=pending.back();pending.pop_back();
+        if (!visited.insert(function->id.index()).second) continue;
+        if (visited.size()>128) return false;
+        for (const auto& block:function->blocks) for (const auto& ins:block.instructions) {
+            if (ins.kind==I::Kind::GlobalAddress || ins.kind==I::Kind::IndirectCall ||
+                ins.kind==I::Kind::FunctionAddress || ins.kind==I::Kind::VirtualFunctionAddress ||
+                ins.kind==I::Kind::RegisterDestruction) return false;
+            if (ins.kind==I::Kind::Call) {
+                const auto* callee=program.find(ins.callee);
+                if (!callee) return false;
+                pending.push_back(callee);
+            }
+        }
+    }
+    State symbolic;symbolic.infer_requirements=true;
+    auto receiver=symbolic_input(symbolic,method->parameters.front().type,0,"",span);
+    if (receiver.address.kind!=AddressKind::Region) return false;
+    const auto root=receiver.address.region;
+    auto outcomes=invoke(*method,std::move(symbolic),{receiver},0,span);
+    if (outcomes.empty()) return false;
+    for (const auto& outcome:outcomes) {
+        const auto& path=outcome.state;
+        if (outcome.terminated || path.has_children() || path.child_first_id ||
+            !path.pending_relinquish.empty() || !path.global_slots.empty() || !path.abstract_fields.empty() ||
+            !path.native_scalar_resources.empty() || !path.borrowed_native_regions.empty())
+            return false;
+        const auto receiver_member=[&](Id id) {
+            for (usize depth=0;id && depth<64;++depth) {
+                if (id==root) return true;
+                id=path.regions.at(id).parent;
+            }
+            return false;
+        };
+        for (const auto& [id,region]:path.regions) {
+            if (region.kind==RegionKind::Global || region.kind==RegionKind::External) return false;
+            if (region.kind==RegionKind::Resource && region.alive==Liveness::Live) return false;
+            if (region.kind==RegionKind::Parameter && !receiver_member(id)) {
+                if (region.alive==Liveness::Dead) {
+                    if (region.family.empty()) return false;
+                } else if (!region.cells.empty() || !region.symbolic_cells.empty() ||
+                    region.declared_bytes || region.has_objects() || region.foreign_consumed ||
+                    (region.native_exposed && region.nullness!=Nullness::Null))
+                    return false;
+            }
+        }
+    }
+    return true;
+}
+
 // A narrow induction over a complete, straight-line placement/destruction
 // iteration. The actual native loop remains untouched; proof metadata
 // compresses only identical default class states and their lifetime debt.
@@ -173,7 +246,7 @@ bool Engine::summarize_class_lifetime_loop(const Function& fn,State& state,Frame
     for (const auto& event:fn.lifetime_transitions) {
         if (event.block==header || (event.block!=body_id && (body_value(event.address)||body_value(event.count)))) return false;
         if (event.block!=body_id) continue;
-        if (event.before_instruction>body.instructions.size() || !begin || placement || !event.begin || event.count || !record(event.type)) return false;
+        if (event.before_instruction>body.instructions.size() || !begin || placement || !event.begin || event.count || (!record(event.type) && !event.type.pointer_depth)) return false;
         placement=&event;
     }
     std::vector<const Function::LifetimeEnd*> endings;
@@ -217,29 +290,34 @@ bool Engine::summarize_class_lifetime_loop(const Function& fn,State& state,Frame
             !bound_address.address.offset.exact() || bound_address.address.offset.low!=0 || bound_address.address.sum_member ||
             bound_address.address.region==counter_id) return false;
         const auto& bound_cell=incoming.regions.at(bound_address.address.region);
-        if (bound_cell.kind!=RegionKind::Stack || bound_cell.alive!=Liveness::Live || !bound_cell.cells.contains(0))
+        const auto stable_cell=[&](const Region& region) {
+            return region.kind==RegionKind::Stack || (incoming.infer_requirements &&
+                region.kind==RegionKind::Parameter && region.parameter && region.parent && !region.backing);
+        };
+        if (!stable_cell(bound_cell) || bound_cell.alive!=Liveness::Live || !bound_cell.cells.contains(0))
             return false;
         const auto& cell=incoming.regions.at(counter_id);
         const auto counter=lookup(values,compare_ins.arguments[0]),bound=lookup(values,compare_ins.arguments[1]);
         const auto counter_range=incoming.interval(counter),bound_range=incoming.interval(bound);
-        if (cell.kind!=RegionKind::Stack || cell.alive!=Liveness::Live || cell.read_only ||
+        if (!stable_cell(cell) || cell.alive!=Liveness::Live || cell.read_only ||
             !cell.cells.contains(0) || cell.cells.at(0).value.symbol!=counter.symbol ||
             !integer_width(builtin(counter.type),program.target_layout.pointer_size) ||
             signed_integer_kind(builtin(counter.type)) || !same_object_type(counter.type,bound.type) ||
             !counter_range.low_known || counter_range.low<0 || !bound_range.low_known || bound_range.low<0)
             return false;
-        if (begin && (!counter_range.exact() || (bound_range.high_known && bound_range.high<=64))) return false;
         // A representative exact index is used only to identify the body
         // wiring. The proof of the complete extent is independent of it.
         State iteration=incoming;Frame iteration_frame=values;
         Value current=counter;
-        if (!begin) {
-            if (counter_range.low==0) return false;
-            current=Value{};current.type=counter.type;current.range=Interval::constant(counter_range.low);
+        if (!begin || !counter_range.exact()) {
+            // The representative is only a wiring witness, not a real
+            // array index or backing extent. Avoid an artificial signed
+            // byte-offset overflow when the actual bound is symbolic.
+            current=Value{};current.type=counter.type;current.range=Interval::constant(begin?0:1);
             current=iteration.remember(current);
             iteration.regions.at(counter_id).cells.at(0).value=current;
         }
-        const I* object_offset{};const I* method_call{};const I* increment{};const I* counter_store{};
+        const I* object_offset{};const I* method_call{};const I* increment{};const I* counter_store{};const I* element_store{};
         usize method_position=body.instructions.size(),offset_position=body.instructions.size();
         Value base,index_value,object_pointer;
         const auto same_value=[&](const Value& a,const Value& b) {
@@ -248,7 +326,7 @@ bool Engine::summarize_class_lifetime_loop(const Function& fn,State& state,Frame
         for (usize position=0;position<body.instructions.size();++position) {
             const auto& ins=body.instructions[position];
             switch (ins.kind) {
-            case I::Kind::FieldAddress:case I::Kind::Load:case I::Kind::Integer:
+            case I::Kind::FieldAddress:case I::Kind::Load:case I::Kind::Integer:case I::Kind::NullPointer:
                 instruction(fn,ins,iteration,iteration_frame);break;
             case I::Kind::Conversion:
                 if (!ins.type.pointer_depth || !ins.operand_type.pointer_depth) return false;
@@ -262,6 +340,13 @@ bool Engine::summarize_class_lifetime_loop(const Function& fn,State& state,Frame
                 increment=&ins;instruction(fn,ins,iteration,iteration_frame);break;
             }
             case I::Kind::Store: {
+                if (begin && placement->type.pointer_depth && object_offset && !element_store &&
+                    ins.arguments.size()==2 && same_object_type(ins.type,placement->type) &&
+                    ins.arguments[0]==placement->address && placement->before_instruction<=position) {
+                    const auto value=lookup(iteration_frame,ins.arguments[1]);
+                    if (value.address.kind!=AddressKind::Null || !same_object_type(value.type,placement->type)) return false;
+                    element_store=&ins;break;
+                }
                 if (counter_store || !increment || ins.arguments.size()!=2 || ins.arguments[1]!=increment->result) return false;
                 const auto address=lookup(iteration_frame,ins.arguments[0]);
                 if (address.address.kind!=AddressKind::Region || address.address.region!=counter_id ||
@@ -270,7 +355,7 @@ bool Engine::summarize_class_lifetime_loop(const Function& fn,State& state,Frame
                 counter_store=&ins;instruction(fn,ins,iteration,iteration_frame);break;
             }
             case I::Kind::PointerOffset: {
-                if (object_offset || ins.arguments.size()!=2 || !record(ins.operand_type) ||
+                if (object_offset || ins.arguments.size()!=2 || (!record(ins.operand_type) && !ins.operand_type.pointer_depth) ||
                     (!begin && !counter_store) || (begin && counter_store)) return false;
                 base=lookup(iteration_frame,ins.arguments[0]);index_value=lookup(iteration_frame,ins.arguments[1]);
                 const auto expected=begin?current:lookup(iteration_frame,increment->result);
@@ -313,7 +398,54 @@ bool Engine::summarize_class_lifetime_loop(const Function& fn,State& state,Frame
             default:return false;
             }
         }
-        if (!object_offset || !counter_store || !increment || (begin && !method_call)) return false;
+        if (!object_offset || !counter_store || !increment ||
+            (begin && (placement->type.pointer_depth?(!element_store || method_call):!method_call))) return false;
+        // The representative iteration proves IR wiring only. Recover
+        // the actual loop-invariant backing operand in the incoming
+        // state, especially a lazily materialized receiver pointer field.
+        // Never export a synthetic representative's object identity.
+        std::set<usize> stable_active;
+        const auto stable_value=[&](auto&& self,intermediate::Value::ID id)->bool {
+            if (!id || id==counter_load->result || id==increment->result) return false;
+            if (!body_defs.contains(id.index())) return values.values.contains(id.index());
+            if (!stable_active.insert(id.index()).second) return false;
+            const auto* definition=static_cast<const I*>(nullptr);
+            for (const auto& instruction:body.instructions) if (instruction.result==id) {definition=&instruction;break;}
+            if (!definition || (&*definition>=&body.instructions[offset_position]) ||
+                (definition->kind!=I::Kind::FieldAddress && definition->kind!=I::Kind::Load &&
+                 definition->kind!=I::Kind::Conversion && definition->kind!=I::Kind::Integer)) return false;
+            for (auto argument:definition->arguments) if (!self(self,argument)) return false;
+            if (definition->kind==I::Kind::Load) {
+                const auto address=lookup(values,definition->arguments.front());
+                if (address.address.kind!=AddressKind::Region || address.address.region==counter_id) return false;
+                const auto& source=incoming.regions.at(address.address.region);
+                const auto& count_cell=incoming.regions.at(counter_id);
+                if ((source.kind==RegionKind::Parameter || count_cell.kind==RegionKind::Parameter) &&
+                    !incoming.disjoint.contains(pair(address.address.region,counter_id))) {
+                    // Independent semantic fields of an input record
+                    // establish their exact disjoint layout on access.
+                    if (source.kind==RegionKind::Parameter && count_cell.kind==RegionKind::Parameter) return false;
+                }
+            }
+            instruction(fn,*definition,incoming,values);
+            stable_active.erase(id.index());return true;
+        };
+        if (!stable_value(stable_value,object_offset->arguments[0])) return false;
+        base=lookup(values,object_offset->arguments[0]);
+        if (base.address.kind!=AddressKind::Region || base.address.offset_symbol ||
+            !base.address.offset.exact() || base.address.offset.low!=0 || base.address.sum_member) return false;
+        {
+            const auto& designated=incoming.regions.at(base.address.region);
+            if (designated.placement_object && designated.backing && !designated.parent) {
+                const auto& allocation=incoming.regions.at(designated.backing);
+                const auto live=allocation.object_regions.find(0);
+                if (designated.alive!=Liveness::Live || designated.backing_offset!=0 ||
+                    !same_object_type(designated.object_type,object_offset->operand_type) ||
+                    live==allocation.object_regions.end() || live->second!=base.address.region)
+                    return false;
+                base.address={AddressKind::Region,designated.backing,{0,0}};
+            }
+        }
         const auto type=object_offset->operand_type;
         const auto stride=size(type),alignment=native_alignment(type);
         const auto* cls=program.find(type.class_type);
@@ -321,8 +453,10 @@ bool Engine::summarize_class_lifetime_loop(const Function& fn,State& state,Frame
             !cls || (begin && !same_object_type(placement->type,type))) return false;
         const auto backing=base.address.region;
         auto& root=incoming.regions.at(backing);
-        if (root.kind!=RegionKind::Resource || root.alive!=Liveness::Live || root.nullness!=Nullness::NonNull ||
-            root.read_only || root.discarded_range || root.foreign_consumed || root.declared_bytes || root.typed_prefix ||
+        const bool input_backing=root.kind==RegionKind::Parameter && root.parameter && incoming.infer_requirements &&
+            !root.parent && !root.backing && (!root.object_type.class_type || same_object_type(root.object_type,type));
+        if ((!input_backing && (root.kind!=RegionKind::Resource || root.alive!=Liveness::Live || root.nullness!=Nullness::NonNull)) ||
+            root.alive==Liveness::Dead || root.nullness==Nullness::Null || root.read_only || root.discarded_range || root.foreign_consumed || root.declared_bytes || root.typed_prefix ||
             root.retired_typed_prefix || root.parent || root.backing) return false;
         for (auto origin:{counter_id,bound_address.address.region})
             for (auto ancestor=origin;ancestor;) {
@@ -332,49 +466,98 @@ bool Engine::summarize_class_lifetime_loop(const Function& fn,State& state,Frame
             }
         const auto* method=method_call?program.find(method_call->callee):nullptr;
         if (method_call && !method) return false;
+        const auto extent_bound=[&](const State& path,const Region::ClassTail& tail) {
+            return affine_interval(path,tail.end,tail.end_symbol);
+        };
+        const auto current_count=affine_value(incoming,counter),target_count=affine_value(incoming,bound);
+        if (!current_count || !target_count) return false;
+        const auto separate_input_backing=[&] {
+            for (const auto& [id,other]:incoming.regions) if (id!=backing && other.kind==RegionKind::Parameter &&
+                (other.parent || record(other.object_type) || other.has_objects()) && !incoming.disjoint.contains(pair(id,backing))) {
+                incoming.require("independent class allocation backing distinct from "+describe_region(incoming,id),head.terminator.span);
+                incoming.disjoint.insert(pair(id,backing));
+            }
+            root.alive=Liveness::Live;root.nullness=Nullness::NonNull;
+        };
         if (begin) {
-            const auto first=counter_range.low;
+            if (!root.class_tail && !input_backing && counter_range.exact() &&
+                bound_range.high_known && bound_range.high<=64) return false;
+            const bool starts_empty=affine_equal(incoming,*current_count,{});
+            const auto first=starts_empty?0:counter_range.low;
             const auto first_byte=multiply_nonnegative(first,*stride);
             const auto known_alignment=proved_alignment(incoming,root);
-            const auto affine_count=affine_value(incoming,bound);
-            if (!first_byte || root.class_tail || !known_alignment || *known_alignment<*alignment ||
-                !affine_count || !counted_extent_fits(incoming,root,*affine_count,*stride)) return false;
-            for (const auto& [offset,object_type]:root.objects) {
-                const auto end=add(offset,size(object_type).value_or(0));
-                if (!end || *end>*first_byte) return false;
-            }
-            if (!root.ended_objects.empty() || !root.symbolic_cells.empty()) return false;
-            auto prototype=uniform_class_probe(method,type,nullptr,placement->span);
+            if ((!first_byte && !root.class_tail && !input_backing) ||
+                (!input_backing && (!known_alignment || *known_alignment<*alignment ||
+                !counted_extent_fits(incoming,root,*target_count,*stride)))) return false;
+            std::optional<Value> prototype;
+            if (type.pointer_depth) {
+                if (!element_store || method) return false;
+                prototype=lookup(iteration_frame,element_store->arguments[1]);
+            } else prototype=uniform_class_probe(method,type,nullptr,placement->span);
             if (!prototype) return false;
-            root.class_tail=Region::ClassTail{type,first,bound_range,bound.symbol,std::move(*prototype)};
-            root.construction_origin=placement->span;root.initialized_all=false;root.initialized_ranges.clear();
+            if (root.class_tail) {
+                const auto end=extent_bound(incoming,*root.class_tail);
+                if (!same_object_type(root.class_tail->type,type) || !end || !affine_equal(incoming,*end,*current_count))
+                    return false;
+                if (!root.class_tail->opaque_input) {
+                    const auto old=preservation_value(incoming,root.class_tail->prototype);
+                    const auto fresh=preservation_value(incoming,*prototype);
+                    if (!old || !fresh || *old!=*fresh) return false;
+                }
+                root.class_tail->end=bound_range;root.class_tail->end_symbol=bound.symbol;
+            } else {
+                if (!counter_range.exact() && !starts_empty && !input_backing) return false;
+                for (const auto& [offset,object_type]:root.objects) {
+                    const auto end=add(offset,size(object_type).value_or(0));
+                    if (!end || !first_byte || *end>*first_byte) return false;
+                }
+                if (!root.ended_objects.empty() || !root.symbolic_cells.empty()) return false;
+                if (input_backing && !affine_equal(incoming,*current_count,{})) {
+                    if (root.class_range_known || !root.objects.empty()) return false;
+                    incoming.require(describe_region(incoming,backing)+" requires incoming live independent class elements before growth",placement->span);
+                    root.class_tail=Region::ClassTail{type,0,bound_range,bound.symbol,{},true};
+                } else root.class_tail=Region::ClassTail{type,first,bound_range,bound.symbol,std::move(*prototype),false};
+            }
+            if (input_backing) {
+                incoming.require(describe_region(incoming,backing)+" requires aligned writable vacant class backing through growth bound",placement->span);
+                separate_input_backing();
+            }
+            root.class_range_known=true;root.construction_origin=placement->span;
+            root.initialized_all=false;root.initialized_ranges.clear();
             for (auto at=root.cells.begin();at!=root.cells.end();) {
                 const auto end=add(at->first,size(at->second.type).value_or(0));
-                if (!end || *end>*first_byte) at=root.cells.erase(at);else ++at;
+                if (!end || !first_byte || *end>*first_byte) at=root.cells.erase(at);else ++at;
             }
             store(incoming,counter_address,bound,counter.type,head.terminator.span);
-            incoming.effects.push_back("prove homogeneous class constructors and live range to loop bound");
-            // Body SSA cannot escape. Recompute the final header so its
-            // values designate the actual post-loop state.
+            incoming.effects.push_back("prove class constructors and extend live range to loop bound");
             for (auto id:body_defs) values.values.erase(id);
             if (!run_head(incoming,values) || !assume(incoming,lookup(values,head.terminator.condition),false,head.terminator.span))
                 return false;
-            if (can_exit) alternatives.push_back({std::move(no_body),frame,header}); // see false-entry handling below
             if (can_exit) {
-                // Use the original evaluated header, not a second summary
-                // attempt on the already false path.
+                alternatives.push_back({std::move(no_body),frame,header});
                 auto& alternative=alternatives.back();
                 if (!run_head(alternative.state,alternative.frame)) return false;
                 alternative.block=exit;
             }
             state=std::move(incoming);frame=std::move(values);block_id=exit;return true;
         }
-        if (!root.class_tail || !same_object_type(root.class_tail->type,type)) return false;
+        if (!root.class_tail) {
+            if (!input_backing || root.class_range_known || !root.objects.empty() || !root.object_regions.empty()) return false;
+            incoming.require(describe_region(incoming,backing)+" requires the actual live independent class prefix through the incoming length",head.terminator.span);
+            separate_input_backing();
+            root.class_tail=Region::ClassTail{type,0,counter_range,counter.symbol,{},true};
+            root.class_range_known=true;
+        }
+        if (!same_object_type(root.class_tail->type,type)) return false;
         const auto tail=*root.class_tail;
-        const bool same_end=(counter.symbol && tail.end_symbol && incoming.proves_order(counter.symbol,tail.end_symbol,false) &&
-            incoming.proves_order(tail.end_symbol,counter.symbol,false)) || (counter_range.exact() && tail.end.exact() && counter_range.low==tail.end.low);
-        if (!same_end || !bound_range.high_known || bound_range.high>tail.first || counter_range.low<=tail.first)
-            return false;
+        const auto end=extent_bound(incoming,tail);
+        if (!end || !affine_equal(incoming,*end,*current_count) ||
+            !affine_order(incoming,*target_count,*current_count,true)) return false;
+        const AffineBound first_bound{{},tail.first};
+        const bool whole=affine_order(incoming,*target_count,first_bound);
+        const bool partial=affine_order(incoming,first_bound,*target_count);
+        if (!whole && !partial) return false;
+        const AffineBound cut=whole?first_bound:*target_count;
         // Require the precise emitted complete-object lifetime endpoints.
         bool relinquished=false,checked=false,discarded=false;
         std::set<usize> members;
@@ -390,47 +573,457 @@ bool Engine::summarize_class_lifetime_loop(const Function& fn,State& state,Frame
             else return false;
         }
         if (!relinquished || !discarded || (method_call && !checked) ||
-            members.size()!=cls->fields.size()) return false;
-        if (!uniform_class_probe(method,type,&tail.prototype,head.terminator.span)) return false;
-        const auto expected=preservation_value(incoming,tail.prototype);
-        if (!expected) return false;
+            members.size()!=(type.pointer_depth?0:cls->fields.size())) return false;
+        if (tail.opaque_input) {
+            if (!incoming.infer_requirements || !input_class_destructor_probe(method,type,head.terminator.span)) return false;
+            incoming.require(describe_region(incoming,backing)+" requires every retired element to establish its actual destructor obligations, with owned releases disjoint from retained live state",head.terminator.span);
+            // Unknown per-element pointees are not retained as uniform
+            // values or preserved aliases. Actual callers replay each
+            // materially known element's complete transition.
+            for (auto& [id,other]:incoming.regions)
+                if (id!=backing && other.kind==RegionKind::Parameter && !other.parent &&
+                    !record(other.object_type) && !incoming.disjoint.contains(pair(id,backing))) {
+                    incoming.require(describe_region(incoming,id)+" must not be invalidated by a retired class element",head.terminator.span);
+                    other.cells.clear();other.symbolic_cells.clear();
+                }
+        } else if (!type.pointer_depth && !uniform_class_probe(method,type,&tail.prototype,head.terminator.span)) return false;
+
+        // A materialized element may have arbitrary checked mutable state
+        // and nested ownership. Execute its actual destructor, preserving
+        // retained identities and ending retired ones individually.
+        std::vector<std::pair<i64,Id>> elements;
         const auto first_byte=multiply_nonnegative(tail.first,*stride);
         if (!first_byte) return false;
-        // Materialized elements may have escaped as ordinary aliases. Only
-        // untouched default values are summarized; retire each real identity.
-        std::vector<i64> retire;
-        const auto no_debt=[&](auto&& self,Id id)->bool {
-            const auto& object=incoming.regions.at(id);
-            if (object.alive!=Liveness::Live || object.declared_bytes || object.has_objects() ||
-                incoming.pending_relinquish.contains(id) || object.discarded_range) return false;
-            for (const auto& [slot,child]:object.fields)
-                if (incoming.regions.at(child).parent!=id || !self(self,child)) return false;
-            return true;
+        for (const auto& [offset,id]:root.object_regions) if (offset>=*first_byte)
+            elements.emplace_back(offset,id);
+        std::reverse(elements.begin(),elements.end()); // native destruction order
+        std::vector<State> paths{std::move(incoming)};
+        const auto destroy=[&](State path,i64 offset,Id id)->std::vector<State> {
+            auto& object=path.regions.at(id);
+            if (object.alive!=Liveness::Live || !object.placement_object || object.backing!=backing ||
+                object.backing_offset!=offset || object.parent || !same_object_type(object.object_type,type) ||
+                object.declared_bytes || object.has_objects() || !path.pending_relinquish.emplace(id,frame.id).second)
+                return {};
+            thread_access(path,id,true,head.terminator.span,true);
+            const auto prior_elements=path.regions.at(backing).object_regions;
+            Value receiver;receiver.type=type;++receiver.type.pointer_depth;receiver.type.set_mutable_pointee(true);
+            receiver.address={AddressKind::Region,id,{0,0}};receiver=path.remember(receiver);
+            std::vector<Outcome> outcomes;
+            if (method) {
+                auto argument=receiver;argument.type=method->parameters.front().type;
+                outcomes=invoke(*method,std::move(path),{argument},frame.id,head.terminator.span);
+            } else outcomes.push_back({std::move(path),{},false});
+            std::vector<State> retired;
+            for (auto& outcome:outcomes) {
+                if (outcome.terminated) return {};
+                auto& current=outcome.state;
+                auto& actual=current.regions.at(id);
+                auto& allocation=current.regions.at(backing);
+                if (actual.alive!=Liveness::Live || actual.has_objects() || actual.declared_bytes ||
+                    allocation.alive!=Liveness::Live || allocation.discarded_range ||
+                    allocation.object_regions!=prior_elements ||
+                    !allocation.class_tail || allocation.class_tail->end_symbol!=tail.end_symbol ||
+                    !current.pending_relinquish.contains(id) || current.pending_relinquish.at(id)!=frame.id)
+                    return {};
+                for (const auto* event:endings) if (event->kind==End::DestroyMember) {
+                    const auto member=field_address(current,receiver,type,event->member_index,event->span);
+                    auto& child=current.regions.at(member.address.region);
+                    if (child.alive!=Liveness::Live || child.discarded_range || child.has_objects() || child.declared_bytes)
+                        return {};
+                    child.explicit_end_origin=event->span;end_stack(current,member.address.region,event->span);
+                }
+                current.pending_relinquish.erase(id);actual.explicit_end_origin=head.terminator.span;
+                allocation.object_regions.erase(offset);allocation.objects.erase(offset);
+                end_stack(current,id,head.terminator.span);
+                retired.push_back(std::move(current));
+            }
+            return retired;
         };
-        for (const auto& [offset,id]:root.object_regions) if (offset>=*first_byte) {
-            if (!class_tail_contains(incoming,root,offset) || !no_debt(no_debt,id)) return false;
-            const auto& object=incoming.regions.at(id);
-            if (!object.placement_object || object.backing!=backing || object.backing_offset!=offset ||
-                !same_object_type(object.object_type,type)) return false;
-            Value receiver;receiver.type=type;++receiver.type.pointer_depth;receiver.address={AddressKind::Region,id,{0,0}};
-            const auto actual=preservation_value(incoming,load(incoming,receiver,type,head.terminator.span));
-            if (!actual || *actual!=*expected) return false;
-            retire.push_back(offset);
+        for (const auto& [offset,id]:elements) {
+            std::vector<State> next;
+            const AffineBound index{{},offset / *stride};
+            for (auto& path:paths) {
+                if (!class_tail_contains(path,path.regions.at(backing),offset)) return false;
+                if (affine_order(path,index,cut,true)) {
+                    next.push_back(std::move(path));continue;
+                }
+                if (!affine_order(path,cut,index)) {
+                    // A symbolic cut can fall on either side of a real
+                    // materialized element. Fork on the actual count value,
+                    // retaining both possible lifetime transitions.
+                    if (whole || !bound.symbol) return false;
+                    Value limit;limit.type=bound.type;limit.range=Interval::constant(offset / *stride);
+                    limit=path.remember(limit);
+                    Value condition;condition.type=lookup(values,head.terminator.condition).type;
+                    condition.condition=Value::Condition{K::punc_lchevron_equal,bound.symbol,limit.symbol};
+                    condition.range={0,1};condition=path.remember(condition);
+                    auto retained=path;
+                    if (assume(retained,condition,false,head.terminator.span)) next.push_back(std::move(retained));
+                    if (!assume(path,condition,true,head.terminator.span)) continue;
+                }
+                auto destructor_states=destroy(std::move(path),offset,id);
+                if (destructor_states.empty()) return false;
+                next.insert(next.end(),std::make_move_iterator(destructor_states.begin()),std::make_move_iterator(destructor_states.end()));
+            }
+            paths=std::move(next);
+            if (paths.empty() || paths.size()>128) return false;
         }
-        for (auto offset:retire) {
-            const auto id=root.object_regions.at(offset);
-            incoming.regions.at(id).explicit_end_origin=head.terminator.span;
-            end_stack(incoming,id,head.terminator.span);
-            root.object_regions.erase(offset);root.objects.erase(offset);
-        }
-        root.class_tail.reset();
-        Value shortened;shortened.type=counter.type;shortened.range=Interval::constant(tail.first);
-        shortened=incoming.remember(shortened);
-        store(incoming,counter_address,shortened,counter.type,head.terminator.span);
-        incoming.effects.push_back("prove homogeneous class destruction and discharge summarized range");
+        if (paths.empty()) return false;
         for (auto id:body_defs) values.values.erase(id);
-        state=std::move(incoming);frame=std::move(values);frame.visits[header.index()]=0;block_id=header;
-        return true;
+        std::vector<LoopExit> completed;
+        for (auto& path:paths) {
+            auto& allocation=path.regions.at(backing);
+            Value shortened=bound;
+            if (whole) {
+                allocation.class_tail.reset();shortened={};shortened.type=counter.type;
+                shortened.range=Interval::constant(tail.first);shortened=path.remember(shortened);
+            } else {
+                allocation.class_tail->end=path.interval(bound);allocation.class_tail->end_symbol=bound.symbol;
+            }
+            allocation.class_range_known=true;
+            store(path,counter_address,shortened,counter.type,head.terminator.span);
+            path.effects.push_back("end the proved class suffix and its materialized ownership obligations");
+            auto continuation=values;
+            if (!whole && (!run_head(path,continuation) ||
+                !assume(path,lookup(continuation,head.terminator.condition),false,head.terminator.span)))
+                return false;
+            completed.push_back({std::move(path),std::move(continuation),whole?header:exit});
+        }
+        if (can_exit) {
+            alternatives.push_back({std::move(no_body),frame,header});
+            auto& alternative=alternatives.back();
+            if (!run_head(alternative.state,alternative.frame)) return false;
+            alternative.block=exit;
+        }
+        for (usize index=1;index<completed.size();++index)
+            alternatives.push_back(std::move(completed[index]));
+        state=std::move(completed.front().state);frame=std::move(completed.front().frame);
+        frame.visits[header.index()]=0;block_id=completed.front().block;return true;
     } catch (const Failure&) {return false;}
 }
+// Generated fieldwise moves of scalar-member records preserve each
+// element's state and transfer, rather than duplicate, its ownership.
+// Recognize the actual emitted loads/stores/lifetime endpoints; custom
+// move constructors and observable loop effects are not generalized.
+bool Engine::summarize_class_relocation_loop(const Function& fn,State& state,Frame& frame,
+    Function::BasicBlock::ID& block_id,std::vector<LoopExit>& alternatives) {
+    if (state.has_children() || state.child_first_id || !state.pending_relinquish.empty()) return false;
+    using End=Function::LifetimeEnd::Kind;
+    const auto header=block_id;
+    const auto& head=fn.blocks.at(header.index());
+    if (head.terminator.kind!=Term::Kind::ConditionalBranch || head.instructions.empty()) return false;
+    const auto& cmp=head.instructions.back();
+    if (cmp.kind!=I::Kind::Binary || cmp.operation!=K::punc_lchevron ||
+        cmp.result!=head.terminator.condition || cmp.arguments.size()!=2) return false;
+    const auto body_id=head.terminator.target,exit=head.terminator.alternate_target;
+    if (!body_id || body_id==header || !exit || exit==header || body_id==exit) return false;
+    const auto& main_body=fn.blocks.at(body_id.index());
+    if (main_body.terminator.kind!=Term::Kind::Branch) return false;
+    // A native for-loop can place its increment in a separate straight
+    // latch block. Treat that exact linear sequence as one iteration.
+    auto body=main_body;
+    Function::BasicBlock::ID latch{};
+    const auto latch_start=body.instructions.size();
+    if (main_body.terminator.target!=header) {
+        latch=main_body.terminator.target;
+        if (!latch || latch==body_id || latch==exit) return false;
+        const auto& increment=fn.blocks.at(latch.index());
+        if (increment.terminator.kind!=Term::Kind::Branch || increment.terminator.target!=header) return false;
+        body.instructions.insert(body.instructions.end(),increment.instructions.begin(),increment.instructions.end());
+        body.terminator=increment.terminator;
+    }
+    const auto in_loop=[&](Function::BasicBlock::ID id) {return id==body_id || (latch && id==latch);};
+    std::map<usize,usize> defs;
+    for (usize index=0;index<body.instructions.size();++index)
+        if (body.instructions[index].result) defs.emplace(body.instructions[index].result.index(),index);
+    const auto defined=[&](intermediate::Value::ID id)->const I* {
+        if (!id) return nullptr;
+        const auto at=defs.find(id.index());
+        return at==defs.end()?nullptr:&body.instructions[at->second];
+    };
+    const auto body_value=[&](intermediate::Value::ID id) {return id && defs.contains(id.index());};
+    for (const auto& block:fn.blocks) if (!in_loop(block.id)) {
+        if (block.id!=header && ((block.terminator.kind==Term::Kind::Branch || block.terminator.kind==Term::Kind::ConditionalBranch) &&
+            (in_loop(block.terminator.target) || in_loop(block.terminator.alternate_target)))) return false;
+        if (body_value(block.terminator.condition)||body_value(block.terminator.value)) return false;
+        for (const auto& ins:block.instructions) for (auto arg:ins.arguments) if (body_value(arg)) return false;
+    }
+    std::optional<Function::LifetimeTransition> placement_value;
+    std::optional<Function::LifetimeEnd> relinquish_value,discard_value;
+    for (auto event:fn.lifetime_transitions) {
+        if (event.block==header || (!in_loop(event.block) && (body_value(event.address)||body_value(event.count)))) return false;
+        if (!in_loop(event.block)) continue;
+        if (latch && event.block==latch) event.before_instruction+=latch_start;
+        if (placement_value || !event.begin || event.count || (!record(event.type) && !event.type.pointer_depth) ||
+            event.before_instruction>body.instructions.size()) return false;
+        placement_value=event;
+    }
+    for (auto event:fn.lifetime_ends) {
+        if (event.block==header || (!in_loop(event.block) && body_value(event.address))) return false;
+        if (!in_loop(event.block)) continue;
+        if (latch && event.block==latch) event.before_instruction+=latch_start;
+        if (event.before_instruction>body.instructions.size()) return false;
+        if (event.kind==End::IndirectRelinquish && !relinquish_value && !discard_value) relinquish_value=event;
+        else if (event.kind==End::Discard && relinquish_value && !discard_value && event.address==relinquish_value->address) discard_value=event;
+        else return false;
+    }
+    const auto* placement=placement_value?&*placement_value:nullptr;
+    const auto* relinquish=relinquish_value?&*relinquish_value:nullptr;
+    const auto* discard=discard_value?&*discard_value:nullptr;
+    if (!placement || !relinquish || !discard || placement->address==relinquish->address ||
+        discard->before_instruction<=relinquish->before_instruction) return false;
+    const auto type=placement->type;
+    const auto* cls=program.find(type.class_type);
+    const auto stride=size(type),alignment=native_alignment(type);
+    if (!cls || !stride || *stride<=0 || !alignment || *alignment<=0 || *stride%*alignment ||
+        (!type.pointer_depth && std::any_of(cls->fields.begin(),cls->fields.end(),[&](const auto& field){return !scalar(field.type); })))
+        return false;
+    std::set<usize> accounted;
+    const auto mark=[&](auto&& self,intermediate::Value::ID id)->void {
+        const auto* ins=defined(id);
+        if (!ins || !accounted.insert(defs.at(id.index())).second) return;
+        for (auto arg:ins->arguments) self(self,arg);
+    };
+    const auto strip=[&](intermediate::Value::ID id) {
+        for (usize depth=0;depth<16;++depth) {
+            const auto* ins=defined(id);
+            if (!ins || ins->kind!=I::Kind::Conversion) break;
+            if (ins->arguments.size()!=1 || !ins->type.pointer_depth || !ins->operand_type.pointer_depth ||
+                !same_object_type(ins->type,ins->operand_type)) return intermediate::Value::ID{};
+            id=ins->arguments.front();
+        }
+        return id;
+    };
+    const auto dst_id=strip(placement->address),src_id=strip(relinquish->address);
+    const auto* dst_offset=defined(dst_id);const auto* src_offset=defined(src_id);
+    if (!dst_offset || !src_offset || dst_offset==src_offset ||
+        dst_offset->kind!=I::Kind::PointerOffset || src_offset->kind!=I::Kind::PointerOffset ||
+        dst_offset->arguments.size()!=2 || src_offset->arguments.size()!=2 ||
+        !same_object_type(dst_offset->operand_type,type) || !same_object_type(src_offset->operand_type,type) ||
+        defs.at(dst_id.index())>=placement->before_instruction || defs.at(src_id.index())>=relinquish->before_instruction)
+        return false;
+    mark(mark,placement->address);mark(mark,relinquish->address);
+    const I* counter_load{};const I* bound_load{};
+    for (const auto& ins:head.instructions) {
+        if (ins.kind==I::Kind::Binary && &ins!=&cmp) return false;
+        if (ins.result==cmp.arguments[0] && ins.kind==I::Kind::Load) counter_load=&ins;
+        if (ins.result==cmp.arguments[1] && ins.kind==I::Kind::Load) bound_load=&ins;
+    }
+    if (!counter_load || !bound_load || counter_load->arguments.size()!=1 || bound_load->arguments.size()!=1) return false;
+    try {
+        State incoming=state;Frame values=frame;
+        const auto run_head=[&](State& path,Frame& environment) {
+            for (const auto& ins:head.instructions) {
+                if (ins.kind!=I::Kind::FieldAddress && ins.kind!=I::Kind::Load && ins.kind!=I::Kind::Integer &&
+                    ins.kind!=I::Kind::Binary) return false;
+                instruction(fn,ins,path,environment);
+            }
+            return true;
+        };
+        if (!run_head(incoming,values)) return false;
+        const auto condition=lookup(values,head.terminator.condition);
+        auto no_body=incoming;
+        const bool can_exit=assume(no_body,condition,false,head.terminator.span);
+        if (!assume(incoming,condition,true,head.terminator.span)) return false;
+        const auto counter=lookup(values,cmp.arguments[0]),bound=lookup(values,cmp.arguments[1]);
+        const auto current=affine_value(incoming,counter),count=affine_value(incoming,bound);
+        if (!current || !count || !affine_equal(incoming,*current,{}) ||
+            !affine_order(incoming,{},*count,true) || !integer_width(builtin(counter.type),program.target_layout.pointer_size) ||
+            signed_integer_kind(builtin(counter.type)) || !same_object_type(counter.type,bound.type)) return false;
+        const auto counter_address=lookup(values,counter_load->arguments.front());
+        if (counter_address.address.kind!=AddressKind::Region || counter_address.address.offset_symbol ||
+            !counter_address.address.offset.exact() || counter_address.address.offset.low!=0 || counter_address.address.sum_member)
+            return false;
+        const auto counter_id=counter_address.address.region;
+        const auto& cell=incoming.regions.at(counter_id);
+        if (cell.kind!=RegionKind::Stack || cell.alive!=Liveness::Live || cell.read_only ||
+            !cell.cells.contains(0) || cell.cells.at(0).value.symbol!=counter.symbol) return false;
+        // Evaluate only actual invariant operands and the counter load
+        // chain. The generated element field operations are validated
+        // structurally below, not executed on a fabricated representative.
+        std::set<usize> active,evaluated;
+        const auto evaluate=[&](auto&& self,intermediate::Value::ID id)->bool {
+            if (!id) return false;
+            const auto* ins=defined(id);
+            if (!ins) return values.values.contains(id.index());
+            if (evaluated.contains(id.index())) return true;
+            if (!active.insert(id.index()).second ||
+                (ins->kind!=I::Kind::FieldAddress && ins->kind!=I::Kind::Load &&
+                 ins->kind!=I::Kind::Conversion && ins->kind!=I::Kind::Integer)) return false;
+            for (auto arg:ins->arguments) if (!self(self,arg)) return false;
+            instruction(fn,*ins,incoming,values);
+            active.erase(id.index());evaluated.insert(id.index());return true;
+        };
+        for (const auto* offset:{src_offset,dst_offset}) {
+            if (!evaluate(evaluate,offset->arguments[0]) || !evaluate(evaluate,offset->arguments[1])) return false;
+            const auto index=lookup(values,offset->arguments[1]);
+            if (index.symbol!=counter.symbol) return false;
+        }
+        auto source=lookup(values,src_offset->arguments[0]),destination=lookup(values,dst_offset->arguments[0]);
+        const auto rebase=[&](Value& pointer) {
+            const auto& a=pointer.address;
+            if (a.kind!=AddressKind::Region || a.offset_symbol || !a.offset.exact() || a.offset.low!=0 || a.sum_member)
+                return false;
+            const auto& r=incoming.regions.at(a.region);
+            if (r.placement_object && r.backing && !r.parent) {
+                const auto& backing=incoming.regions.at(r.backing);
+                const auto live=backing.object_regions.find(0);
+                if (r.alive!=Liveness::Live || r.backing_offset!=0 || !same_object_type(r.object_type,type) ||
+                    live==backing.object_regions.end() || live->second!=a.region) return false;
+                pointer.address={AddressKind::Region,r.backing,{0,0}};
+            }
+            return true;
+        };
+        if (!rebase(source) || !rebase(destination) || source.address.region==destination.address.region) return false;
+        const auto src=source.address.region,dst=destination.address.region;
+        auto& old=incoming.regions.at(src);auto& fresh=incoming.regions.at(dst);
+        const bool incoming_source=old.kind==RegionKind::Parameter && old.parameter && incoming.infer_requirements &&
+            !old.parent && !old.backing && (!old.object_type.class_type || same_object_type(old.object_type,type));
+        const auto valid=[&](const Region& region) {
+            return !region.parent && !region.backing && !region.read_only && !region.discarded_range &&
+                !region.foreign_consumed && !region.declared_bytes && !region.typed_prefix && !region.retired_typed_prefix &&
+                region.alive!=Liveness::Dead && region.nullness!=Nullness::Null;
+        };
+        if (!valid(old) || !valid(fresh) ||
+            (!incoming_source && (old.kind!=RegionKind::Resource || old.alive!=Liveness::Live || old.nullness!=Nullness::NonNull)) ||
+            fresh.kind!=RegionKind::Resource || fresh.alive!=Liveness::Live || fresh.nullness!=Nullness::NonNull ||
+            fresh.has_objects() || !fresh.ended_objects.empty() || !fresh.symbolic_cells.empty()) return false;
+        const auto aligned=proved_alignment(incoming,fresh);
+        if (!aligned || *aligned<*alignment) return false;
+        if (!counted_extent_fits(incoming,fresh,*count,*stride)) {
+            bool inferred=false;
+            // The actual allocation may have been sized as capacity * stride.
+            // Infer precisely count<=capacity, never a record invariant.
+            if (incoming.infer_requirements && fresh.extent_symbol) {
+                for (const auto& [id,product]:incoming.symbols) {
+                    if (!product.numeric_origin || !product.numeric_origin->no_wrap ||
+                        product.numeric_origin->operation!=K::punc_star ||
+                        !incoming.proves_order(id,fresh.extent_symbol,false)) continue;
+                    const auto enough=[&](Id elements,Id width) {
+                        const auto found=incoming.intervals.find(width);
+                        const auto capacity=affine_symbol(incoming,elements);
+                        return found!=incoming.intervals.end() && found->second.exact() && found->second.low==*stride &&
+                            capacity && (affine_order(incoming,*count,*capacity) ||
+                                infer_affine_at_most(incoming,*count,*capacity,bound.type,head.terminator.span));
+                    };
+                    if (enough(product.numeric_origin->left,product.numeric_origin->right) ||
+                        enough(product.numeric_origin->right,product.numeric_origin->left)) {inferred=true;break;}
+                }
+            }
+            if (!inferred) return false;
+        }
+        // Verify all scalar field transfers and the actual counter increment.
+        std::set<usize> moved;
+        const I* increase{};const I* counter_store{};
+        for (usize pos=0;pos<body.instructions.size();++pos) {
+            const auto& ins=body.instructions[pos];
+            if (ins.kind==I::Kind::Binary) {
+                if (increase || ins.operation!=K::punc_plus || ins.arguments.size()!=2 || pos<discard->before_instruction ||
+                    !same_object_type(ins.type,counter.type) ||
+                    !evaluate(evaluate,ins.arguments[0]) || !evaluate(evaluate,ins.arguments[1])) return false;
+                if (lookup(values,ins.arguments[0]).symbol!=counter.symbol ||
+                    !incoming.interval(lookup(values,ins.arguments[1])).exact() ||
+                    incoming.interval(lookup(values,ins.arguments[1])).low!=1) return false;
+                increase=&ins;accounted.insert(pos);mark(mark,ins.arguments[0]);mark(mark,ins.arguments[1]);continue;
+            }
+            if (ins.kind!=I::Kind::Store) continue;
+            if (ins.arguments.size()!=2) return false;
+            if (increase && ins.arguments[1]==increase->result) {
+                if (counter_store || !evaluate(evaluate,ins.arguments[0])) return false;
+                const auto address=lookup(values,ins.arguments[0]);
+                if (address.address.kind!=AddressKind::Region || address.address.region!=counter_id ||
+                    address.address.offset_symbol || !address.address.offset.exact() || address.address.offset.low!=0)
+                    return false;
+                counter_store=&ins;accounted.insert(pos);mark(mark,ins.arguments[0]);continue;
+            }
+            if (type.pointer_depth) {
+                const auto* read=defined(ins.arguments[1]);
+                if (!read || read->kind!=I::Kind::Load || read->arguments.size()!=1 ||
+                    strip(ins.arguments[0])!=dst_id || strip(read->arguments[0])!=src_id ||
+                    pos<placement->before_instruction || pos>=discard->before_instruction ||
+                    defs.at(read->result.index())<relinquish->before_instruction ||
+                    !same_object_type(ins.type,type) || !same_object_type(read->type,type) ||
+                    !moved.insert(0).second) return false;
+                accounted.insert(pos);mark(mark,ins.arguments[0]);mark(mark,ins.arguments[1]);continue;
+            }
+            const auto* target=defined(ins.arguments[0]);const auto* read=defined(ins.arguments[1]);
+            if (!target || !read || target->kind!=I::Kind::FieldAddress || read->kind!=I::Kind::Load ||
+                target->arguments.size()!=1 || read->arguments.size()!=1 || strip(target->arguments[0])!=dst_id ||
+                pos<placement->before_instruction || pos>=discard->before_instruction) return false;
+            const auto* origin=defined(read->arguments[0]);
+            if (!origin || origin->kind!=I::Kind::FieldAddress || origin->arguments.size()!=1 ||
+                strip(origin->arguments[0])!=src_id || origin->field_index!=target->field_index ||
+                origin->field_index>=cls->fields.size() || defs.at(read->result.index())<relinquish->before_instruction ||
+                defs.at(target->result.index())<placement->before_instruction ||
+                !same_object_type(ins.type,cls->fields[origin->field_index].type) ||
+                !same_object_type(read->type,cls->fields[origin->field_index].type) ||
+                !moved.insert(origin->field_index).second) return false;
+            accounted.insert(pos);mark(mark,ins.arguments[0]);mark(mark,ins.arguments[1]);
+        }
+        if (!increase || !counter_store || moved.size()!=(type.pointer_depth?1:cls->fields.size()) || accounted.size()!=body.instructions.size()) return false;
+        if (!old.class_tail) {
+            if (!incoming_source || old.class_range_known || old.has_objects() || !old.object_regions.empty()) return false;
+            incoming.require(describe_region(incoming,src)+" requires actual live independent class elements through the relocation count",head.terminator.span);
+            old.alive=Liveness::Live;old.nullness=Nullness::NonNull;
+            old.class_tail=Region::ClassTail{type,0,incoming.interval(bound),bound.symbol,{},true};
+            old.class_range_known=true;
+        }
+        const auto tail=*old.class_tail;
+        const auto end=affine_interval(incoming,tail.end,tail.end_symbol);
+        if (!same_object_type(tail.type,type) || !end || !affine_equal(incoming,*count,*end) ||
+            (tail.opaque_input && !incoming.infer_requirements)) return false;
+        if (incoming_source) {
+            incoming.require("relocation transfers each source element's actual initialized scalar member values and destruction authority",head.terminator.span);
+            incoming.disjoint.insert(pair(src,dst));
+            for (const auto& [id,other]:incoming.regions) if (id!=src && other.kind==RegionKind::Parameter &&
+                (other.parent || record(other.object_type))) incoming.disjoint.insert(pair(src,id));
+        }
+        // The exact earlier prefix, if any, must contain every element.
+        if (tail.first<0 || tail.first>4096) return false;
+        for (i64 index=0;index<tail.first;++index) {
+            const auto offset=multiply_nonnegative(index,*stride);
+            if (!offset || !old.object_regions.contains(*offset) || !old.objects.contains(*offset)) return false;
+        }
+        auto objects=old.object_regions;
+        if (objects.size()!=old.objects.size()) return false;
+        for (const auto& [offset,id]:objects) {
+            if (offset<0 || offset%*stride || !affine_order(incoming,AffineBound{{},offset / *stride},*count,true))
+                return false;
+            auto& element=incoming.regions.at(id);
+            if (element.alive!=Liveness::Live || !element.placement_object || element.backing!=src ||
+                element.backing_offset!=offset || element.parent || !same_object_type(element.object_type,type) ||
+                element.has_objects() || element.declared_bytes || incoming.pending_relinquish.contains(id))
+                return false;
+            Value from;from.type=type;++from.type.pointer_depth;from.address={AddressKind::Region,id,{0,0}};
+            const auto record_value=load(incoming,from,type,head.terminator.span);
+            Region object;object.kind=RegionKind::Stack;object.alive=Liveness::Live;object.nullness=Nullness::NonNull;
+            object.owner_frame=fresh.owner_frame;object.backing=dst;object.backing_offset=offset;
+            object.placement_object=true;object.object_type=type;object.extent=Interval::constant(*stride);object.alignment=alignment;
+            const auto new_id=incoming.fresh();incoming.regions.emplace(new_id,std::move(object));
+            fresh.objects.emplace(offset,type);fresh.object_regions.emplace(offset,new_id);
+            Value to;to.type=type;++to.type.pointer_depth;to.type.set_mutable_pointee(true);
+            to.address={AddressKind::Region,new_id,{0,0}};
+            store(incoming,to,record_value,type,head.terminator.span);
+            element.explicit_end_origin=head.terminator.span;end_stack(incoming,id,head.terminator.span);
+            old.object_regions.erase(offset);old.objects.erase(offset);
+        }
+        fresh.class_tail=tail;fresh.class_range_known=true;fresh.construction_origin=placement->span;
+        old.class_tail.reset();old.class_range_known=true;
+        old.cells.clear();old.symbolic_cells.clear();old.initialized_all=false;old.initialized_ranges.clear();
+        fresh.initialized_all=false;fresh.initialized_ranges.clear();
+        store(incoming,counter_address,bound,counter.type,head.terminator.span);
+        incoming.effects.push_back("relocate live class range by its actual generated scalar member move; retire old identities");
+        for (const auto& [id,position]:defs) values.values.erase(id);
+        if (!run_head(incoming,values) || !assume(incoming,lookup(values,head.terminator.condition),false,head.terminator.span))
+            return false;
+        if (can_exit) {
+            alternatives.push_back({std::move(no_body),frame,header});
+            auto& alternative=alternatives.back();
+            if (!run_head(alternative.state,alternative.frame)) return false;
+            alternative.block=exit;
+        }
+        state=std::move(incoming);frame=std::move(values);block_id=exit;return true;
+    } catch (const Failure&) {return false;}
+}
+
 } // namespace intermediate::proof

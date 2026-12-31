@@ -44,7 +44,48 @@ source=preamble+'''fn main(i32 argc, char** argv) -> i32 {
     return 0;
 }
 '''
+strings=preamble.replace('import <std::memory>;','import <std::memory>;\nimport <std::string>;')+"""fn main(i32 argc, char** argv) -> i32 {
+    if (argc < 0 || argc > 200) { return 0; }
+    usize count = (usize)argc + 96;
+    std::vector<std::string> items;
+    @items.resize(count) ?? { case void: yield; default: return 0; };
+    mut std::string* raw = @items.data();
+    @raw[20].assign("retained",8) ?? { case void: yield; default: return 0; };
+    @raw[80].assign("retired",7) ?? { case void: yield; default: return 0; };
+    std::string& kept = raw[20];
+    @items.resize(50) ?? { case void: yield; default: return 0; };
+    if (kept.size()!=8 || kept.data()[0]!='r') {return 1;}
+    return 0;
+}
+"""
+retired_string=strings.replace('std::string& kept = raw[20];','std::string& kept = raw[80];').replace(
+    "if (kept.size()!=8 || kept.data()[0]!='r') {return 1;}","return (i32)kept.size();")
+relocated=strings.replace('    std::string& kept = raw[20];','    char* pointee = raw[80].data();').replace(
+    '    @items.resize(50) ?? { case void: yield; default: return 0; };',
+    '    @items.reserve(count+100) ?? { case void: yield; default: return 0; };').replace(
+    "if (kept.size()!=8 || kept.data()[0]!='r') {return 1;}",
+    "if (items.data()[80].size()!=7 || pointee[0]!='r') {return 1;}")
+stale_relocation=relocated.replace('    char* pointee = raw[80].data();','    std::string* stale = &raw[80];').replace(
+    "if (items.data()[80].size()!=7 || pointee[0]!='r') {return 1;}","return (i32)stale->size();")
+pointer_slots=preamble+"""fn main(i32 argc, char** argv) -> i32 {
+    if (argc < 0 || argc > 200) { return 0; }
+    usize count = (usize)argc + 96;
+    std::vector<char*> items;
+    @items.resize(count) ?? { case void: yield; default: return 0; };
+    mut char** raw = @items.data();
+    raw[80] = "hello";
+    @items.reserve(count+100) ?? { case void: yield; default: return 0; };
+    if (items.data()[80][0]!='h' || items.data()[20]!=nullptr) { return 1; }
+    @items.resize(50) ?? { case void: yield; default: return 0; };
+    return 0;
+}
+"""
 cases=[
+ ('modified_owning_partial_truncate',strings,None),
+ ('retired_owning_alias',retired_string,('invalidated lifetime','invalid region')),
+ ('relocate_modified_owning_elements',relocated,None),
+ ('relocation_retires_element_alias',stale_relocation,('invalidated lifetime','invalid region')),
+ ('typed_pointer_slots_relocate',pointer_slots,None),
  ('uniform_dynamic_vector',source,None),
  ('uniform_empty_string_vector',source.replace('std::vector<Item>','std::vector<std::string>').replace('mut Item* raw','mut std::string* raw').replace('raw[80].value != 7','raw[80].size() != 0').replace('import <std::memory>;','import <std::memory>;\nimport <std::string>;'),None),
  ('stale_alias',source.replace('    if (raw[80].value != 7) { return 1; }','    Item* stale = &raw[80];\n    @items.clear();\n    return stale->value;'),('invalidated lifetime','invalid region')),

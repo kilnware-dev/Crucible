@@ -199,7 +199,9 @@ private:
     std::vector<Outcome> execute(const Function&, State, Frame, Function::BasicBlock::ID, usize);
     struct LoopExit { State state; Frame frame; Function::BasicBlock::ID block; };
     bool summarize_class_lifetime_loop(const Function&,State&,Frame&,Function::BasicBlock::ID&,std::vector<LoopExit>&);
+    bool summarize_class_relocation_loop(const Function&,State&,Frame&,Function::BasicBlock::ID&,std::vector<LoopExit>&);
     std::optional<Value> uniform_class_probe(const Function*,Type,const Value*,SourceSpan);
+    bool input_class_destructor_probe(const Function*,Type,SourceSpan);
     bool class_tail_contains(const State&,const Region&,i64 offset) const;
     Value materialize_class_tail(State&,Id backing,i64 offset,Type pointer_type,SourceSpan);
     bool summarize_scalar_loop(const Function&,State&,Frame&,Function::BasicBlock::ID&,std::vector<LoopExit>&,bool early=false,bool recursive_arithmetic=false);

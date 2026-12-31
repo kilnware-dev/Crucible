@@ -176,15 +176,20 @@ struct Region {
     std::optional<TypedPrefix> typed_prefix;
     std::vector<RetiredPrefix> retired_prefixes;
     bool retired_typed_prefix{};
-    // Uniform default-constructed class elements in [first, end).
+    // Contiguous live class range [first,end). Materialized elements
+    // retain individual identities and state, overriding a verified
+    // default prototype. An opaque incoming range has no invented
+    // prototype: its per-element transition is a caller obligation.
     struct ClassTail {
         Type type;
         i64 first{};
         Interval end;
         Id end_symbol{};
         Value prototype;
+        bool opaque_input{};
     };
     std::optional<ClassTail> class_tail;
+    bool class_range_known{}; // an ended range cannot be inferred live again
     bool has_objects() const { return !objects.empty() || typed_prefix.has_value() || class_tail.has_value(); }
     // A release of another unclassified parameter may also have invalidated
     // this parameter. A subsequent access requires distinct provenance.
