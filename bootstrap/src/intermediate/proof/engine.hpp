@@ -226,6 +226,8 @@ private:
     Interval numeric_type_range(Type type) const;
     bool scalar(Type type) const;
     bool record(Type type) const;
+    bool generated_sum_payload_record(Type type) const;
+    void check_generated_sum_payload_destination(State&,Id source,const Value& destination,Id frame,SourceSpan);
     bool structured_array(Type type) const;
     Value array_element_address(State&, const Value&, Type, usize, SourceSpan);
     Value field_address(State&, const Value&, Type, usize, SourceSpan);

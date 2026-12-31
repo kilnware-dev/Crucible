@@ -104,6 +104,74 @@ bool Engine::record(Type type) const {
     const auto* cls=program.find(type.class_type);
     return cls && !cls->result_type && !cls->array_element.class_type && !scalar(type) && supported(supported,type);
 }
+bool Engine::generated_sum_payload_record(Type type) const {
+    // Match the narrow structural subset of the generated move lowering.
+    // The lowering separately verifies that every selected move is defaulted
+    // or compiler-generated; here check only the actual represented shape.
+    usize nodes=0;
+    const auto supported=[&](auto&& self,Type t,usize depth)->bool {
+        if (++nodes>64 || depth>16 || t.reference_access) return false;
+        if (scalar(t)) return true;
+        const auto* cls=program.find(t.class_type);
+        if (!cls || !cls->layout_complete || cls->incomplete || cls->untagged_union || cls->result_type ||
+            cls->array_element.class_type || cls->function_signature || !cls->virtual_slots.empty() ||
+            cls->builtin_type!=K::none || !record(t)) return false;
+        for (const auto& field:cls->fields)
+            if (!self(self,field.type,depth+1)) return false;
+        return true;
+    };
+    return supported(supported,type,0);
+}
+
+void Engine::check_generated_sum_payload_destination(State& state,Id source,const Value& destination,Id frame,SourceSpan span) {
+    const auto& address=destination.address;
+    if (address.kind!=AddressKind::Region || address.sum_member || address.offset_symbol || !address.offset.exact() ||
+        address.offset.low!=0 || address.region==source || !destination.type.pointer_depth)
+        fail(span,"generated nested payload relocation needs its actual distinct complete destination");
+    const auto target=state.regions.find(address.region);
+    const auto& original=state.regions.at(source);
+    if (target==state.regions.end() || target->second.kind!=RegionKind::Stack || target->second.parent || target->second.backing ||
+        target->second.owner_frame!=frame || !generated_sum_payload_record(original.object_type))
+        fail(span,"generated nested payload relocation needs its actual live construction storage");
+    std::set<Id> sources,targets;
+    usize nodes=0;
+    const auto verify=[&](auto&& self,Id from,Id into,Type type,usize depth)->void {
+        if (++nodes>64 || depth>16 || !sources.insert(from).second || !targets.insert(into).second ||
+            sources.contains(into) || targets.contains(from))
+            fail(span,"generated payload relocation requires distinct acyclic member identities");
+        const auto from_at=state.regions.find(from),into_at=state.regions.find(into);
+        if (from_at==state.regions.end() || into_at==state.regions.end())
+            fail(span,"generated payload relocation has an absent source or destination member");
+        const auto& before=from_at->second;const auto& after=into_at->second;
+        const auto live=[&](const Region& object) {
+            return object.alive==Liveness::Live && object.nullness==Nullness::NonNull && !object.storage_ended &&
+                !object.discarded_range && !object.foreign_consumed && !object.declared_bytes && !object.has_objects() &&
+                !object.occupant && !object.failure_released && object.owner_frame==frame && same_object_type(object.object_type,type);
+        };
+        if (!live(before) || !live(after) || (from!=source && state.pending_relinquish.contains(from)) ||
+            state.pending_relinquish.contains(into))
+            fail(span,"generated payload relocation must preserve occupied member lifetimes and discharge only the matching source");
+        if (scalar(type)) {
+            const auto prior=before.cells.find(0),next=after.cells.find(0);
+            if (!before.fields.empty() || !after.fields.empty() || prior==before.cells.end() || next==after.cells.end() ||
+                !same_object_type(prior->second.type,type) || !same_object_type(next->second.type,type) ||
+                !compare(state,K::punc_equalequal,prior->second.value,next->second.value).value_or(false))
+                fail(span,"generated payload relocation destination must contain the actual transferred scalar member value");
+            return;
+        }
+        const auto* cls=program.find(type.class_type);
+        if (!cls || before.fields.size()!=cls->fields.size() || after.fields.size()!=cls->fields.size())
+            fail(span,"generated payload relocation requires every occupied nested member at the actual destination");
+        for (usize index=0;index<cls->fields.size();++index) {
+            const auto old_member=before.fields.find(index),new_member=after.fields.find(index);
+            if (old_member==before.fields.end() || new_member==after.fields.end() ||
+                state.regions.at(old_member->second).parent!=from || state.regions.at(new_member->second).parent!=into)
+                fail(span,"generated payload relocation must preserve the corresponding semantic nested member");
+            self(self,old_member->second,new_member->second,cls->fields[index].type,depth+1);
+        }
+    };
+    verify(verify,source,address.region,original.object_type,0);
+}
 bool Engine::structured_array(Type type) const {
     if (type.pointer_depth || type.reference_access) return false;
     const auto* cls=program.find(type.class_type);

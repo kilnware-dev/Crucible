@@ -176,18 +176,37 @@ core::Result<LValue> ast_lowerer::relocate_location(FunctionBuild& build, fronte
                             const auto k=builtin_kind(type);
                             return !type.reference_access && (type.pointer_depth || (k!=frontend::Token::Kind::none && k!=frontend::Token::Kind::kw_void));
                         };
-                        const auto* cls=program.find(location->type.class_type);
-                        bool supported=trivial(location->type);
-                        if (!supported && cls && !cls->untagged_union && !cls->result_type && !cls->array_element.class_type && cls->virtual_slots.empty() &&
-                            std::all_of(cls->fields.begin(),cls->fields.end(),[&](const auto& field){return trivial(field.type);})) {
-                            auto selected=move_constructor(location->type,operand.span);
+                        // Recursively generated moves of a bounded ordinary
+                        // record tree have an actual field-wise transition.
+                        // In particular an empty stateless member is a real
+                        // nested object, not grounds to discard ownership of
+                        // the enclosing sum. Arbitrary custom move bodies,
+                        // arrays, unions and virtual subobjects remain out of
+                        // this small generated-move proof slice.
+                        usize nodes=0;
+                        const auto generated=[&](auto&& self,Type type,usize depth)->core::Result<bool> {
+                            if (++nodes>64 || depth>16 || type.reference_access) return false;
+                            if (trivial(type)) return true;
+                            auto complete=complete_class(type,operand.span);
+                            if (!complete) return std::unexpected(complete.error());
+                            const auto* cls=program.find(type.class_type);
+                            if (!cls || !cls->layout_complete || cls->incomplete || cls->untagged_union || cls->result_type ||
+                                cls->array_element.class_type || cls->function_signature || !cls->virtual_slots.empty() ||
+                                cls->builtin_type!=frontend::Token::Kind::none) return false;
+                            const auto fields=cls->fields; // move resolution can instantiate additional classes
+                            auto selected=move_constructor(type,operand.span);
                             if (!selected) return std::unexpected(selected.error());
-                            supported=!*selected || function(*selected).defaulted;
-                        }
-                        // Arbitrary user-defined moves or nested object
-                        // effects need a full active-payload proof, not a
-                        // fabricated independent storage identity.
-                        if (supported) event=End::SumPayloadRelinquish;
+                            if (*selected && !function(*selected).defaulted) return false;
+                            for (const auto& field:fields) {
+                                auto supported=self(self,field.type,depth+1);
+                                if (!supported) return std::unexpected(supported.error());
+                                if (!*supported) return false;
+                            }
+                            return true;
+                        };
+                        auto supported=generated(generated,location->type,0);
+                        if (!supported) return std::unexpected(supported.error());
+                        if (*supported) event=End::SumPayloadRelinquish;
                     }
             }
         }
@@ -912,8 +931,10 @@ core::Result<Value::ID> ast_lowerer::finish_move(FunctionBuild& build, Type type
                 if (event.kind==End::MemberRelinquish) ending=End::MemberEnd;
                 if (event.kind==End::SumPayloadRelinquish) ending=End::SumPayloadEnd;
             }
-            build.function.lifetime_ends.push_back({build.current_block,
-                build.function.blocks.at(build.current_block.index()).instructions.size(),source,span,ending});
+            Function::LifetimeEnd endpoint{build.current_block,
+                build.function.blocks.at(build.current_block.index()).instructions.size(),source,span,ending};
+            if (ending==End::SumPayloadEnd) endpoint.relocation_destination=destination;
+            build.function.lifetime_ends.push_back(std::move(endpoint));
         }
     }
     if (*outcome) {

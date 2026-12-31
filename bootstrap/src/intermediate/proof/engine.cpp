@@ -5445,9 +5445,7 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                         fail(span,"tagged-union payload is inactive");
                     auto type=address.type;type.remove_pointers();type.reference_access=0;
                     const auto width=size(type);
-                    const auto* cls=program.find(type.class_type);
-                    const bool simple=scalar(type) || (record(type) && cls &&
-                        std::all_of(cls->fields.begin(),cls->fields.end(),[&](const auto& field){return scalar(field.type);}));
+                    const bool simple=generated_sum_payload_record(type);
                     if (!width || (!simple && !(destroying_payload && record(type))) ||
                         !same_object_type(sum_type->result_alternatives[*sum.alternative],type))
                         fail(span,"tagged-union payload lifetime transition needs a supported complete value");
@@ -5556,6 +5554,15 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                     if (parent.alive!=Liveness::Live || !parent.cells.contains(0) || !sum_type || !sum_type->result_type ||
                         sum_type->failure_transport || std::none_of(parent.fields.begin(),parent.fields.end(),[&](const auto& slot){return slot.second==id;}))
                         fail(span,"relocated payload no longer belongs to its active tagged union");
+                    const auto* payload_type=program.find(region.object_type.class_type);
+                    const bool nested=payload_type && !scalar(region.object_type) &&
+                        std::any_of(payload_type->fields.begin(),payload_type->fields.end(),[&](const auto& field){return !scalar(field.type);});
+                    if (nested) {
+                        if (!event.relocation_destination) fail(span,"nested tagged-union relocation lost its actual generated destination");
+                        const auto destination=lookup(frame,event.relocation_destination);
+                        check_scalar_lifetime(state,destination,span);
+                        check_generated_sum_payload_destination(state,id,destination,frame.id,span);
+                    }
                     state.pending_relinquish.erase(id);
                     region.explicit_end_origin=span;end_stack(state,id,span);
                     ++parent.sum_generation;parent.cells.clear();

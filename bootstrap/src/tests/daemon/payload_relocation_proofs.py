@@ -1,11 +1,13 @@
 """Relocation transfers dispatch-owned values and invalidates their old aliases."""
 import hashlib
+import json
 import pathlib
 import subprocess
 import sys
 import tempfile
 
 compiler=pathlib.Path(sys.argv[1]).resolve()
+providers=pathlib.Path(__file__).resolve().parents[4]/'libs'
 manifest='''version: "2026.12"
 defaults:
   profile: proof
@@ -17,7 +19,7 @@ targets:
   app:
     type: executable
     entry: main.cb
-'''
+''' + 'providers:\n  - type: directory\n    path: ' + json.dumps(providers.as_posix()) + '\n'
 header='''class failure {
   public:
     fn failure(i32 code) : this.code = code {}
@@ -94,9 +96,54 @@ fn main(i32 argc, char** argv) -> i32 {
     return *saved;
 }
 '''
+nested_owner='''include <clib>;
+import <clib>;
+class stateless_policy {}
+class policy {
+    i32 code = 7;
+    stateless_policy empty;
+}
+class owner {
+    mut i32* ptr;
+    mut i32* marker;
+    policy metadata;
+    fn owner(mut i32* ptr, mut i32* marker) : this.ptr = ptr, this.marker = marker {}
+    fn ~owner() {
+        discard $*this.ptr;
+        clib::free(this.ptr);
+        *this.marker = *this.marker + 1;
+    }
+}
+fn choose(mut i32* ptr, mut i32* marker, bool active) -> owner | bool {
+    if (active) { return owner(ptr,marker); }
+    return false;
+}
+fn main(i32 argc, char** argv) -> i32 {
+    mut i32* p = (mut i32*)clib::malloc(4);
+    if (p == nullptr) { return 0; }
+    new i32(7) @ (p);
+    i32 marker = 0;
+    {
+        owner moved = choose(p,&marker,argc==1) ?? {
+            case owner value: yield $value;
+            case bool: discard $*p; clib::free(p); return 0;
+        };
+        if (marker != 0 || *moved.ptr != 7 || moved.metadata.code != 7) { return 1; }
+    }
+    return marker - 1;
+}
+'''
+stale_nested=nested_owner.replace('case owner value: yield $value;',
+    'case owner value: i32* stale=&value.metadata.code; owner forwarded=$value; discard *stale; yield $forwarded;')
+custom_nested=nested_owner.replace('    stateless_policy empty;', '''    stateless_policy empty;
+    fn policy() {}
+    fn policy(policy$ source) { this.code = source.code + 1; abandon $source; }''')
+
 cases=[('active_class_payload_cleanup',destroyed,None),('default_active_class_payload_cleanup',default_destroyed,None),
        ('expired_class_payload_field',expired_field,'invalidated lifetime'),('ordinary_record_payload',ordinary,None),('raised_owned_payload',raised,None),
-       ('ordinary_scalar_payload',scalar,None),('stale_payload_alias',stale,'invalidated lifetime')]
+       ('ordinary_scalar_payload',scalar,None),('stale_payload_alias',stale,'invalidated lifetime'),
+       ('nested_generated_owned_payload',nested_owner,None),('stale_nested_payload_alias',stale_nested,'invalidated lifetime'),
+       ('nested_custom_move_not_generated',custom_nested,'CAT1010')]
 for name,source,diagnostic in cases:
     with tempfile.TemporaryDirectory(prefix='payload-relocation-'+name) as tmp:
         path=pathlib.Path(tmp);config=path/'cinnabar.yaml'

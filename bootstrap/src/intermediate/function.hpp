@@ -135,6 +135,7 @@ struct Function {
         enum class Kind : u08 { Scope, Unsupported, DirectRelinquish, IndirectRelinquish, Discard, Abandon, MemberRelinquish, MemberEnd, CheckDestroy, DestroyMember, ConditionalScope, SumPayloadRelinquish, SumPayloadEnd };
         Kind kind{Kind::Scope};
         usize member_index{}; // semantic field/element slot for ordinary destruction
+        Value::ID relocation_destination{}; // actual generated sum-payload destination, not a new identity
     };
     std::vector<LifetimeEnd> lifetime_ends;
 
