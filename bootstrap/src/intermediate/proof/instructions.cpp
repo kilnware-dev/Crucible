@@ -325,7 +325,25 @@ void Engine::instruction(const Function& fn, const I& ins, State& state, Frame& 
             // that storage was reserved by the failure transport ABI.
             (void)load(state,payload,type,ins.span);
         } else if (!scalar(type) && builtin(type)!=K::kw_void) {
-            if (!record(type) || ins.arguments.size()!=1 || !arg(0).record_elements || !same_object_type(arg(0).type,type))
+            // A successful fallible function can return an ordinary tagged
+            // union. Its success transport encloses that union as a value,
+            // not as a second payload storage allocation. Validate the
+            // active nested alternative recursively; never manufacture a
+            // payload or relax owned raised-payload checks above.
+            const auto constructed=[&](auto&& self,const Value& value,Type expected)->bool {
+                budget(ins.span);
+                if (!same_object_type(value.type,expected)) return false;
+                if (scalar(expected)) return true;
+                const auto* nested=program.find(expected.class_type);
+                if (nested && nested->result_type && !nested->failure_transport && !expected.pointer_depth && !expected.reference_access) {
+                    if (!value.alternative || *value.alternative>=nested->result_alternatives.size()) return false;
+                    const auto alternative=nested->result_alternatives[*value.alternative];
+                    if (builtin(alternative)==K::kw_void && !alternative.pointer_depth) return !value.payload;
+                    return value.payload && self(self,*value.payload,alternative);
+                }
+                return record(expected) && value.record_elements && nested && value.record_elements->size()==nested->fields.size();
+            };
+            if (ins.arguments.size()!=1 || !constructed(constructed,arg(0),type))
                 fail(ins.span,"object-valued result requires a constructed payload lifetime");
         }
         out.alternative=ins.result_alternative_index;
