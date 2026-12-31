@@ -92,14 +92,46 @@ fn main(i32 argc, char** argv) -> i32 {
 }
 """, None, None, False),
     ("actual_index_requirement", """
-fn at(i32* input) -> i32 {
-    return input[2];
+fn at(i32* input, usize index) -> i32 {
+    return input[index];
 }
 fn main(i32 argc, char** argv) -> i32 {
     i32[1] source;
-    return at(&source[0]); // expected primary
+    return at(&source[0], 2); // expected primary
 }
-""", "call to at does not satisfy inferred requirement", "return at(&source[0]); // expected primary", True),
+""", "call to at does not satisfy inferred requirement", "return at(&source[0], 2); // expected primary", True),
+    ("local_index_stays_body", """
+fn at(i32* input) -> i32 {
+    return input[2]; // expected primary
+}
+fn main(i32 argc, char** argv) -> i32 {
+    i32[1] source;
+    return at(&source[0]);
+}
+""", "CAT1010", "return input[2]; // expected primary", False),
+    ("callee_cast_stays_body", """
+fn cast_bad(i32* input) -> i64 {
+    i64* casted = (i64*)input;
+    return *casted; // expected primary
+}
+fn main(i32 argc, char** argv) -> i32 {
+    i32 value = 0;
+    discard cast_bad(&value);
+    return 0;
+}
+""", "CAT1010", "return *casted; // expected primary", False),
+
+    ("ambiguous_intermediary_stops_forwarding", helper + """
+fn middle(i32* first, i32* second) -> i32 {
+    return read_value(first); // expected primary
+}
+fn outer(i32* input) -> i32 {
+    return middle(input, input);
+}
+fn main(i32 argc, char** argv) -> i32 {
+    return outer(nullptr);
+}
+""", "call to read_value does not satisfy inferred requirement", "return read_value(first); // expected primary", True),
 
 ]
 with tempfile.TemporaryDirectory(prefix="inferred-call-diag-") as directory:

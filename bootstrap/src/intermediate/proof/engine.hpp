@@ -11,7 +11,7 @@ namespace intermediate::proof {
 class Failure : public std::exception {
 public:
     core::Error error;
-    struct CallOrigin { Function::ID callee; SourceSpan call; std::optional<usize> input_parameter; };
+    struct CallOrigin { Function::ID callee; SourceSpan call; std::optional<usize> input_parameter, index_parameter; };
     std::vector<CallOrigin> calls;
     // A diagnostic witness, never an inferred assumption or acceptance rule.
     struct InputWitness {
@@ -21,14 +21,15 @@ public:
         Nullness nullness{Nullness::Unknown};
         Liveness alive{Liveness::Unknown};
         RegionKind region_kind{};
-        Type object_type;
+        Type designation_type, object_type;
         Id owner{}, storage{}, extent_symbol{}, alignment_symbol{};
         Interval extent;
         std::optional<i64> alignment;
         bool storage_ended{}, discarded{}, foreign_consumed{}, exposed{}, initialized_all{}, initialization_forgotten{}, readable{}, read_only{}, declared_bytes{};
-        usize cells{};
+        std::vector<std::pair<i64,Type>> cells; // exact initialized cell shape, bounded by input_witness
         bool same_input(const InputWitness& current) const {
             return symbol==current.symbol && region==current.region && kind==current.kind && offset==current.offset &&
+                designation_type==current.designation_type &&
                 (nullness==Nullness::Unknown || nullness==current.nullness) &&
                 alive==current.alive && region_kind==current.region_kind && object_type==current.object_type &&
                 owner==current.owner && storage==current.storage && extent_symbol==current.extent_symbol &&
@@ -38,7 +39,14 @@ public:
                 readable==current.readable && read_only==current.read_only && declared_bytes==current.declared_bytes && cells==current.cells;
         }
     };
-    struct ActualInputPredicate { InputWitness input; std::string predicate; std::string help; };
+    struct IndexWitness {
+        Id symbol{};
+        Type type;
+        Interval interval;
+        bool operator==(const IndexWitness&) const = default;
+    };
+    struct ActualInputPredicate { InputWitness input; std::optional<IndexWitness> index; std::string predicate; std::string help; };
+    bool actual_index_predicate{}; // an unmatched local/ambiguous index cannot become a caller predicate
     std::optional<ActualInputPredicate> actual_input_predicate;
     // This is a caller-bound unsupported capability, not a proof of an
     // invalid operation and not permission to ignore arbitrary failures.
@@ -178,8 +186,9 @@ public:
 private:
     [[noreturn]] void fail(SourceSpan span, std::string message) const;
     static std::optional<Failure::InputWitness> input_witness(const State&, const Value&);
+    std::optional<Failure::IndexWitness> index_witness(const State&, const Value&) const;
     [[noreturn]] void fail_input_predicate(const State&, const Value&, SourceSpan, std::string message,
-        std::string predicate, std::string help) const;
+        std::string predicate, std::string help, const Value* index=nullptr) const;
 
     [[noreturn]] void undestroyed(SourceSpan exit, const State&, Id region, std::string message) const;
     [[noreturn]] void overwritten_resource(SourceSpan later, const State&, Id region, std::string message) const;

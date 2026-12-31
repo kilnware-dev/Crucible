@@ -1245,8 +1245,8 @@ Value Engine::offset(State& state, const I& ins, const Value& pointer, const Val
     auto destination=pointer.address;destination.offset={*low,*high};destination.offset_symbol=0;
     if (region.kind != RegionKind::Parameter && !covered(state,region,destination,0))
         fail_input_predicate(state,pointer,ins.span,"pointer offset is outside the proven region",
-            "the pointer offset must stay within the live allocation extent",
-            "Check the index and count against the supplied live allocation before calling.");
+            "the input index and pointer offset must stay within the live allocation extent",
+            "Check the index and count against the supplied live allocation before calling.",&index);
     if (region.kind == RegionKind::Parameter) {
         if (!state.infer_requirements) fail(ins.span,"caller has not established pointer offset provenance");
         state.require(describe_region(state,pointer.address.region) +

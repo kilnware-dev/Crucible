@@ -219,6 +219,7 @@ std::optional<Failure::InputWitness> Engine::input_witness(const State& state,co
         address.kind==AddressKind::Sentinel) return {};
     Failure::InputWitness result;
     result.symbol=value.symbol;result.region=address.region;result.kind=address.kind;result.offset=address.offset;
+    result.designation_type=value.type;
     if (address.kind!=AddressKind::Region) return result;
     const auto at=state.regions.find(address.region);
     if (at==state.regions.end()) return {};
@@ -228,7 +229,8 @@ std::optional<Failure::InputWitness> Engine::input_witness(const State& state,co
     if (region.parent || region.backing || region.occupant || region.placement_object || region.has_objects() ||
         !region.fields.empty() || !region.ended_objects.empty() || !region.scalar_lifetimes.empty() ||
         !region.symbolic_cells.empty() || !region.initialized_ranges.empty() || region.terminated_string ||
-        region.retired_typed_prefix || region.borrowed_value || !region.possible_releases.empty()) return {};
+        region.retired_typed_prefix || region.borrowed_value || !region.possible_releases.empty() ||
+        region.cells.size()>32) return {};
     result.nullness=region.nullness;result.alive=region.alive;result.region_kind=region.kind;result.object_type=region.object_type;
     result.owner=region.owner_frame;result.storage=region.storage_frame;result.extent=state.extent(region);
     result.extent_symbol=region.extent_symbol;result.alignment=region.alignment;result.alignment_symbol=region.alignment_symbol;
@@ -236,14 +238,25 @@ std::optional<Failure::InputWitness> Engine::input_witness(const State& state,co
     result.foreign_consumed=region.foreign_consumed;result.exposed=region.native_exposed;
     result.initialized_all=region.initialized_all;result.initialization_forgotten=region.initialization_forgotten;
     result.readable=region.readable;result.read_only=region.read_only;result.declared_bytes=region.declared_bytes;
-    result.cells=region.cells.size();return result;
+    for (const auto& [offset,cell]:region.cells) result.cells.emplace_back(offset,cell.type);
+    return result;
+}
+std::optional<Failure::IndexWitness> Engine::index_witness(const State& state,const Value& value) const {
+    if (!value.symbol || value.type.pointer_depth || value.type.reference_access ||
+        !integer_width(builtin(value.type),program.target_layout.pointer_size)) return {};
+    const auto interval=state.interval(value);
+    if (!interval.exact() || interval.low<0) return {};
+    return Failure::IndexWitness{value.symbol,value.type,interval};
 }
 [[noreturn]] void Engine::fail_input_predicate(const State& state,const Value& input,SourceSpan span,
-    std::string message,std::string predicate,std::string help) const {
+    std::string message,std::string predicate,std::string help,const Value* index) const {
     try {fail(span,std::move(message));}
     catch (Failure& failure) {
-        if (auto witness=input_witness(state,input))
-            failure.actual_input_predicate=Failure::ActualInputPredicate{std::move(*witness),std::move(predicate),std::move(help)};
+        failure.actual_index_predicate=index!=nullptr;
+        const auto bound=index?index_witness(state,*index):std::optional<Failure::IndexWitness>{};
+        if ((!index || bound))
+            if (auto witness=input_witness(state,input))
+                failure.actual_input_predicate=Failure::ActualInputPredicate{std::move(*witness),bound,std::move(predicate),std::move(help)};
         throw;
     }
 }
@@ -2279,6 +2292,10 @@ std::vector<Outcome> Engine::call(const Function& fn, State state, const std::ve
     if (!fn.external && fn.function_abi.empty() && span.file)
         for (usize index=0;index<args.size();++index)
             if (auto witness=input_witness(state,args[index])) entry_pointers.emplace_back(index,std::move(*witness));
+    std::vector<std::pair<usize,Failure::IndexWitness>> entry_indices;
+    if (!entry_pointers.empty())
+        for (usize index=0;index<args.size();++index)
+            if (auto witness=index_witness(state,args[index])) entry_indices.emplace_back(index,std::move(*witness));
     try {
         if (auto reused=reuse_scalar_summary(fn,state,args,span)) {
             if (call_stats) ++call_stats->scalar_summary_returns;
@@ -2316,7 +2333,7 @@ std::vector<Outcome> Engine::call(const Function& fn, State state, const std::ve
         // Preserve the actual unwind, innermost call first. Reanchor only
         // after independently checking which operation was an inferred
         // precondition of a successfully verified callee.
-        std::optional<usize> input_parameter;
+        std::optional<usize> input_parameter,index_parameter;
         if (failure.actual_input_predicate) {
             for (const auto& [index,witness]:entry_pointers)
                 if (witness.same_input(failure.actual_input_predicate->input)) {
@@ -2325,8 +2342,16 @@ std::vector<Outcome> Engine::call(const Function& fn, State state, const std::ve
                     if (input_parameter) {input_parameter.reset();break;}
                     input_parameter=index;
                 }
+            if (failure.actual_input_predicate->index) {
+                for (const auto& [index,witness]:entry_indices)
+                    if (witness==*failure.actual_input_predicate->index) {
+                        if (index_parameter) {index_parameter.reset();break;}
+                        index_parameter=index;
+                    }
+                if (!index_parameter) input_parameter.reset();
+            }
         }
-        if (span.file) failure.calls.push_back({fn.id,span,input_parameter});
+        if (span.file) failure.calls.push_back({fn.id,span,input_parameter,index_parameter});
         throw;
     }
 }
@@ -6002,18 +6027,28 @@ Verification Engine::run(const std::set<usize>& disconnected_providers,
         const Function* callee=nullptr;
         std::vector<std::string> predicates;
         if (!completeness_failure) for (const auto& call:failure.calls) {
-            if (same_span(call.call,internal_span)) continue;
             const auto* called=program.find(call.callee);
-            if (!called) continue;
             if (failure.actual_input_predicate) {
-                if (!call.input_parameter || *call.input_parameter>=called->parameters.size()) continue;
+                // A proven forwarding chain is contiguous. A local alias,
+                // cast, ambiguous parameter or opaque frame stops it; an
+                // outer matching value alone is not evidence of forwarding.
+                if (!called || !call.input_parameter || *call.input_parameter>=called->parameters.size()) break;
                 const auto index=*call.input_parameter;
                 const auto name=std::string(identifiers.find(called->parameters[index].name));
-                caller=call.call;callee=called;
-                predicates={"argument "+std::to_string(index+1)+(name.empty()?"":" ('"+name+"')")+
-                    ": "+failure.actual_input_predicate->predicate};
+                std::string subject="argument "+std::to_string(index+1)+(name.empty()?"":" ('"+name+"')");
+                if (failure.actual_input_predicate->index) {
+                    if (!call.index_parameter || *call.index_parameter>=called->parameters.size()) break;
+                    const auto position=*call.index_parameter;
+                    const auto index_name=std::string(identifiers.find(called->parameters[position].name));
+                    subject+=" and index argument "+std::to_string(position+1)+(index_name.empty()?"":" ('"+index_name+"')");
+                }
+                if (!same_span(call.call,internal_span)) {
+                    caller=call.call;callee=called;
+                    predicates={subject+": "+failure.actual_input_predicate->predicate};
+                }
                 continue;
             }
+            if (failure.actual_index_predicate || !called || same_span(call.call,internal_span)) continue;
             const auto checked=verified_requirements.find(call.callee.index());
             if (checked==verified_requirements.end()) continue;
             std::vector<std::string> at_origin;
