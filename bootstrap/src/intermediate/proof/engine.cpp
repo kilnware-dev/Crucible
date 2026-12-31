@@ -6,6 +6,7 @@
 #include "core/native_stack.hpp"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -24,7 +25,7 @@ namespace intermediate::proof {
 struct ExecutionProfile {
     using Clock=std::chrono::steady_clock;
     static constexpr std::uintptr_t no_sample=~std::uintptr_t{};
-    bool enabled{}, stack_trace{};
+    bool enabled{}, stack_trace{}, call_trace{};
     unsigned long long session{};
     std::uintptr_t stack_low{},stack_high{};
     std::uintptr_t anchor{}, maximum_growth{}, minimum_remaining{no_sample};
@@ -33,14 +34,29 @@ struct ExecutionProfile {
     std::string_view name;
     Clock::time_point started;
     bool active{};
+    struct CallStats {
+        std::string_view name;
+        usize invocations{}, external_invocations{}, dispatches{}, scalar_summary_returns{}, linear_summary_calls{};
+        usize inclusive_budgets{}, self_budgets{};
+        Clock::duration inclusive{},self{};
+        bool reported{};
+    };
+    struct Invocation;
+    std::vector<CallStats> call_stats;
+    Invocation* current_invocation{};
 
-    explicit ExecutionProfile(core::NativeStackRange bounds) noexcept {
+    explicit ExecutionProfile(core::NativeStackRange bounds,usize functions) noexcept {
         const auto* setting=std::getenv("CRUCIBLE_PROOF_PROFILE");
         if (!setting) return;
         const std::string_view value(setting);
         stack_trace=value=="stack";
-        enabled=stack_trace || value=="1";
+        call_trace=value=="calls";
+        enabled=stack_trace || call_trace || value=="1";
         if (!enabled) return;
+        // A failed diagnostic allocation cannot change verification. Keep
+        // ordinary per-root profiling, and omit only detailed call metrics.
+        if (call_trace) try { call_stats.resize(functions); }
+        catch (...) { call_trace=false; }
         static std::atomic<unsigned long long> sequence{};
         session=sequence.fetch_add(1,std::memory_order_relaxed)+1;
         // This is only a sampled OS allocation range; it is not a
@@ -51,6 +67,10 @@ struct ExecutionProfile {
     void begin(usize id,std::string_view label) noexcept {
         if (!enabled) return;
         root=id;name=label;active=true;budget_calls=0;maximum_depth=0;
+        if (call_trace) {
+            std::fill(call_stats.begin(),call_stats.end(),CallStats{});
+            current_invocation=nullptr;
+        }
         maximum_growth=0;minimum_remaining=no_sample;
         anchor=reinterpret_cast<std::uintptr_t>(&id);
         next_growth=64*1024;next_depth=4;
@@ -83,6 +103,82 @@ struct ExecutionProfile {
         next_depth=std::max(next_depth,(depth/4+1)*4);
     }
 
+    // Each admitted invocation is a real interpreter/foreign transition,
+    // including speculative scalar evaluations. Ordinary call dispatch and
+    // summary reuse counters are tracked separately. Inclusive metrics include
+    // nested admitted invocations; self excludes those invocations, not all
+    // internal compiler helper work. These are diagnostic identities only.
+    CallStats* callee(Function::ID id,std::string_view label) noexcept {
+        if (!call_trace || !active || !id || id.index()>=call_stats.size()) return nullptr;
+        auto& stats=call_stats[id.index()];
+        stats.name=label;
+        return &stats;
+    }
+    struct Invocation {
+        ExecutionProfile* owner{};
+        Invocation* parent{};
+        CallStats* stats{};
+        Clock::time_point started;
+        Clock::duration child_time{};
+        usize initial_budgets{},child_budgets{};
+        Invocation(ExecutionProfile* profile,Function::ID id,std::string_view label,bool external) noexcept {
+            if (!profile || !(stats=profile->callee(id,label))) return;
+            owner=profile;parent=owner->current_invocation;owner->current_invocation=this;
+            if (external) ++stats->external_invocations;
+            else ++stats->invocations;
+            initial_budgets=owner->budget_calls;
+            started=Clock::now();
+        }
+        ~Invocation() {
+            if (!owner) return;
+            const auto elapsed=Clock::now()-started;
+            const auto budgets=owner->budget_calls-initial_budgets;
+            stats->inclusive+=elapsed;
+            stats->self+=elapsed>child_time?elapsed-child_time:Clock::duration{};
+            stats->inclusive_budgets+=budgets;
+            stats->self_budgets+=budgets>child_budgets?budgets-child_budgets:0;
+            owner->current_invocation=parent;
+            if (parent) { parent->child_time+=elapsed;parent->child_budgets+=budgets; }
+        }
+        Invocation(const Invocation&)=delete;
+        Invocation& operator=(const Invocation&)=delete;
+    };
+
+    void print_calls() noexcept {
+        if (!call_trace) return;
+        constexpr usize limit=16;
+        constexpr usize missing=std::numeric_limits<usize>::max();
+        const auto top=[&](auto score) {
+            std::array<usize,limit> ranking;ranking.fill(missing);
+            for (usize index=0;index<call_stats.size();++index) {
+                if (!score(call_stats[index])) continue;
+                for (usize place=0;place<limit;++place) {
+                    if (ranking[place]==missing || score(call_stats[index])>score(call_stats[ranking[place]])) {
+                        for (usize move=limit-1;move>place;--move) ranking[move]=ranking[move-1];
+                        ranking[place]=index;break;
+                    }
+                }
+            }
+            for (const auto index:ranking) {
+                if (index==missing) break;
+                auto& stats=call_stats[index];
+                if (stats.reported) continue;
+                stats.reported=true;
+                const auto inclusive=std::chrono::duration_cast<std::chrono::microseconds>(stats.inclusive).count();
+                const auto self=std::chrono::duration_cast<std::chrono::microseconds>(stats.self).count();
+                std::fprintf(stderr,"PROOF_PROFILE callee session=%llu root=%zu callee=%zu name=%.*s invoke=%zu external=%zu dispatch=%zu scalar_summary_returns=%zu linear_summary_calls=%zu inclusive_us=%lld self_us=%lld inclusive_budgets=%zu self_budgets=%zu\n",
+                    session,root,index+1,static_cast<int>(stats.name.size()),stats.name.empty()?"":stats.name.data(),
+                    stats.invocations,stats.external_invocations,stats.dispatches,stats.scalar_summary_returns,stats.linear_summary_calls,
+                    static_cast<long long>(inclusive),static_cast<long long>(self),stats.inclusive_budgets,stats.self_budgets);
+            }
+        };
+        // Bounded union of top inclusive, self, and actual invocation counts.
+        top([](const CallStats& stats){return stats.inclusive.count();});
+        top([](const CallStats& stats){return stats.self.count();});
+        top([](const CallStats& stats){return stats.invocations+stats.external_invocations;});
+        top([](const CallStats& stats){return stats.dispatches;});
+    }
+
     void finish(usize steps,usize paths,const char* status) noexcept {
         if (!active) return;
         const auto elapsed=std::chrono::duration_cast<std::chrono::microseconds>(Clock::now()-started).count();
@@ -90,6 +186,7 @@ struct ExecutionProfile {
             session,root,status,static_cast<long long>(elapsed),steps,paths,budget_calls,maximum_depth,
             static_cast<unsigned long long>(maximum_growth),
             static_cast<unsigned long long>(minimum_remaining==no_sample?0:minimum_remaining));
+        print_calls();
         std::fflush(stderr);
         active=false;
     }
@@ -740,6 +837,8 @@ void Engine::check_call_result(const Function& fn,Outcome& outcome,Id frame_id) 
 
 std::vector<Outcome> Engine::invoke(const Function& fn, State state, const std::vector<Value>& args,
     Id caller_frame, SourceSpan call_span) {
+    ExecutionProfile::Invocation profiled(profile,fn.id,profile?identifiers.find(fn.name):std::string_view{},
+        fn.external && !fn.abstract_contract);
     budget(call_span);
     if (fn.abstract_contract) {
         state.quantified_read_ok=false;
@@ -1767,13 +1866,21 @@ std::vector<Outcome> Engine::apply_linear_summary(const Function& fn,const Linea
 
 std::vector<Outcome> Engine::call(const Function& fn, State state, const std::vector<Value>& args, Id caller, SourceSpan span) {
     guard_native_stack(span);
+    auto* call_stats=profile?profile->callee(fn.id,identifiers.find(fn.name)):nullptr;
+    if (call_stats) ++call_stats->dispatches;
     // The local semantic body is the executable transition relation for now.
     // Summaries expose its requirements and effects; a future fixed-point
     // summary cache can replace this bounded instantiation, not weaken it.
     try {
-        if (auto reused=reuse_scalar_summary(fn,state,args,span)) return std::move(*reused);
+        if (auto reused=reuse_scalar_summary(fn,state,args,span)) {
+            if (call_stats) ++call_stats->scalar_summary_returns;
+            return std::move(*reused);
+        }
         const bool native_callback=state.child_first_id && state.child_entry==fn.id;
-        if (const auto* plan=linear_summary(fn,native_callback)) return apply_linear_summary(fn,*plan,std::move(state),args,span,native_callback,caller);
+        if (const auto* plan=linear_summary(fn,native_callback)) {
+            if (call_stats) ++call_stats->linear_summary_calls;
+            return apply_linear_summary(fn,*plan,std::move(state),args,span,native_callback,caller);
+        }
         // The region map already visits unique IDs in order. A set here
         // only adds allocations; the resulting IDs are iterated, never looked up.
         std::vector<Id> live;
@@ -4447,7 +4554,7 @@ Verification Engine::run(const std::set<usize>& disconnected_providers,
         return std::move(output);
     }
 #endif
-    ExecutionProfile execution_profile(native_stack);
+    ExecutionProfile execution_profile(native_stack,program.functions.size());
     profile=execution_profile.enabled?&execution_profile:nullptr;
     struct ResetProfile { ExecutionProfile*& value; ~ResetProfile(){value=nullptr;} } reset_profile{profile};
     // The omission list is evidence derived from the exact program, not a
