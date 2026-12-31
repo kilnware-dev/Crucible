@@ -1580,7 +1580,7 @@ void Engine::abstract_address_sync(const Function& helper,State& state,Frame& fr
     if (frame.abstract_observation || args.size()!=(wait?3:1))
         fail(span,"native address synchronization requires original inputs before observation");
     for (const auto& value:args)
-        if (std::none_of(frame.arguments.begin(),frame.arguments.end(),[&](const auto& original) {
+        if (std::none_of(frame.abstract_native_arguments.begin(),frame.abstract_native_arguments.end(),[&](const auto& original) {
             return value.type==original.type && compare(state,K::punc_equalequal,value,original).value_or(false);
         })) fail(span,"native address synchronization must designate original native arguments");
     const auto exact_scalar=[&](Value pointer,AccessMode mode,bool read)->i64 {
