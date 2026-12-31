@@ -158,7 +158,7 @@ with tempfile.TemporaryDirectory(prefix="deferred-source-lifetime-") as director
         ("instantiated_generic_actual_bad_call_rejected", generic_bad, "generic_bad<i32>(nullptr); return 0;", 1),
         ("native_entry_remains_independent", 'export extern "C" '+ordinary_bad, "return 0;", 1),
         ("native_pointer_input_cannot_assume_precondition", 'extern "C" fn native_input(mut i32* p) { *p = 1; }\n', "return 0;", 1),
-        ("address_entry_cannot_assume_precondition", 'fn needs_input(mut i32* p) { *p = 1; }\nusing Callback = (fn(mut i32*))*;\n', "Callback callback = &needs_input; return 0;", 1),
+        ("address_entry_cannot_assume_precondition", 'fn needs_input(mut i32* p) { *p = 1; }\nusing Callback = (fn(mut i32*) -> void)*;\n', "Callback callback = &needs_input; return 0;", 1),
     ]
     for name, declarations, body, expected in root_cases:
         project = root / name

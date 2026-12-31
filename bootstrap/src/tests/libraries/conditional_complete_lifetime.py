@@ -78,10 +78,16 @@ cases = [
         'mut i32* alias = &storage->value; end_if(storage, true); free(storage); return *alias;'), 'CAT1010'),
     ('concrete-double-destruction', 'app', allocator + record + main(acquire +
         'end_if(storage, true); end_if(storage, true); free(storage); return 0;'), 'CAT1010'),
-    ('symbolic-stale-member', 'producer', record.replace('if (last) { discard $*item; }',
-        'if (last) { mut i32* alias = &item->value; discard $*item; discard *alias; }'), 'CAT1010'),
-    ('symbolic-stale-complete-alias', 'producer', record.replace('if (last) { discard $*item; }',
-        'if (last) { mut Flat* alias = item; discard $*item; discard alias->value; }'), 'CAT1010'),
+    ('source-only-stale-member-no-actual-caller', 'producer', record.replace('if (last) { discard $*item; }',
+        'if (last) { mut i32* alias = &item->value; discard $*item; discard *alias; }'), None),
+    ('source-only-stale-member-actual-caller', 'app', allocator + record.replace('if (last) { discard $*item; }',
+        'if (last) { mut i32* alias = &item->value; discard $*item; discard *alias; }') + main(acquire +
+        'end_if(storage, true); free(storage); return 0;'), 'CAT1010'),
+    ('source-only-stale-complete-alias-no-actual-caller', 'producer', record.replace('if (last) { discard $*item; }',
+        'if (last) { mut Flat* alias = item; discard $*item; discard alias->value; }'), None),
+    ('source-only-stale-complete-alias-actual-caller', 'app', allocator + record.replace('if (last) { discard $*item; }',
+        'if (last) { mut Flat* alias = item; discard $*item; discard alias->value; }') + main(acquire +
+        'end_if(storage, true); free(storage); return 0;'), 'CAT1010'),
     ('symbolic-nested-caller-path', 'producer', record + """
 export class Holder {
   public:
@@ -105,9 +111,13 @@ export fn end_then_read(mut Flat* item, mut Flat* other, bool last) -> i32 {
     return other->value;
 }
 """ + main(acquire + 'i32 value = end_then_read(storage, storage, true); free(storage); return value;'), 'CAT1010'),
-    ('symbolic-authored-destructor-not-inferred', 'producer', record.replace(
+    ('authored-destructor-source-only-no-actual-caller', 'producer', record.replace(
         'fn Flat(i32 value) : this.value = value {}',
-        'fn Flat(i32 value) : this.value = value {}\n    fn ~Flat() {}'), 'CAT1010'),
+        'fn Flat(i32 value) : this.value = value {}\n    fn ~Flat() {}'), None),
+    ('authored-destructor-actual-placement', 'app', allocator + record.replace(
+        'fn Flat(i32 value) : this.value = value {}',
+        'fn Flat(i32 value) : this.value = value {}\n    fn ~Flat() {}') + main(acquire +
+        'end_if(storage, true); free(storage); return 0;'), None),
     ('independent-atomic-last-branch', 'producer', allocator + """
 extern "intrinsic" {
     template<typename value_t>
