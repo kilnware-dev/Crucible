@@ -270,3 +270,23 @@ fn overload_resolution() -> void ! assert_failure {
     exec assert(rejected("namespace a { fn f(i32 x) -> i32 { return 1; } namespace b { fn f(i16 x) -> i32 { return 2; } fn g(i32 x) -> i32 { return f(x); } } } fn main(i32 argc, char** argv) -> i32 { return a::b::g(argc); }", frontend::semantic_error_kind::type_mismatch));
     exec assert(rejected("fn main(i32 argc, char** argv) -> i32 { return f(); } fn f(i16 x) -> i32 { return 1; } fn f(i32 x, i32 y) -> i32 { return 2; }", frontend::semantic_error_kind::wrong_argument_count));
 }
+
+#[ "test" ]
+fn prototype_identity() -> void ! assert_failure {
+    std::string source = read_source("fixtures/prototypes.cb") ?? {
+        case std::string value: yield $value;
+        default: raise assert_failure();
+    };
+    frontend::checked_program program = frontend::check_executable(source) ?? {
+        case frontend::checked_program value: yield $value;
+        default: raise assert_failure();
+    };
+    exec assert(program.function_count() == 4);
+    exec assert(program.function_data()[0].body.valid() && program.function_data()[1].body.valid());
+    exec assert(!program.function_data()[2].body.valid());
+    exec assert(program.entry() == frontend::semantic_function_id(4));
+    exec assert(rejected("fn f(i32 x) -> i32; fn main(i32 argc, char** argv) -> i32 { return f(argc); }", frontend::semantic_error_kind::missing_definition));
+    exec assert(rejected("fn f(i32 x) -> i16 { return 1; } fn f(i32 x) -> i32 { return x; } fn main(i32 argc, char** argv) -> i32 { return f(argc); }", frontend::semantic_error_kind::ambiguous_overload));
+    exec assert(rejected("fn f(i32 x) -> i32; fn f(i32 x) -> i32 { return x; } fn f(i32 x) -> i32 { return 0; } fn main(i32 argc, char** argv) -> i32 { return 0; }", frontend::semantic_error_kind::duplicate_definition));
+    exec assert(rejected("fn main(i32 argc, char** argv) -> i32;", frontend::semantic_error_kind::invalid_entry));
+}

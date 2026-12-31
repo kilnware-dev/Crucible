@@ -189,6 +189,9 @@ namespace frontend {
             @state.require_type(argument, expected) ?? void;
             argument = state.next(argument);
         }
+        if (!state.program->function_data()[function.value() - 1].body.valid()) {
+            return state.fail(semantic_error_kind::missing_definition, id);
+        }
         @state.record(part, result, semantic_role::function_name, 0, semantic_binding_id(), function);
         @state.record(callee, result, semantic_role::function_name, 0, semantic_binding_id(), function);
         @state.record(id, result, semantic_role::value, 0, semantic_binding_id(), function);

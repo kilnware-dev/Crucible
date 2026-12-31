@@ -65,6 +65,18 @@ with tempfile.TemporaryDirectory() as directory:
     outcome = subprocess.run([root / "overloads"], cwd=root, capture_output=True, timeout=10)
     assert (outcome.returncode, outcome.stdout, outcome.stderr) == (42, b"", b""), outcome
 
+    (root / "prototypes.cb").write_bytes((fixtures / "prototypes.cb").read_bytes())
+    declared = invoke("prototypes.cb", "--emit-llvm", cwd=root)
+    assert declared.returncode == 0 and not declared.stderr and declared.stdout.count(b"define ") == 3, declared
+    (root / "prototypes.ll").write_bytes(declared.stdout)
+    subprocess.run(["llvm-as", "prototypes.ll", "-o", "prototypes.bc"], cwd=root, check=True, timeout=30)
+    subprocess.run(["opt", "-passes=verify", "-disable-output", "prototypes.bc"], cwd=root, check=True, timeout=30)
+    subprocess.run(["llc", "-filetype=obj", "-relocation-model=pic", "prototypes.bc", "-o", "prototypes.o"],
+                   cwd=root, check=True, timeout=30)
+    subprocess.run([os.environ.get("CC", "cc"), "prototypes.o", "-o", "prototypes"], cwd=root, check=True, timeout=30)
+    outcome = subprocess.run([root / "prototypes"], cwd=root, capture_output=True, timeout=10)
+    assert (outcome.returncode, outcome.stdout, outcome.stderr) == (42, b"", b""), outcome
+
     # Frontend failure must not emit anything to stdout; preserve the exact
     # diagnostic from --check instead of passing malformed text to LLVM.
     (root / "mismatch.cb").write_bytes((fixtures / "type_mismatch.cb").read_bytes())

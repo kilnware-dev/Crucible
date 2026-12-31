@@ -1,0 +1,15 @@
+namespace scope {
+    fn value(i32 first) -> i32;
+    fn value(i32 second) -> i32;
+    fn value(i16 narrow) -> i32;
+}
+fn scope::value(i32 argument) -> i32 { return argument; }
+fn scope::value(i16 argument) -> i32 { return 7; }
+fn scope::value(i32 after) -> i32;
+fn unused(i32 value) -> i32;
+fn main(i32 argc, char** argv) -> i32;
+fn main(i32 argc, char** argv) -> i32 {
+    i32 wide = 35;
+    i16 narrow = 1;
+    return scope::value(wide) + scope::value(narrow);
+}

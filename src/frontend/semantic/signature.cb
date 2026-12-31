@@ -34,10 +34,6 @@ namespace frontend {
             @state.record(body, result, semantic_role::type);
             body = state.next(body);
         }
-        if (!body.valid()) {
-            return state.omit(unsupported_semantics_kind::prototype, declaration);
-        }
-
         usize first = state.program->parameter_count();
         usize count = 0;
         syntax_node_id parameter = state.child(parameters, 0);
@@ -59,19 +55,37 @@ namespace frontend {
         semantic_function_id tail;
         while (previous.valid()) {
             function_semantics& earlier = state.program->function_data()[previous.value() - 1];
-            bool same = earlier.parameter_count == count;
+            bool same = earlier.parameter_count == count && earlier.result == result;
+            bool same_qualifiers = true;
             if (same) {
                 for (usize index = 0; index < count; ++index) {
-                    if (state.program->parameter_data()[earlier.first_parameter + index].type
-                        != state.program->parameter_data()[first + index].type) {
+                    parameter_semantics& left = state.program->parameter_data()[earlier.first_parameter + index];
+                    parameter_semantics& right = state.program->parameter_data()[first + index];
+                    if (left.type != right.type) {
                         same = false;
                         break;
                     }
+                    if (left.readonly != right.readonly) { same_qualifiers = false; }
                 }
             }
             if (same) {
-                return state.fail(semantic_error_kind::duplicate_definition, declaration,
-                    semantic_type::unknown, semantic_type::unknown, earlier.declaration);
+                if (earlier.body.valid() && body.valid()) {
+                    return state.fail(semantic_error_kind::duplicate_definition, declaration,
+                        semantic_type::unknown, semantic_type::unknown, earlier.declaration);
+                }
+                // The subset does not decide differing by-value qualifiers
+                // across declarations. Do not silently coalesce them.
+                if (!same_qualifiers) { return state.omit(unsupported_semantics_kind::qualifier, declaration); }
+                bool exported = state.node(declaration).exported;
+                if (body.valid()) {
+                    @state.program->complete_function(previous, declaration, body, first, exported);
+                } else if (exported) {
+                    @state.program->export_function(previous);
+                }
+                @state.record(declaration, result, semantic_role::function_name, 0, semantic_binding_id(), previous);
+                @state.record(name, result, semantic_role::function_name, 0, semantic_binding_id(), previous);
+                if (main_function) { @state.program->set_entry(previous); }
+                return;
             }
             if (main_function) {
                 return state.fail(semantic_error_kind::invalid_entry, declaration,
@@ -94,7 +108,7 @@ namespace frontend {
             return state.fail(semantic_error_kind::invalid_entry, root);
         }
         function_semantics& main = state.program->function_data()[id.value() - 1];
-        if (main.result != semantic_type::signed_32 || main.parameter_count != 2
+        if (!main.body.valid() || main.result != semantic_type::signed_32 || main.parameter_count != 2
             || state.program->parameter_data()[main.first_parameter].type != semantic_type::signed_32
             || state.program->parameter_data()[main.first_parameter + 1].type != semantic_type::argument_vector) {
             return state.fail(semantic_error_kind::invalid_entry, main.declaration);

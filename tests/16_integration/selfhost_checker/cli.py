@@ -51,6 +51,13 @@ with tempfile.TemporaryDirectory() as directory:
         write("overload-error.cb", source)
         run("--check", "overload-error.cb", expected=1,
             stderr=diagnostic("overload-error.cb", source, source.index(marker), len(marker), "semantic error", detail))
+    write("prototypes.cb", (fixtures / "prototypes.cb").read_bytes())
+    run("--check", "prototypes.cb")
+    source = b"fn f(i32 x) -> i32; fn main(i32 argc, char** argv) -> i32 { return f(argc); }"
+    write("missing-definition.cb", source)
+    marker = source.index(b"f(argc)")
+    run("--check", "missing-definition.cb", expected=1,
+        stderr=diagnostic("missing-definition.cb", source, marker, 7, "semantic error", b"selected declaration has no visible definition"))
     # Grow both the name index and the function arena well past their
     # initial capacities. A name-group chain must retain the original
     # stable function IDs even across many intervening declarations.

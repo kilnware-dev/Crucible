@@ -17,7 +17,9 @@ export fn emit_run(mut llvm_emitter& state) -> llvm_status {
             && state.source->binding_data()[binding - 1].function == function) {
             ++binding;
         }
-        emit_function(@state, function, first, binding) ?? void;
+        if (state.source->function_data()[index - 1].body.valid()) {
+            emit_function(@state, function, first, binding) ?? void;
+        }
     }
     if (binding != state.source->binding_count() + 1) {
         return state.problem(llvm_emission_error_kind::internal_state, frontend::syntax_node_id());
