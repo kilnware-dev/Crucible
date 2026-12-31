@@ -1,0 +1,25 @@
+fn global_value() -> i32 { return 5; }
+namespace outer {
+    fn parent_value() -> i32 { return 7; }
+    fn seed() -> i32 { return 11; }
+    namespace inner {
+        fn read() -> i32 { return parent_value() + global_value(); }
+    }
+}
+namespace other {
+    fn seed() -> i32 { return 13; }
+}
+namespace library::part {
+    fn first() -> i32 { return 19; }
+}
+namespace library {
+    namespace part {
+        fn second() -> i32 { return 23; }
+    }
+}
+fn library::part::third() -> i32 { return first() + second(); }
+fn main(i32 argc, char** argv) -> i32 {
+    if (outer::inner::read() != 12) { return 1; }
+    if (outer::seed() + other::seed() != 24) { return 2; }
+    return library::part::third();
+}

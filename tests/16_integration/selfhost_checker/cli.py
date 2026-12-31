@@ -38,6 +38,15 @@ with tempfile.TemporaryDirectory() as directory:
     write("type_mismatch.cb", mismatch)
     run("--check", "ordinary.cb")
     run("--check", "--", "ordinary.cb")
+    write("namespaces.cb", (fixtures / "namespaces.cb").read_bytes())
+    run("--check", "namespaces.cb")
+    source = (b"namespace A { namespace B { fn value() -> i32 { return 1; } } "
+              b"namespace C { fn read() -> i32 { return value(); } } } "
+              b"fn main(i32 argc, char** argv) -> i32 { return A::C::read(); }")
+    write("sibling.cb", source)
+    marker = source.index(b"return value();") + len(b"return ")
+    run("--check", "sibling.cb", expected=1,
+        stderr=diagnostic("sibling.cb", source, marker, 5, "semantic error", b"unknown identifier"))
     marker = mismatch.index(b"return value;") + len(b"return ")
     run("--check", "type_mismatch.cb", expected=1,
         stderr=diagnostic("type_mismatch.cb", mismatch, marker, 5, "semantic error",
