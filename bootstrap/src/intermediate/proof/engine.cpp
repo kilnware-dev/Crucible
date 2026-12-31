@@ -2634,6 +2634,8 @@ bool Engine::summarize_readonly_retry_loop(const Function& fn,State& state,Frame
         }
 
         auto invariant=state;
+        invariant.integer_expression_values.clear();
+        invariant.integer_expression_correlation_disabled=true;
         Value unknown;unknown.type=type;unknown.range=numeric_type_range(type);
         invariant.regions.at(target).cells.at(0).value=invariant.remember(std::move(unknown));
         auto induction=invariant;
@@ -3364,6 +3366,8 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
     // inferred from a syntactic counter pattern alone.
     for (usize attempt=0;attempt<=2*carried.size();++attempt) {
         State induction=state;
+        induction.integer_expression_values.clear();
+        induction.integer_expression_correlation_disabled=true;
         Frame iteration=frame;
         // Never allow a side exit to use an SSA value from one of the
         // previous explicit iterations instead of its actual prefix.

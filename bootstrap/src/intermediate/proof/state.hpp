@@ -293,6 +293,11 @@ struct State {
     // Only certified immutable storage survives in this context.
     bool independent_library_globals{};
     std::map<Id,Id> pending_relinquish; // complete local -> responsibility-bearing frame
+    // Path-local evaluated immutable integer expressions: typed operation,
+    // two exact constants or immutable SSA symbols. A result identity carries
+    // only the facts of its actual evaluation along this same proof path.
+    std::map<std::array<u64,6>,Id> integer_expression_values;
+    bool integer_expression_correlation_disabled{};
     std::map<Id, Value> symbols;
     std::map<Id, Interval> intervals;
     std::vector<std::string> assumptions;

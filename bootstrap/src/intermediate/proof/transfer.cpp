@@ -491,13 +491,56 @@ Value Engine::binary(State& state, const I& ins, const Value& a, const Value& b)
     if (relation(ins.operation)) value.abstract_origin = a.abstract_origin.file ? a.abstract_origin : b.abstract_origin;
     const auto ak=builtin(a.type),bk=builtin(b.type);
     const auto pointer_size=program.target_layout.pointer_size;
+    using ExpressionKey=std::array<u64,6>;
+    const auto expression_key=[&](K operation)->std::optional<ExpressionKey> {
+        if (!state.running_program || state.infer_requirements || state.integer_expression_correlation_disabled ||
+            scalar_partition_probe_depth || retry_trace || independent_object_inference_probe_depth ||
+            ak!=bk || a.type.pointer_depth || b.type.pointer_depth || a.type.reference_access || b.type.reference_access ||
+            !same_object_type(a.type,b.type) || !integer_width(ak,pointer_size) || integer_width(ak,pointer_size)>64 ||
+            (operation!=K::punc_plus && operation!=K::punc_minus && operation!=K::punc_equalequal && operation!=K::punc_exclamationequal)) return {};
+        if ((operation==K::punc_plus || operation==K::punc_minus) && !same_object_type(a.type,ins.type)) return {};
+        const auto operand=[&](const Value& v)->std::optional<std::array<u64,2>> {
+            // Fixed literal bits can be freshly materialized on each evaluation.
+            // Other values must retain their exact immutable identity, not merely
+            // have coincidentally equal current intervals.
+            if (v.integer_bits || !v.symbol) {
+                if (auto bits=exact_integer(v,state.interval(v),ak,pointer_size))
+                    return std::array<u64,2>{0,bits->getZExtValue()};
+                return {};
+            }
+            const auto prior=state.symbols.find(v.symbol);
+            if (prior==state.symbols.end() || !same_object_type(prior->second.type,v.type) || prior->second.type.pointer_depth) return {};
+            return std::array<u64,2>{1,v.symbol};
+        };
+        auto x=operand(a),y=operand(b);
+        if (!x || !y) return {};
+        if (operation!=K::punc_minus && *y<*x) std::swap(x,y);
+        return ExpressionKey{static_cast<u64>(ak),static_cast<u64>(operation),(*x)[0],(*x)[1],(*y)[0],(*y)[1]};
+    };
+    const auto key=expression_key(ins.operation);
+    const auto correlated=[&](const std::optional<ExpressionKey>& phrase)->std::optional<Value> {
+        if (!phrase) return {};
+        const auto known=state.integer_expression_values.find(*phrase);
+        if (known==state.integer_expression_values.end()) return {};
+        const auto value=state.symbols.find(known->second);
+        if (value==state.symbols.end() || !same_object_type(value->second.type,ins.type)) return {};
+        return value->second;
+    };
+    const auto remember_expression=[&](Value v,bool checked) {
+        if (checked && key) if (auto existing=correlated(key)) return *existing;
+        auto remembered=state.remember(std::move(v));
+        if (checked && key && state.integer_expression_values.size()<256)
+            state.integer_expression_values.emplace(*key,remembered.symbol);
+        return remembered;
+    };
+    bool checked_arithmetic=false;
     const bool unsigned_origin=ak==bk && ak==builtin(ins.type) && a.symbol && b.symbol &&
         !a.type.pointer_depth && !b.type.pointer_depth && integer_width(ak,pointer_size) && !signed_integer_kind(ak);
     if (unsigned_origin && (ins.operation==K::punc_plus || ins.operation==K::punc_minus ||
         ins.operation==K::punc_star || ins.operation==K::punc_percent || ins.operation==K::punc_ampersand))
         value.numeric_origin=Value::NumericOrigin{ins.operation,a.symbol,b.symbol,false};
     const auto remember_numeric=[&](Value v) {
-        auto remembered=state.remember(std::move(v));
+        auto remembered=remember_expression(std::move(v),checked_arithmetic);
         if (remembered.numeric_origin && remembered.numeric_origin->no_wrap) {
             // Non-wrapping unsigned arithmetic gives mathematical order
             // facts even if operand intervals become sharper later.
@@ -658,11 +701,25 @@ Value Engine::binary(State& state, const I& ins, const Value& a, const Value& b)
                 else if (ins.operation==K::punc_star) { (void)x.umul_ov(y,unsigned_overflow); }
                 value.numeric_origin->no_wrap=!unsigned_overflow;
             }
+            checked_arithmetic=(ins.operation==K::punc_plus || ins.operation==K::punc_minus) &&
+                (sign || (value.numeric_origin && value.numeric_origin->no_wrap));
             set_exact_integer(value,bits,signed_integer_kind(builtin(ins.type)));
             return remember_numeric(std::move(value));
         }
     }
     if (relation(ins.operation)) {
+        // Rechecking a predicate over the same immutable operands retains
+        // its true OR false branch, including holes not representable by an
+        // interval (e.g. x != 2). The opposite predicate has the opposite bit.
+        if (auto existing=correlated(key)) return *existing;
+        if (key && (ins.operation==K::punc_equalequal || ins.operation==K::punc_exclamationequal))
+            if (auto opposite=correlated(expression_key(invert(ins.operation)))) {
+                const auto known=state.interval(*opposite);
+                if (known.exact()) {
+                    value.range=Interval::constant(!known.low);
+                    return remember_expression(std::move(value),true);
+                }
+            }
         if (auto known = compare(state, ins.operation, a, b)) {
             value.range = Interval::constant(*known);
             // A proved comparison is still useful as an immutable order
@@ -671,7 +728,7 @@ Value Engine::binary(State& state, const I& ins, const Value& a, const Value& b)
                 record_integer_order(state,*known?ins.operation:invert(ins.operation),a.symbol,b.symbol);
         } else if (a.symbol && b.symbol)
             value.condition = Value::Condition{ins.operation,a.symbol,b.symbol};
-        return state.remember(value);
+        return remember_expression(std::move(value),true);
     }
     if (ins.operation==K::punc_caret && builtin(ins.type)==K::kw_bool) {
         auto x=state.interval(a), y=state.interval(b);
@@ -768,6 +825,7 @@ Value Engine::binary(State& state, const I& ins, const Value& a, const Value& b)
             if (!signed_integer && ins.operation==K::punc_plus && guarded_unsigned_sum(state,a,b,ak,pointer_size,domain))
                 result->high=math_min(result->high,domain.high);
             if (within_math(*result,domain)) {
+                checked_arithmetic=ins.operation==K::punc_plus || ins.operation==K::punc_minus;
                 if (value.numeric_origin) value.numeric_origin->no_wrap=true;
                 set_math_range(value,*result);
             } else if (signed_integer) obligation("signed arithmetic requires proof that its result is representable");
@@ -809,6 +867,7 @@ Value Engine::binary(State& state, const I& ins, const Value& a, const Value& b)
         (!result_range.bounded() || !representable))
         obligation("signed arithmetic requires proof that its result is representable");
     if (representable) {
+        checked_arithmetic=ins.operation==K::punc_plus || ins.operation==K::punc_minus;
         value.range=candidate;
         if (value.numeric_origin) value.numeric_origin->no_wrap=true;
     }
