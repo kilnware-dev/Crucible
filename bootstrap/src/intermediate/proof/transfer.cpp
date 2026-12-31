@@ -897,12 +897,12 @@ Value Engine::offset(State& state, const I& ins, const Value& pointer, const Val
             auto value=pointer;value.type=ins.type;value.address=indexed;
             return state.remember(std::move(value));
         }
-        if (!range.exact() && (region.declared_bytes || region.extent_symbol || region.typed_prefix) && region.scalar_lifetimes.empty() &&
-            region.alive == Liveness::Live && covered(state,region,indexed,1)) {
+        if (!range.exact() && (region.declared_bytes || region.extent_symbol || region.typed_prefix) && (region.scalar_lifetimes.empty() || region.typed_prefix) &&
+            region.alive == Liveness::Live && covered(state,region,indexed,0)) {
             auto value = pointer; value.type = ins.type; value.address.offset = range;
             value.address.offset_symbol = index.symbol;
-            if (value.address.scalar_lifetime && region.typed_prefix && !typed_prefix_covers(state,region,indexed,1)) {
-                value.address.scalar_lifetime=0;value.address.scalar_origin=0;
+            if (value.address.scalar_lifetime && region.typed_prefix) {
+                value.address.scalar_lifetime=0;value.address.scalar_origin=0;value.address.prefix_origin.reset();
             }
             return state.remember(bind_scalar_lifetime(state,std::move(value),ins.operand_type));
         }
@@ -961,16 +961,14 @@ Value Engine::offset(State& state, const I& ins, const Value& pointer, const Val
     auto value = pointer;
     value.type = ins.type;
     value.address.offset = {*low,*high};
-    if (*low!=*high && !region.scalar_lifetimes.empty())
+    if (*low!=*high && !region.scalar_lifetimes.empty() && !region.typed_prefix)
         fail(ins.span,"a varying index requires a proved set of scalar object lifetime generations");
     if (region.declared_bytes && *width == 1 && index.symbol && !range.exact() &&
         pointer.address.offset.exact() && pointer.address.offset.low == 0 && !pointer.address.offset_symbol)
         value.address.offset_symbol = index.symbol;
     else value.address.offset_symbol = 0;
-    if (value.address.scalar_lifetime && region.typed_prefix && region.typed_prefix->generation==value.address.scalar_lifetime) {
-        if (!typed_prefix_covers(state,region,value.address,*width)) {
-            value.address.scalar_lifetime=0;value.address.scalar_origin=0;
-        }
+    if (value.address.scalar_lifetime && region.typed_prefix) {
+        value.address.scalar_lifetime=0;value.address.scalar_origin=0;value.address.prefix_origin.reset();
     } else if (value.address.scalar_lifetime) {
         const auto& object=region.objects.at(value.address.scalar_origin);
         const auto object_end=add(value.address.scalar_origin,size(object).value_or(0));

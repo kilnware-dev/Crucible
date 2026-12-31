@@ -168,6 +168,130 @@ inline bool proven_extent_at_least(const State& state,const Region& region,i64 r
     return proven_integer_at_least(state,region.extent_symbol,required);
 }
 
+// Affine expressions are used by typed occupancy ranges. Bound arithmetic
+// is mathematical; it is deliberately separate from machine Value creation.
+inline std::optional<i64> affine_product(i64 left,i64 right) {
+    const auto product=llvm::APInt(128,static_cast<u64>(left),true)*llvm::APInt(128,static_cast<u64>(right),true);
+    if (!product.isSignedIntN(64)) return {};
+    return product.getSExtValue();
+}
+inline std::optional<AffineBound> affine_scale(AffineBound value,i64 factor) {
+    auto constant=affine_product(value.constant,factor);
+    if (!constant) return {};
+    value.constant=*constant;
+    for (auto it=value.terms.begin();it!=value.terms.end();) {
+        auto coefficient=affine_product(it->second,factor);
+        if (!coefficient) return {};
+        if (!*coefficient) it=value.terms.erase(it);
+        else {it->second=*coefficient;++it;}
+    }
+    return value;
+}
+inline std::optional<AffineBound> affine_add(AffineBound left,const AffineBound& right,i64 factor=1) {
+    const auto scaled=affine_scale(right,factor);
+    if (!scaled) return {};
+    const auto constant=add(left.constant,scaled->constant);
+    if (!constant) return {};
+    left.constant=*constant;
+    for (const auto& [symbol,coefficient]:scaled->terms) {
+        const auto combined=add(left.terms[symbol],coefficient);
+        if (!combined) return {};
+        if (*combined) left.terms[symbol]=*combined;else left.terms.erase(symbol);
+    }
+    if (left.terms.size()>32) return {};
+    return left;
+}
+inline std::optional<AffineBound> affine_symbol(const State& state,Id symbol,usize depth=0) {
+    if (!symbol) return {};
+    const auto found=state.symbols.find(symbol);
+    if (found==state.symbols.end() || found->second.type.pointer_depth) return {};
+    // Preserve expression identity across subsequent branch refinements:
+    // a test `length == 0` must refine a prefix recorded earlier as
+    // `length = previous - 1`, not replace the expression by a constant.
+    const auto& origin=found->second.numeric_origin;
+    if (depth<12 && origin && origin->no_wrap) {
+        const auto left=affine_symbol(state,origin->left,depth+1),right=affine_symbol(state,origin->right,depth+1);
+        if (left && right) {
+            if (origin->operation==K::punc_plus || origin->operation==K::punc_minus) {
+                if (auto result=affine_add(*left,*right,origin->operation==K::punc_plus?1:-1)) return result;
+            } else if (origin->operation==K::punc_star) {
+                if (left->terms.empty()) if (auto result=affine_scale(*right,left->constant)) return result;
+                if (right->terms.empty()) if (auto result=affine_scale(*left,right->constant)) return result;
+            }
+        }
+    }
+    const auto interval=state.interval(found->second);
+    if (interval.exact()) return AffineBound{{},interval.low};
+    return AffineBound{{{symbol,1}},0};
+}
+inline std::optional<AffineBound> affine_value(const State& state,const Value& value) {
+    if (value.symbol) if (auto bound=affine_symbol(state,value.symbol)) return bound;
+    const auto interval=state.interval(value);
+    if (interval.exact()) return AffineBound{{},interval.low};
+    return {};
+}
+inline std::optional<AffineBound> affine_interval(const State& state,Interval interval,Id symbol) {
+    if (symbol) if (auto bound=affine_symbol(state,symbol)) return bound;
+    if (interval.exact()) return AffineBound{{},interval.low};
+    return {};
+}
+inline bool affine_order(const State& state,const AffineBound& left,const AffineBound& right,bool strict=false) {
+    auto difference=affine_add(right,left,-1);
+    if (!difference) return false;
+    if (difference->terms.empty()) return difference->constant >= (strict?1:0);
+    // An order fact can relate the result of a non-wrapping expression
+    // directly to another symbol. Recover that inequality after affine
+    // normalization (e.g. index < length+1), including a positive scale.
+    const auto direct=[&](const auto& edges,bool edge_strict) {
+        usize examined=0;
+        for (const auto& [lower,upper]:edges) {
+            if (++examined>4096) break;
+            const auto lo=affine_symbol(state,lower),hi=affine_symbol(state,upper);
+            if (!lo || !hi) continue;
+            const auto bound=affine_add(*hi,*lo,-1);
+            if (!bound || bound->terms.empty() || bound->terms.size()!=difference->terms.size()) continue;
+            const auto first=bound->terms.begin();
+            const auto target=difference->terms.find(first->first);
+            if (target==difference->terms.end() || first->second==0 ||
+                (target->second==std::numeric_limits<i64>::min() && first->second==-1) ||
+                target->second%first->second) continue;
+            const auto factor=target->second/first->second;
+            if (factor<=0) continue;
+            const auto scaled=affine_scale(*bound,factor);
+            if (!scaled || scaled->terms!=difference->terms) continue;
+            const auto minimum=math_integer(difference->constant)-math_integer(scaled->constant)+
+                math_integer(edge_strict?factor:0);
+            if (minimum.sge(math_integer(strict?1:0))) return true;
+        }
+        return false;
+    };
+    if (direct(state.strict_less,true) || direct(state.less_equal,false)) return true;
+    // Pair terms whose mathematical order is established. This handles
+    // relationships such as (length+1) <= (capacity+1) without enumerating
+    // either operand, and preserves no-wrap source identities.
+    llvm::APInt lower=math_integer(difference->constant);
+    for (auto positive=difference->terms.begin();positive!=difference->terms.end();++positive) {
+        if (positive->second<=0) continue;
+        for (auto negative=difference->terms.begin();negative!=difference->terms.end() && positive->second>0;++negative) {
+            if (negative->second>=0 || negative->second==std::numeric_limits<i64>::min() ||
+                !state.proves_order(negative->first,positive->first,false)) continue;
+            const auto quantity=std::min(positive->second,-negative->second);
+            if (state.proves_order(negative->first,positive->first,true)) lower+=math_integer(quantity);
+            positive->second-=quantity;negative->second+=quantity;
+        }
+    }
+    for (const auto& [symbol,coefficient]:difference->terms) {
+        if (!coefficient) continue;
+        const auto found=state.intervals.find(symbol);
+        if (found==state.intervals.end() || (coefficient>0?!found->second.low_known:!found->second.high_known)) return false;
+        lower+=math_integer(coefficient)*math_integer(coefficient>0?found->second.low:found->second.high);
+    }
+    return lower.sge(math_integer(strict?1:0));
+}
+inline bool affine_equal(const State& state,const AffineBound& left,const AffineBound& right) {
+    return affine_order(state,left,right) && affine_order(state,right,left);
+}
+
 inline const Value* symbol_value(const State& state,Id id) {
     auto at=state.symbols.find(id);
     return at==state.symbols.end()?nullptr:&at->second;

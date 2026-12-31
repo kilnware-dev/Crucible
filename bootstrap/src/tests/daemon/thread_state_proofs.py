@@ -219,6 +219,21 @@ heap_cases={
 }
 cases.update(heap_cases)
 
+# An integral TLS slot has separate lazy initialization per native thread.
+# Parent writes stay private, repeated child calls retain the child's own
+# values, and child exit does not publish its TLS identity to the parent.
+tls_source = source.replace('extern "C" fn worker', 'thread_local mut i32 counter = 0;\nfn increment() { ++counter; }\nextern "C" fn worker')
+tls_source = tls_source.replace('    *pointer = 7;', '    if (counter != 0) { *pointer = 10; return nullptr; }\n    increment(); increment();\n    *pointer = counter + 5;')
+tls_source = tls_source.replace('    mut i32 value = 2;', '    counter = 4;\n    mut i32 value = 2;')
+tls_source = tls_source.replace('    return value - 7;', '    if (counter != 4) { return 1; }\n    return value - 7;')
+cases.update({
+    "thread_local_scalar":(tls_source,None),
+    "thread_local_parent_during_child":(tls_source.replace(join,"    counter = 6;\n"+join).replace("counter != 4","counter != 6"),None),
+    "thread_local_shared_global":(tls_source.replace("thread_local mut i32 counter", "mut i32 counter"),"child global access"),
+    "thread_local_parent_alias_context":(tls_source.replace("&value)","&counter)"),"scalar stack storage"),
+    "thread_local_nontrivial":(tls_source.replace("thread_local mut i32 counter = 0;", "class counter_type { i32 value; };\nthread_local counter_type item;\nthread_local mut i32 counter = 0;").replace("    if (counter != 0)","    discard item.value;\n    if (counter != 0)"),"scalar integral object"),
+})
+
 def build(p):
     return subprocess.run([str(compiler),"--batch","build",str(p/"cinnabar.yaml"),"app"],text=True,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,timeout=30)
 
@@ -235,7 +250,7 @@ for name,(code,diagnostic) in cases.items():
         else:
             assert result.returncode==0,(name,result.stdout)
             assert subprocess.run([str(artifact)],timeout=10).returncode==0,name
-            if name in ("joined_write","heap_consumed_graph","heap_borrowed_graph"):
+            if name in ("joined_write","heap_consumed_graph","heap_borrowed_graph","thread_local_scalar"):
                 before=hashlib.sha256(artifact.read_bytes()).digest()
                 (p/"cinnabar.yaml").write_text(manifest.replace("proofs: true","proofs: false"))
                 normal=build(p)

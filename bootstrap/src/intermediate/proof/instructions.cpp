@@ -388,7 +388,17 @@ void Engine::instruction(const Function& fn, const I& ins, State& state, Frame& 
                     }
                 }
         }
-        if (state.child_first_id) fail(ins.span,"child global and thread-local access is outside the initial thread proof slice");
+        if (state.child_first_id) {
+            // A child has a separate instance of each thread-local scalar,
+            // initialized by the existing native accessor/guard graph. It
+            // must never use the parent's TLS identity or arbitrary shared
+            // globals, nor acquire unmodeled destruction obligations.
+            if (slot>=program.globals.size() || !program.thread_local_slots.contains(slot))
+                fail(ins.span,"child global access is outside the initial thread proof slice");
+            const auto type=program.globals[slot];
+            if (!scalar(type) || type.pointer_depth || type.reference_access || !integer_width(builtin(type),program.target_layout.pointer_size))
+                fail(ins.span,"child thread-local access requires a scalar integral object without cleanup obligations");
+        }
         if (!state.running_program || slot>=program.globals.size())
             fail(ins.span,"global access requires a checked program initialization context");
         if (slot<program.named_storage.size()) {
