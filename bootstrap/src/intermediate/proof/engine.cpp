@@ -3507,7 +3507,20 @@ Verification Engine::run(const std::set<usize>& disconnected_providers,
                         core::checked_proof_intrinsic(core::find_intrinsic(identifiers.find(operation->name)));
                 });
             });
-        const bool local_contextual=private_tls_accessor || private_mutex_helper || ((executable || private_provider_method) && !fn.native_extern && fn.function_abi.empty() &&
+        // Concrete instances of source-replayed templates are implementation
+        // details of this library, even when the template declaration is
+        // exported. Rich CBI preserves their syntax, not native instantiation
+        // symbols (frontend/library/build.cpp); consumers instantiate again.
+        // Independently checking such a receiver invents object state that
+        // is not the state established by any caller. Instead prove every
+        // actual call from retained ordinary roots/startup/test roots.
+        // Native/address-taken entries remain independent boundaries.
+        const bool source_template_instance=library && !fn.external && !fn.inline_imported &&
+            !fn.native_extern && fn.function_abi.empty() && fn.native_symbol.empty() &&
+            !fn.program_lifetime_helper && !fn.anonymous_lambda &&
+            (!fn.template_arguments.empty() || !fn.owner_arguments.empty());
+        const bool local_contextual=private_tls_accessor || private_mutex_helper || source_template_instance ||
+            ((executable || private_provider_method) && !fn.native_extern && fn.function_abi.empty() &&
             fn.native_symbol.empty() && (contextual(fn) ||
                                          (!fn.exported && global_dependent.contains(fn.id.index()))));
         return fn.id != test_entry && (test_contextual || local_contextual) &&

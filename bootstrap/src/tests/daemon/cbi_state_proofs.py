@@ -125,3 +125,24 @@ with tempfile.TemporaryDirectory(prefix='cbi-state-proofs-') as tmp:
     assert len(archives)==1,archives
     shutil.copyfile(archives[0],mismatch/archives[0].name)
     app(root/'mismatched_artifact',mismatch,diagnostic='native library does not match its Cinnabar interface')
+
+# A concrete source-template instance has no independently callable native ABI
+# in the archive. Its receiver lifetime is established at its actual callers.
+# Consumer source is replayed, so genuine bad caller paths remain checked.
+template_owner_api="namespace clib {\n  abstract #memory heap;\n\n  extern \"C\" abstract fn malloc(usize size) -> mut void* {\n    mut void* storage = malloc(size);\n    if (storage == nullptr) { return storage; }\n    if (size >= 16) {\n      heap += { storage, size, 16 };\n    } else if (size >= 8) {\n      heap += { storage, size, 8 };\n    } else if (size >= 4) {\n      heap += { storage, size, 4 };\n    } else if (size >= 2) {\n      heap += { storage, size, 2 };\n    } else {\n      heap += { storage, size };\n    }\n    return storage;\n  }\n\n  extern \"C\" abstract fn free(mut void* storage) {\n    free(storage);\n    if (storage == nullptr) { return; }\n    heap -= storage;\n  }\n}\n\n\nexport template<typename element_t>\nclass owner {\n  public:\n    fn owner() {}\n    fn ~owner() {\n      if (this.data != nullptr) {\n        discard $*this.data;\n        clib::free((mut void*)this.data);\n      }\n    }\n    fn acquire(mut this) -> bool {\n      mut element_t* storage = (mut element_t*)clib::malloc(#sizeof(element_t));\n      if (storage == nullptr) { return false; }\n      new element_t() @ (storage);\n      this.data = storage;\n      return true;\n    }\n    mut element_t* data;\n};\nfn concrete_library_root() -> i32 {\n  owner<i32> item;\n  if (!@item.acquire()) { return 0; }\n  *item.data = 7;\n  return *item.data - 7;\n}\n"
+template_owner_consumer="include <base>;\nimport <base>;\nfn main(i32 argc, char** argv) -> i32 {\n  owner<i32> item;\n  if (!@item.acquire()) { return 0; }\n  *item.data = 9;\n  return *item.data - 9;\n}\n"
+with tempfile.TemporaryDirectory(prefix='cbi-template-context-') as tmp:
+    root=pathlib.Path(tmp)
+    owner=producer(root/'owner',template_owner_api)
+    app(root/'consumer',owner,template_owner_consumer)
+    app(root/'consumer_dangling',owner,template_owner_consumer.replace(
+        '  return *item.data - 9;', '  i32* stale = item.data;\n  discard $item;\n  return *stale - 9;'),diagnostic='CAT1010')
+    bad=root/'bad_producer';bad.mkdir()
+    (bad/'base.cb').write_text('module base { include "base_api.cb"; import "base_api.cb"; }')
+    (bad/'base_api.cb').write_text(template_owner_api.replace('  return *item.data - 7;',
+        '  i32* stale = item.data;\n  discard $item;\n  return *stale - 7;'))
+    (bad/'cinnabar.yaml').write_text(producer_manifest)
+    rejected=build(bad,'base')
+    assert rejected.returncode!=0 and 'CAT1010' in rejected.stdout,rejected.stdout
+    assert not (bad/'.build/proof/base.cbi').exists(),rejected.stdout
+    print('template_context_invalid_real_library_root PASS',flush=True)
