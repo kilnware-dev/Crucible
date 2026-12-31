@@ -68,4 +68,11 @@ with tempfile.TemporaryDirectory() as directory:
         result = emit(name, text)
         assert result.returncode == 1 and not result.stdout and diagnostic in result.stderr, result
         print('PASS', name)
+    # C linkage is independent of the language namespace; independent
+    # contracts for the same native symbol must not silently coexist.
+    duplicate = emit('duplicate', 'namespace A { extern "C" abstract fn abs(i32 v) -> i32 { return abs(v); } } '
+                     'namespace B { extern "C" abstract fn abs(i32 v) -> i32 { return abs(v); } } '
+                     'fn main(i32 argc, char** argv) -> i32 { return A::abs(42); }')
+    assert duplicate.returncode == 1 and not duplicate.stdout and b'duplicate function definition' in duplicate.stderr, duplicate
+    print('PASS namespaced native symbol collision rejected')
     print('PASS nested proof-only native helper, branch effects, native execution and no helper symbols')

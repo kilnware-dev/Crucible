@@ -1391,7 +1391,8 @@ namespace frontend {
             semantic_function_id target = state.info(node).callee;
             function_semantics& function = state.program->function_data()[target.value() - 1];
             if (!function.abstract_contract || function.abstract_helper) { continue; }
-            if (state.node(node).begin >= state.node(function.declaration).begin
+            if (state.source_file(node) == state.source_file(function.declaration)
+                && state.node(node).begin >= state.node(function.declaration).begin
                 && state.node(node).end <= state.node(function.declaration).end) { continue; }
             mut contract_graph& graph = @graphs.data()[target.value() - 1];
             verify_contract_call(@state, @graph, node) ?? void;

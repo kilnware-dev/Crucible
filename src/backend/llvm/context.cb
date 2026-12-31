@@ -67,7 +67,7 @@ export class llvm_emitter {
             if (function.abstract_contract && !this.source->verified_contracts()) {
                 return this.problem(llvm_emission_error_kind::unsupported_operation, function.declaration);
             }
-            if (function.exported) {
+            if (function.exported && !function.abstract_contract) {
                 return this.problem(llvm_emission_error_kind::unsupported_export, function.declaration);
             }
         }

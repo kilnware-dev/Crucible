@@ -51,3 +51,9 @@ targets:
     entry: id_domain.cb
     source-paths:
       - ../../../src
+
+  abstract_helper_graph:
+    type: executable
+    entry: abstract_helper_graph.cb
+    source-paths:
+      - ../../../src

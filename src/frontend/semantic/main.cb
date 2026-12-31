@@ -197,9 +197,20 @@ namespace frontend {
             function_semantics& function = state.program->function_data()[index];
             if (function.abstract_contract) {
                 contains_contracts = true;
-                if (state.program->syntax().file_count() != 1 || function.scope.valid() || function.exported
-                    || (!contract_abi_type(function.result) && function.result != semantic_type(semantic_type_kind::void_value))) {
+                if (!contract_abi_type(function.result) && function.result != semantic_type(semantic_type_kind::void_value)) {
                     return state.omit(unsupported_semantics_kind::abstract_contract, function.declaration);
+                }
+                // Native C symbols have no Cinnabar namespace mangling. A
+                // closed source graph may import contracts, but independent
+                // native declarations must not silently alias one symbol.
+                if (!function.abstract_helper) {
+                    for (usize previous = 0; previous < index; ++previous) {
+                        function_semantics& other = state.program->function_data()[previous];
+                        if (other.abstract_contract && !other.abstract_helper && other.name_symbol == function.name_symbol) {
+                            return state.fail(semantic_error_kind::duplicate_definition, function.declaration,
+                                semantic_type(semantic_type_kind::unknown), semantic_type(semantic_type_kind::unknown), other.declaration);
+                        }
+                    }
                 }
                 std::string_view spelling = state.program->syntax().spelling(function.name_symbol);
                 if (spelling.starts_with("__crucible_")) {
