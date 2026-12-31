@@ -33,7 +33,10 @@ enum class Intrinsic {
     AbstractAccessScalarResource,
     AbstractRequireWritableBytes,
     AbstractObserveByteOutput,
-    AbstractObserveScalarRange
+    AbstractObserveScalarRange,
+    AbstractReadElements,
+    AbstractRequireWritableElements,
+    AbstractObserveElementOutput
 };
 
 inline constexpr std::string_view intrinsic_binding = "\"intrinsic\"";
@@ -69,6 +72,9 @@ inline constexpr Intrinsic find_intrinsic(std::string_view name) {
     if (name == "abstract_require_writable_bytes") return Intrinsic::AbstractRequireWritableBytes;
     if (name == "abstract_observe_byte_output") return Intrinsic::AbstractObserveByteOutput;
     if (name == "abstract_observe_scalar_range") return Intrinsic::AbstractObserveScalarRange;
+    if (name == "abstract_read_elements") return Intrinsic::AbstractReadElements;
+    if (name == "abstract_require_writable_elements") return Intrinsic::AbstractRequireWritableElements;
+    if (name == "abstract_observe_element_output") return Intrinsic::AbstractObserveElementOutput;
     return Intrinsic::None;
 }
 
@@ -84,7 +90,9 @@ inline constexpr bool abstract_proof_intrinsic(Intrinsic operation) {
         operation == Intrinsic::AbstractAcquireScalarResource || operation == Intrinsic::AbstractRequireScalarResource ||
         operation == Intrinsic::AbstractReleaseScalarResource || operation == Intrinsic::AbstractAccessScalarResource ||
         operation == Intrinsic::AbstractRequireWritableBytes || operation == Intrinsic::AbstractObserveByteOutput ||
-        operation == Intrinsic::AbstractObserveScalarRange;
+        operation == Intrinsic::AbstractObserveScalarRange ||
+        operation == Intrinsic::AbstractReadElements || operation == Intrinsic::AbstractRequireWritableElements ||
+        operation == Intrinsic::AbstractObserveElementOutput;
 }
 
 inline constexpr bool source_location_text(Intrinsic operation) {

@@ -532,6 +532,180 @@ void Engine::native_scalar_resource(State& state,Frame& frame,const Function& op
     fail(span,"unknown native scalar resource proof operation");
 }
 
+// Counted native effects designate existing integral element lifetimes.
+// A count is in elements, not bytes; a converted pointer proves neither
+// backing nor element type. This is separate from construction.
+void Engine::require_native_elements(State& state,const Value& pointer,const Value& count,bool write,SourceSpan span) {
+    const auto length=state.interval(count);
+    if (!length.low_known || length.low<0) fail(span,"native element count must be proved nonnegative");
+    if (length.exact() && length.low==0) return;
+    check_scalar_lifetime(state,pointer,span);
+    const auto& address=pointer.address;
+    if (address.kind!=AddressKind::Region || address.sum_member) fail(span,"native counted access requires proved element provenance");
+    thread_access(state,address.region,write,span);
+    auto& region=state.regions.at(address.region);
+    auto type=pointer.type;type.remove_pointers();type.reference_access=0;
+    const auto stride=size(type),alignment=native_alignment(type);
+    const auto start=stride?typed_prefix_index(state,address,*stride):std::optional<AffineBound>{};
+    const auto amount=affine_value(state,count);
+    const auto finish=start && amount?affine_add(*start,*amount):std::optional<AffineBound>{};
+    if (!stride || *stride<=0 || native_size(type)!=stride || !alignment || !start || !finish ||
+        !affine_order(state,{},*start) || region.alive==Liveness::Dead || region.nullness==Nullness::Null ||
+        region.retired_typed_prefix || region.class_tail || region.discarded_range || region.storage_ended ||
+        region.foreign_consumed || region.borrowed_value || region.terminated_string || region.parent || region.backing ||
+        state.quantified_read_input(address.region) || (write?region.read_only:!region.readable))
+        fail(span,"native counted access requires compatible live aligned scalar storage");
+    const bool incoming=region.kind==RegionKind::Parameter && region.parameter && state.infer_requirements;
+    for (auto killed:region.possible_releases) if (!state.disjoint.contains(pair(address.region,killed))) {
+        if (!incoming) fail(span,"native counted access may designate an invalidated allocation");
+        state.require("native element storage must be distinct from an invalidated identity",span);
+        state.disjoint.insert(pair(address.region,killed));
+    }
+    if (incoming && !region.typed_prefix && !region.has_objects() && !region.declared_bytes &&
+        !region.native_exposed && region.ended_objects.empty() && same_object_type(region.object_type,type)) {
+        // Independent root inference adds an obligation, checked again at
+        // concrete call sites. It cannot re-infer initialization after a write.
+        state.require(describe_region(state,address.region)+" requires live aligned "+
+            (write?"writable":"readable initialized")+" counted scalar elements",span);
+        for (const auto& [other_id,other]:state.regions) if (other_id!=address.region &&
+            other.kind==RegionKind::Parameter && (other.parent || other.has_objects() || record(other.object_type)) &&
+            !state.disjoint.contains(pair(address.region,other_id))) {
+            state.require("native counted scalar backing must not overlap incompatible incoming object lifetimes",span);
+            state.disjoint.insert(pair(address.region,other_id));
+        }
+        region.alive=Liveness::Live;region.nullness=Nullness::NonNull;region.alignment=*alignment;
+        region.typed_prefix=Region::TypedPrefix{type,*finish,write?AffineBound{}:*finish,state.fresh()};
+    }
+    if (region.alive!=Liveness::Live || region.nullness!=Nullness::NonNull)
+        fail(span,"native counted access requires established live element backing");
+    if (!region.typed_prefix && region.kind==RegionKind::Resource && !region.objects.empty() &&
+        region.object_regions.empty() && !region.declared_bytes && region.ended_objects.empty()) {
+        // Exact small placements retain independent generation witnesses.
+        // Promote only a fully verified contiguous integral prefix.
+        i64 elements=0,initialized=0;bool homogeneous=true;
+        for (const auto& [offset,object]:region.objects) {
+            const auto expected=multiply_nonnegative(elements,*stride);
+            if (!expected || offset!=*expected || !same_object_type(object,type) || !region.scalar_lifetimes.contains(offset)) {
+                homogeneous=false;break;
+            }
+            if (initialized==elements && (region.initialized_all || (region.cells.contains(offset) &&
+                same_object_type(region.cells.at(offset).type,type)))) ++initialized;
+            ++elements;
+        }
+        if (homogeneous) region.typed_prefix=Region::TypedPrefix{type,AffineBound{{},elements},AffineBound{{},initialized},state.fresh()};
+    }
+    if (region.typed_prefix) {
+        const auto& prefix=*region.typed_prefix;
+        if (!same_object_type(prefix.type,type) || !affine_order(state,*finish,prefix.count) ||
+            (!write && !affine_order(state,*finish,prefix.initialized)))
+            fail(span,"native counted access exceeds its live or initialized typed prefix");
+        return;
+    }
+    // Fixed scalar arrays and individual complete scalar objects may also
+    // be used. No overlapping placement objects, union payloads or padding.
+    Type element=region.object_type; i64 total=1;
+    if (region.kind==RegionKind::Literal && region.extent.exact() && region.extent.low>=0 && region.extent.low%*stride==0)
+        total=region.extent.low / *stride;
+    if (const auto* cls=program.find(element.class_type);cls && cls->array_element.class_type) {
+        element=cls->array_element;
+        if (cls->array_count>static_cast<u64>(std::numeric_limits<i64>::max())) fail(span,"native scalar array count exceeds proof range");
+        total=static_cast<i64>(cls->array_count);
+    }
+    if (!same_object_type(element,type) || region.has_objects() || !region.ended_objects.empty() || !region.fields.empty() ||
+        !(region.kind==RegionKind::Stack || region.kind==RegionKind::Literal || region.kind==RegionKind::Global) ||
+        !affine_order(state,*finish,AffineBound{{},total}))
+        fail(span,"native counted access exceeds the proved complete scalar array");
+    if (write || region.initialized_all) return;
+    const auto byte_start=affine_scale(*start,*stride),byte_end=affine_scale(*finish,*stride);
+    if (byte_start && byte_end) for (const auto& range:region.initialized_ranges) {
+        const auto length=affine_interval(state,range.count,range.count_symbol);
+        const auto initialized_end=length?affine_add(*length,AffineBound{{},range.offset}):std::optional<AffineBound>{};
+        if (initialized_end && affine_order(state,AffineBound{{},range.offset},*byte_start) &&
+            affine_order(state,*byte_end,*initialized_end)) return;
+    }
+    if (!address.offset.exact() || address.offset_symbol || !length.high_known || length.high>4096)
+        fail(span,"native counted input is not proved initialized");
+    for (i64 index=0;index<length.high;++index) {
+        budget(span);auto at=pointer;at.address.offset=Interval::constant(address.offset.low+index**stride);
+        (void)load(state,at,type,span);
+    }
+}
+
+void Engine::observe_element_output(State& state,const Value& pointer,const Value& requested,const Value& actual,bool query,SourceSpan span) {
+    const auto capacity=state.interval(requested);
+    if (!capacity.low_known || capacity.low<0 || (query && (!capacity.exact() || capacity.low!=0)))
+        fail(span,"native counted output has an invalid capacity or query mode");
+    auto returned=state.interval(actual);
+    returned.low=returned.low_known?std::max<i64>(0,returned.low):0;returned.low_known=true;
+    if (!query && capacity.high_known) {
+        returned.high=returned.high_known?std::min(returned.high,capacity.high):capacity.high;returned.high_known=true;
+    }
+    if (returned.bounded() && returned.low>returned.high) fail(span,"native output count contradicts the observed result");
+    state.intervals[actual.symbol]=returned;
+    if (!query && requested.symbol) state.less_equal.emplace(actual.symbol,requested.symbol);
+    if (query || (capacity.exact() && capacity.low==0)) return;
+    require_native_elements(state,pointer,requested,true,span);
+    const auto id=pointer.address.region;
+    auto& region=state.regions.at(id);
+    auto type=pointer.type;type.remove_pointers();type.reference_access=0;
+    const auto stride=*size(type);
+    const auto start=affine_interval(state,pointer.address.offset,pointer.address.offset_symbol);
+    const auto amount=affine_value(state,requested),actual_elements=affine_value(state,actual);
+    const auto bytes=amount?affine_scale(*amount,stride):std::optional<AffineBound>{};
+    const auto finish=start && bytes?affine_add(*start,*bytes):std::optional<AffineBound>{};
+    if (!start || !finish || !actual_elements) fail(span,"native counted output has no mathematical storage range");
+    // The entire supplied writable capacity may have changed, even on
+    // failure. Preserve exact values only outside that potential interval.
+    const auto unaffected=[&](const AffineBound& offset) {
+        auto end=affine_add(offset,AffineBound{{},stride});
+        return (end && affine_order(state,*end,*start)) || affine_order(state,*finish,offset);
+    };
+    const auto forget_value=[&](Cell& cell) {
+        if (!same_object_type(cell.type,type)) return false;
+        Value unknown;unknown.type=type;unknown.range=numeric_type_range(type);
+        cell.value=state.remember(std::move(unknown));return true;
+    };
+    for (auto it=region.cells.begin();it!=region.cells.end();)
+        if (unaffected(AffineBound{{},it->first}) || forget_value(it->second)) ++it;
+        else it=region.cells.erase(it);
+    for (auto it=region.symbolic_cells.begin();it!=region.symbolic_cells.end();) {
+        const auto offset=affine_interval(state,{},it->first);
+        if ((offset && unaffected(*offset)) || forget_value(it->second)) ++it;
+        else it=region.symbolic_cells.erase(it);
+    }
+    region.literal_first_nul.reset();
+    // Integral elements cannot become an invalid representation from a
+    // partial native write. Retain prior initialization; add only complete
+    // elements covered by the actual observed successful count.
+    if (region.typed_prefix) {
+        const auto index=typed_prefix_index(state,pointer.address,stride);
+        const auto end=index?affine_add(*index,*actual_elements):std::optional<AffineBound>{};
+        auto& initialized=region.typed_prefix->initialized;
+        if (index && end && affine_order(state,*index,initialized) && !affine_order(state,*end,initialized))
+            initialized=*end;
+    } else if (!region.initialized_all && pointer.address.offset.exact() && !pointer.address.offset_symbol) {
+        // A fixed existing array has no placement lifetime debt. Record
+        // only its actual observed initialized byte prefix, using the
+        // mathematical scaled count (not a synthetic integer conversion).
+        const auto written=affine_scale(*actual_elements,stride);
+        if (!written) fail(span,"native counted output cannot represent its initialized prefix extent");
+        Interval initialized_bytes;initialized_bytes.low_known=true;
+        if (returned.low_known) if (auto low=multiply_nonnegative(returned.low,stride)) initialized_bytes.low=*low;
+        if (returned.high_known) if (auto high=multiply_nonnegative(returned.high,stride)) {
+            initialized_bytes.high=*high;initialized_bytes.high_known=true;
+        }
+        if (region.initialized_ranges.size()>=256) region.initialized_ranges.erase(region.initialized_ranges.begin());
+        region.initialized_ranges.push_back({pointer.address.offset.low,initialized_bytes,state.remember_offset(*written)});
+    }
+    // Unknown parameter aliases cannot retain an earlier exact observation.
+    if (region.kind==RegionKind::Parameter) for (auto& [other_id,other]:state.regions)
+        if (other_id!=id && other.kind==RegionKind::Parameter && !state.disjoint.contains(pair(id,other_id))) {
+            other.cells.clear();other.symbolic_cells.clear();other.initialized_ranges.clear();other.initialized_all=false;
+            if (other.typed_prefix) other.typed_prefix->initialized={};
+        }
+    state.effects.push_back("observe initialized native scalar element output prefix");
+}
+
 void Engine::register_primitives() {
     native_borrows_available=std::any_of(program.functions.begin(),program.functions.end(),[&](const auto& fn) {
         if (fn.function_abi!=core::intrinsic_binding) return false;

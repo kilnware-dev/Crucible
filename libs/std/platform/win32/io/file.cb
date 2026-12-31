@@ -12,8 +12,6 @@ namespace win32 {
     extern "system" fn ReadFile(HANDLE handle, mut void* buffer, u32 requested, mut u32* actual, mut void* overlapped) -> BOOL;
     extern "system" fn WriteFile(HANDLE handle, void* buffer, u32 requested, mut u32* actual, mut void* overlapped) -> BOOL;
     extern "system" fn SetFilePointerEx(HANDLE handle, i64 offset, mut i64* position, u32 origin) -> BOOL;
-    extern "system" fn WideCharToMultiByte(u32 code_page, u32 flags, wchar* source, i32 source_count, mut char* destination, i32 destination_count, char* default_char, mut i32* used_default) -> i32;
-    extern "system" fn FormatMessageW(u32 flags, void* source, u32 message_id, u32 language, mut wchar* buffer, u32 size, mut void* arguments) -> u32;
 }
 
 namespace std {

@@ -153,6 +153,8 @@ private:
     void check_preservation(State&, const PreservationSnapshot&, SourceSpan);
     std::vector<Outcome> primitive_call(const Function&, State, const std::vector<Value>&, Id, SourceSpan);
     void require_read_bytes(State&,const Value&,const Value&,SourceSpan);
+    void require_native_elements(State&,const Value&,const Value&,bool,SourceSpan);
+    void observe_element_output(State&,const Value&,const Value&,const Value&,bool,SourceSpan);
     void observe_cstring(State&,const Value&,const std::vector<Value>&,SourceSpan);
     void observe_borrowed_value(State&,const Value&,SourceSpan);
     void native_scalar_resource(State&,Frame&,const Function&,const std::vector<Value>&,SourceSpan);

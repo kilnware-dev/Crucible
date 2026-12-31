@@ -308,6 +308,20 @@ core::Result<void> ast_lowerer::lower_instance(InstanceRequest::ID request, std:
                     valid &= parameters.size()==1 && parameters[0].type.pointer_depth==1 && !parameters[0].type.reference_access && is_integer_type(Type{parameters[0].type.class_type});
                 } else if (operation==I::AbstractObserveCStringLength) {
                     valid &= parameters.size()==2 && parameters[0].type==builtin_type(K::kw_char,1) && parameters[1].type==builtin_type(K::kw_usize);
+                } else if (operation==I::AbstractReadElements || operation==I::AbstractRequireWritableElements ||
+                    operation==I::AbstractObserveElementOutput) {
+                    const bool observe=operation==I::AbstractObserveElementOutput;
+                    valid &= parameters.size()==(observe?4:2);
+                    if (valid) {
+                        const auto pointer=parameters[0].type;
+                        const auto element=Type{pointer.class_type};
+                        const auto count=parameters[1].type;
+                        valid = pointer.pointer_depth==1 && !pointer.reference_access && is_integer_type(element) &&
+                            builtin_kind(element)!=K::kw_bool && !count.pointer_depth && !count.reference_access &&
+                            (count==builtin_type(K::kw_i32) || count==builtin_type(K::kw_u32)) &&
+                            (operation==I::AbstractReadElements?!pointer.mutable_pointee():pointer.mutable_pointee());
+                        if (observe) valid &= parameters[2].type==count && parameters[3].type==builtin_type(K::kw_bool);
+                    }
                 } else if (operation==I::AbstractReadCString || operation==I::AbstractObserveCString) {
                     valid &= parameters.size()==1 || (operation==I::AbstractObserveCString && parameters.size()==3);
                     if (valid) {
