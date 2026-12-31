@@ -1,6 +1,28 @@
-extern "C" namespace clib {
-  fn malloc(usize size) -> mut void*;
-  fn free(mut void* storage);
+namespace clib {
+  abstract #memory heap;
+
+  extern "C" abstract fn malloc(usize size) -> mut void* {
+    mut void* storage = malloc(size);
+    if (storage == nullptr) { return storage; }
+    if (size >= 16) {
+      heap += { storage, size, 16 };
+    } else if (size >= 8) {
+      heap += { storage, size, 8 };
+    } else if (size >= 4) {
+      heap += { storage, size, 4 };
+    } else if (size >= 2) {
+      heap += { storage, size, 2 };
+    } else {
+      heap += { storage, size };
+    }
+    return storage;
+  }
+
+  extern "C" abstract fn free(mut void* storage) {
+    free(storage);
+    if (storage == nullptr) { return; }
+    heap -= storage;
+  }
 }
 
 class byte_vector {

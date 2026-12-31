@@ -64,7 +64,7 @@ verify('read_before_write', replace(source, '  write_byte(bytes, index, (u08)7);
 verify('no_index_guard', replace(source, '  if (index >= size) {\n    return 0;\n  }\n', ''), 'pointer offset')
 verify('access_after_discard', replace(source, '  u08 value = bytes[index];\n  free_bytes(bytes, size);',
     '  free_bytes(bytes, size);\n  u08 value = bytes[index];'), 'lifetime has ended')
-verify('no_construction', replace(source, '  for (usize index = 0; index < size; ++index) {\n    new u08(void) @ (bytes + index);\n  }\n', ''), 'pointer offset')
+verify('no_construction', replace(source, '  for (usize index = 0; index < size; ++index) {\n    new u08(void) @ (bytes + index);\n  }\n', ''), 'discard must consume the complete declared byte range')
 verify('wrong_discard_extent', replace(source, '  free_bytes(bytes, size);', '  free_bytes(bytes, size - 1);'), 'complete declared byte range')
 verify('forgotten_discard', replace(source, '  free_bytes(bytes, size);\n', ''), 'scope exit leaves constructed byte lifetimes undiscarded')
 verify('branch_leak', replace(source, '  free_bytes(bytes, size);', '  if (index != 0) { free_bytes(bytes, size); }'), 'constructed byte lifetimes undiscarded')

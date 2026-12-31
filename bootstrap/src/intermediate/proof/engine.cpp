@@ -952,12 +952,15 @@ std::optional<std::vector<Outcome>> Engine::reuse_scalar_summary(const Function&
     return single_outcome({std::move(state),std::move(value),false,span});
 }
 
-const Engine::LinearSummary* Engine::linear_summary(const Function& fn) {
-    if (auto found=linear_summaries.find(fn.id.index());found!=linear_summaries.end())
+const Engine::LinearSummary* Engine::linear_summary(const Function& fn,bool native_callback) {
+    auto& summaries=native_callback?callback_summaries:linear_summaries;
+    if (auto found=summaries.find(fn.id.index());found!=summaries.end())
         return found->second?&*found->second:nullptr;
-    auto [slot,inserted]=linear_summaries.emplace(fn.id.index(),std::nullopt);
+    auto [slot,inserted]=summaries.emplace(fn.id.index(),std::nullopt);
     if (fn.external || fn.inline_imported || fn.native_extern || fn.c_variadic || fn.meta_inline ||
-        !fn.function_abi.empty() || fn.program_lifetime_helper || fn.id==test_entry || primitives.contains(fn.id.index()) ||
+        (native_callback ? ((fn.function_abi!="\"C\"" && fn.function_abi!="\"system\"") || fn.parameters.size()!=1 ||
+            !fn.parameters[0].type.pointer_depth || fn.parameters[0].type.reference_access) : !fn.function_abi.empty()) ||
+        fn.program_lifetime_helper || fn.id==test_entry || primitives.contains(fn.id.index()) ||
         fn.blocks.size()!=1 || !fn.lifetime_transitions.empty() ||
         (!scalar(fn.return_type) && builtin(fn.return_type)!=K::kw_void)) return nullptr;
     for (const auto& parameter:fn.parameters)
@@ -971,6 +974,7 @@ const Engine::LinearSummary* Engine::linear_summary(const Function& fn) {
     std::map<usize,Local> locals;
     std::map<usize,Type> values;
     LinearSummary plan;
+    bool callback_address=false;
     const auto available=[&](intermediate::Value::ID id){return id && values.contains(id.index());};
     const auto define=[&](const I& ins) {
         return ins.result && !locals.contains(ins.result.index()) && values.emplace(ins.result.index(),ins.type).second;
@@ -1041,24 +1045,95 @@ const Engine::LinearSummary* Engine::linear_summary(const Function& fn) {
         case I::Kind::PointerOffset:
             if (!ins.type.pointer_depth || ins.arguments.size()!=2) return nullptr;
             break;
+        case I::Kind::FunctionAddress:
+            if (native_callback || !ins.callee || !ins.type.pointer_depth || !ins.arguments.empty()) return nullptr;
+            callback_address=true;
+            break;
+        case I::Kind::Call: {
+            if (native_callback || !ins.callee) return nullptr;
+            const auto operation=primitives.find(ins.callee.index());
+            const auto* callee=program.find(ins.callee);
+            if (!callee || operation==primitives.end() || ins.arguments.size()!=callee->parameters.size() ||
+                (operation->second.kind!=Primitive::Kind::Spawn && operation->second.kind!=Primitive::Kind::Join &&
+                 operation->second.kind!=Primitive::Kind::Release)) return nullptr;
+            for (usize i=0;i<ins.arguments.size();++i)
+                if (!same_object_type(values.at(ins.arguments[i].index()),callee->parameters[i].type)) return nullptr;
+            if (!same_object_type(ins.type,callee->return_type)) return nullptr;
+            plan.thread_transition=true;plan.writes_external=true;
+            break;
+        }
         default:return nullptr;
         }
-        if (ins.kind!=I::Kind::Store && !define(ins)) return nullptr;
+        if (ins.kind!=I::Kind::Store && !(ins.kind==I::Kind::Call && builtin(ins.type)==K::kw_void) && !define(ins)) return nullptr;
         plan.actions.push_back({&ins,{}});
     }
     if (block.terminator.value) {
         if (!available(block.terminator.value) || !same_object_type(values.at(block.terminator.value.index()),fn.return_type)) return nullptr;
     } else if (builtin(fn.return_type)!=K::kw_void) return nullptr;
+    if (callback_address && !plan.thread_transition) return nullptr;
+    if (plan.thread_transition) {
+        bool spawn_or_join=false;
+        std::map<usize,usize> callback_origins;
+        std::set<usize> escaped_callbacks;
+        for (const auto& action:plan.actions) {
+            const auto& ins=*action.instruction;
+            if (action.forwarded) {
+                if (auto at=callback_origins.find(action.forwarded.index());at!=callback_origins.end())
+                    callback_origins.emplace(ins.result.index(),at->second);
+                continue;
+            }
+            if (ins.kind==I::Kind::Parameter) {
+                const auto* type=program.find(ins.type.class_type);
+                if (ins.type.pointer_depth==1 && type && type->function_signature)
+                    callback_origins.emplace(ins.result.index(),ins.parameter_index);
+            }
+            if (ins.kind==I::Kind::Conversion && ins.type.pointer_depth==1 && ins.arguments.size()==1) {
+                if (auto at=callback_origins.find(ins.arguments[0].index());at!=callback_origins.end())
+                    callback_origins.emplace(ins.result.index(),at->second);
+                continue;
+            }
+            const Primitive* primitive=nullptr;
+            if (ins.kind==I::Kind::Call) {
+                primitive=&primitives.at(ins.callee.index());
+                spawn_or_join|=primitive->kind==Primitive::Kind::Spawn || primitive->kind==Primitive::Kind::Join;
+            }
+            for (usize i=0;i<ins.arguments.size();++i) if (auto at=callback_origins.find(ins.arguments[i].index());at!=callback_origins.end()) {
+                if (primitive && primitive->kind==Primitive::Kind::Spawn && i==primitive->source_parameter)
+                    plan.spawn_callback_parameters.insert(at->second);
+                else escaped_callbacks.insert(at->second);
+            }
+        }
+        if (!spawn_or_join) return nullptr;
+        if (block.terminator.value) if (auto at=callback_origins.find(block.terminator.value.index());at!=callback_origins.end())
+            escaped_callbacks.insert(at->second);
+        for (auto parameter:escaped_callbacks) plan.spawn_callback_parameters.erase(parameter);
+    }
     // Even a direct read without scratch storage benefits from avoiding a
     // complete per-call scan of all caller-owned regions.
-    slot->second=std::move(plan);++linear_summary_builds;
+    slot->second=std::move(plan);
+    if (native_callback) ++callback_summary_builds;
+    else if (slot->second->thread_transition) ++thread_summary_builds;
+    else ++linear_summary_builds;
     return &*slot->second;
 }
 
 std::vector<Outcome> Engine::apply_linear_summary(const Function& fn,const LinearSummary& plan,
-    State state,const std::vector<Value>& args,SourceSpan span) {
+    State state,const std::vector<Value>& args,SourceSpan span,bool native_callback,Id caller_frame) {
     budget(span);
     if (args.size()!=fn.parameters.size()) fail(span,"function body or parameter contract is incomplete");
+    if (native_callback) {
+        if (!state.child_first_id || state.child_entry!=fn.id || args.size()!=1 ||
+            (args[0].address.kind!=AddressKind::Null && args[0].address.kind!=AddressKind::Region))
+            fail(span,"native callback summary requires its exact modeled spawn context");
+        if (args[0].address.kind==AddressKind::Region) {
+            auto root=args[0].address.region;
+            while (state.regions.at(root).backing || state.regions.at(root).parent) {
+                const auto& region=state.regions.at(root);root=region.backing?region.backing:region.parent;
+            }
+            if (root!=state.child_context && !state.child_graph_roots.contains(root))
+                fail(span,"native callback summary requires its established reachable context graph");
+        }
+    }
     if (std::find(call_stack.begin(),call_stack.end(),fn.id)!=call_stack.end())
         fail(span,"recursive function requires a converged recursive state summary");
     contextual_calls.insert(fn.id.index());
@@ -1066,6 +1141,49 @@ std::vector<Outcome> Engine::apply_linear_summary(const Function& fn,const Linea
     struct Pop { std::vector<Function::ID>& stack;~Pop(){stack.pop_back();} } pop{call_stack};
     Frame frame;frame.id=state.fresh();frame.arguments=args;
     check_call_inputs(fn,state,args,span);
+    if (plan.thread_transition) {
+        struct Path { State state; Frame frame; };
+        std::vector<Path> paths;
+        paths.push_back({std::move(state),std::move(frame)});
+        for (const auto& action:plan.actions) {
+            const auto& ins=*action.instruction;
+            std::vector<Path> next;
+            for (auto& path:paths) {
+                budget(ins.span);
+                if (ins.kind==I::Kind::Call) {
+                    const auto* callee=program.find(ins.callee);
+                    if (!callee || !primitives.contains(callee->id.index())) fail(ins.span,"thread transition lost its verified native binding");
+                    std::vector<Value> actual;
+                    for (auto argument:ins.arguments) actual.push_back(lookup(path.frame,argument));
+                    auto outcomes=call(*callee,std::move(path.state),actual,path.frame.id,ins.span);
+                    if (outcomes.size()>1) {this->paths+=outcomes.size()-1;budget(ins.span);}
+                    for (auto& outcome:outcomes) {
+                        if (outcome.terminated) fail(ins.span,"thread transition has an unsupported termination outcome");
+                        auto branch=path.frame;
+                        assign(branch,ins.result,std::move(outcome.result));
+                        next.push_back({std::move(outcome.state),std::move(branch)});
+                    }
+                } else {
+                    if (action.forwarded) {
+                        auto value=lookup(path.frame,action.forwarded);value.type=ins.type;
+                        assign(path.frame,ins.result,std::move(value));
+                    } else instruction(fn,ins,path.state,path.frame);
+                    next.push_back(std::move(path));
+                }
+            }
+            paths=std::move(next);
+        }
+        std::vector<Outcome> outcomes;
+        const auto& term=fn.blocks.front().terminator;
+        for (auto& path:paths) {
+            Outcome outcome{std::move(path.state),lookup(path.frame,term.value),false,term.span};
+            check_call_result(fn,outcome,path.frame.id);
+            leave_frame(outcome.state,path.frame.id,caller_frame,outcome.result,term.span,false);
+            outcomes.push_back(std::move(outcome));
+        }
+        ++thread_summary_uses;thread_summary_elided+=plan.elided;
+        return outcomes;
+    }
     for (const auto& action:plan.actions) {
         const auto& ins=*action.instruction;budget(ins.span);
         if (action.forwarded) {
@@ -1079,7 +1197,8 @@ std::vector<Outcome> Engine::apply_linear_summary(const Function& fn,const Linea
     // The classification proves no allocation, release, ownership change,
     // or escape of local storage remains in the transition. Reads and
     // writes to caller memory have already been checked in program order.
-    ++linear_summary_uses;linear_summary_elided+=plan.elided;
+    if (native_callback) {++callback_summary_uses;callback_summary_elided+=plan.elided;}
+    else {++linear_summary_uses;linear_summary_elided+=plan.elided;}
     return single_outcome(std::move(outcome));
 }
 
@@ -1089,7 +1208,8 @@ std::vector<Outcome> Engine::call(const Function& fn, State state, const std::ve
     // summary cache can replace this bounded instantiation, not weaken it.
     try {
         if (auto reused=reuse_scalar_summary(fn,state,args,span)) return std::move(*reused);
-        if (const auto* plan=linear_summary(fn)) return apply_linear_summary(fn,*plan,std::move(state),args,span);
+        const bool native_callback=state.child_first_id && state.child_entry==fn.id;
+        if (const auto* plan=linear_summary(fn,native_callback)) return apply_linear_summary(fn,*plan,std::move(state),args,span,native_callback,caller);
         // The region map already visits unique IDs in order. A set here
         // only adds allocations; the resulting IDs are iterated, never looked up.
         std::vector<Id> live;
@@ -1821,6 +1941,22 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
             const bool early=(state.infer_requirements || !state.loop_read_bounds.empty()) && (visits==4 || visits==16 || visits==32) && paths>=2;
             const bool recursive_arithmetic=visits==1 && fn.blocks.at(block_id.index()).terminator.kind==Term::Kind::ConditionalBranch && !active_invocations.empty() &&
                 active_invocations.back().function==fn.id && active_invocations.back().ranking_parameter.has_value();
+            const auto& candidate_header=fn.blocks.at(block_id.index());
+            const bool possible_class_discard=visits==1 && candidate_header.terminator.kind==Term::Kind::ConditionalBranch &&
+                !candidate_header.instructions.empty() && candidate_header.instructions.back().kind==I::Kind::Binary &&
+                candidate_header.instructions.back().operation==K::punc_rchevron;
+            if (visits==16 || visits>64 || (possible_class_discard && std::any_of(state.regions.begin(),state.regions.end(),[](const auto& region) {
+                    return region.second.class_tail.has_value();
+                }))) {
+                std::vector<LoopExit> class_exits;
+                if (summarize_class_lifetime_loop(fn,state,frame,block_id,class_exits)) {
+                    for (auto at=class_exits.rbegin();at!=class_exits.rend();++at) {
+                        ++paths;
+                        pending.emplace_back(Resume{std::move(at->state),std::move(at->frame),at->block,0});
+                    }
+                    continue;
+                }
+            }
             if (early || recursive_arithmetic || visits>64) {
                 std::vector<LoopExit> loop_exits;
                 if (summarize_scalar_loop(fn,state,frame,block_id,loop_exits,early,recursive_arithmetic)) {
@@ -2148,6 +2284,12 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                     remember_end(remember_end,id);
                     if (region.placement_object && region.backing) {
                         auto& backing=state.regions.at(region.backing);
+                        if (backing.class_tail) {
+                            const auto stride=size(backing.class_tail->type);
+                            const auto first=stride?multiply_nonnegative(backing.class_tail->first,*stride):std::optional<i64>{};
+                            if (!first || region.backing_offset>=*first)
+                                fail(span,"individual destruction inside a summarized class range needs a checked range shortening");
+                        }
                         auto overlay=backing.object_regions.find(region.backing_offset);
                         if (overlay!=backing.object_regions.end() && overlay->second==id) {
                             // Scalar backing designations do not carry a
@@ -2637,6 +2779,17 @@ Verification Engine::run(const std::set<usize>& disconnected_providers,
                     const auto found=primitives.find(consumer->callee.index());
                     modeled=found!=primitives.end() && found->second.kind==Primitive::Kind::Spawn &&
                         argument==found->second.source_parameter;
+                    if (!modeled) if (const auto* wrapper=program.find(consumer->callee)) {
+                        const bool contains_spawn=std::any_of(wrapper->blocks.begin(),wrapper->blocks.end(),[&](const auto& candidate) {
+                            return std::any_of(candidate.instructions.begin(),candidate.instructions.end(),[&](const auto& ins) {
+                                if (ins.kind!=I::Kind::Call || !ins.callee) return false;
+                                const auto op=primitives.find(ins.callee.index());
+                                return op!=primitives.end() && op->second.kind==Primitive::Kind::Spawn;
+                            });
+                        });
+                        if (contains_spawn) if (const auto* plan=linear_summary(*wrapper);plan && plan->thread_transition)
+                            modeled=plan->spawn_callback_parameters.contains(argument);
+                    }
                 }
                 break;
             }
@@ -2648,6 +2801,21 @@ Verification Engine::run(const std::set<usize>& disconnected_providers,
         return executable && fn.id && fn.id!=test_entry && !fn.exported && !fn.external && !fn.native_extern &&
             !fn.function_abi.empty() && !fn.program_lifetime_helper && !fn.anonymous_lambda &&
             spawn_callback_sites.contains(fn.id.index()) && !escaped_spawn_callbacks.contains(fn.id.index());
+    };
+    const auto thread_transition_candidate=[&](const Function& fn) {
+        if (!executable || !fn.id || fn.id==test_entry || fn.exported || fn.external ||
+            fn.native_extern || !fn.function_abi.empty() || !fn.native_symbol.empty() ||
+            fn.program_lifetime_helper || address_taken.contains(fn.id.index()) || identifiers.find(fn.name)=="main") return false;
+        const bool direct_thread=std::any_of(fn.blocks.begin(),fn.blocks.end(),[&](const auto& block) {
+            return std::any_of(block.instructions.begin(),block.instructions.end(),[&](const auto& ins) {
+                if (ins.kind!=I::Kind::Call || !ins.callee) return false;
+                const auto found=primitives.find(ins.callee.index());
+                return found!=primitives.end() && (found->second.kind==Primitive::Kind::Spawn || found->second.kind==Primitive::Kind::Join);
+            });
+        });
+        if (!direct_thread) return false;
+        const auto* plan=linear_summary(fn);
+        return plan && plan->thread_transition;
     };
     const auto callback_candidate = [&](const Function& fn) {
         if (!executable || !fn.id || fn.id==test_entry || fn.exported || fn.external ||
@@ -2703,11 +2871,11 @@ Verification Engine::run(const std::set<usize>& disconnected_providers,
             !fn.native_extern && fn.function_abi.empty() && fn.native_symbol.empty() && !fn.program_lifetime_helper &&
             !address_taken.contains(fn.id.index()) && identifiers.find(fn.name)!="main";
     };
-    std::set<usize> direct_reachable, contextual_callbacks,contextual_recursive;
+    std::set<usize> direct_reachable, contextual_callbacks,contextual_recursive,contextual_thread_transitions;
     std::vector<Function::ID> direct_pending;
     for (const auto& fn:program.functions) {
         if (!fn.id || fn.external || fn.blocks.empty() || disconnected_providers.contains(fn.id.index())) continue;
-        if (!existing_contextual(fn) && !callback_candidate(fn) && !recursive_candidate(fn) && !spawn_callback_candidate(fn)) direct_pending.push_back(fn.id);
+        if (!existing_contextual(fn) && !callback_candidate(fn) && !recursive_candidate(fn) && !spawn_callback_candidate(fn) && !thread_transition_candidate(fn)) direct_pending.push_back(fn.id);
     }
     direct_pending.insert(direct_pending.end(),program.startup_functions.begin(),program.startup_functions.end());
     while (!direct_pending.empty()) {
@@ -2716,6 +2884,7 @@ Verification Engine::run(const std::set<usize>& disconnected_providers,
         const auto* fn=program.find(id);
         if (!fn || fn->external || fn->blocks.empty()) continue;
         if (callback_candidate(*fn)) contextual_callbacks.insert(id.index());
+        if (thread_transition_candidate(*fn)) contextual_thread_transitions.insert(id.index());
         if (recursive_candidate(*fn)) contextual_recursive.insert(id.index());
         for (const auto& block:fn->blocks) for (const auto& ins:block.instructions)
             if ((ins.kind==I::Kind::Call || ins.kind==I::Kind::RegisterDestruction) && ins.callee)
@@ -2894,7 +3063,7 @@ Verification Engine::run(const std::set<usize>& disconnected_providers,
         // Foreign/native entry points or exported library boundaries never
         // acquire this permission by annotation or contextual skipping.
         if (existing_contextual(fn) || contextual_callbacks.contains(fn.id.index()) || contextual_recursive.contains(fn.id.index()) ||
-            contextual_spawn_callbacks.contains(fn.id.index())) {
+            contextual_spawn_callbacks.contains(fn.id.index()) || contextual_thread_transitions.contains(fn.id.index())) {
             entry["status"]="requires_execution_context";
             summaries.push_back(std::move(entry));
             continue;
@@ -3134,7 +3303,11 @@ Verification Engine::run(const std::set<usize>& disconnected_providers,
             {"exactHits",scalar_summary_exact_hits},{"partitionHits",scalar_summary_partition_hits},
             {"cachedSpecializations",scalar_summary_entries}}},
         {"localLinearSummaries",{{"compiled",linear_summary_builds},{"applications",linear_summary_uses},
-            {"elidedOperations",linear_summary_elided}}}};
+            {"elidedOperations",linear_summary_elided}}},
+        {"nativeCallbackSummaries",{{"compiled",callback_summary_builds},{"applications",callback_summary_uses},
+            {"elidedOperations",callback_summary_elided}}},
+        {"threadTransitionSummaries",{{"compiled",thread_summary_builds},{"applications",thread_summary_uses},
+            {"elidedOperations",thread_summary_elided}}}};
     if (!immutable_storage.empty()) {
         auto storage=Json::array();
         for (const auto& [slot, bytes] : immutable_storage)

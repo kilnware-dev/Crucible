@@ -507,6 +507,7 @@ void Engine::access(State& state, const Value& designation, Type type, bool writ
     if (pointer.address.kind != AddressKind::Region)
         fail(span, "memory access requires a live region; " + describe(state, pointer) + " has no such proof");
     auto& region = state.regions.at(pointer.address.region);
+    if (region.class_tail) fail(span,"raw memory access cannot bypass a summarized class lifetime range");
     const auto offset = pointer.address.offset;
     const auto end = offset.bounded() ? add(offset.high, *width) : std::optional<i64>{};
     const auto loop_bound=!write?inferred_loop_read_bound(state,region,pointer.address,*width):std::optional<Id>{};

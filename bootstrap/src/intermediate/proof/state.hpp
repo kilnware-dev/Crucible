@@ -159,7 +159,16 @@ struct Region {
     std::optional<TypedPrefix> typed_prefix;
     std::vector<RetiredPrefix> retired_prefixes;
     bool retired_typed_prefix{};
-    bool has_objects() const { return !objects.empty() || typed_prefix.has_value(); }
+    // Uniform default-constructed class elements in [first, end).
+    struct ClassTail {
+        Type type;
+        i64 first{};
+        Interval end;
+        Id end_symbol{};
+        Value prototype;
+    };
+    std::optional<ClassTail> class_tail;
+    bool has_objects() const { return !objects.empty() || typed_prefix.has_value() || class_tail.has_value(); }
     // A release of another unclassified parameter may also have invalidated
     // this parameter. A subsequent access requires distinct provenance.
     std::set<Id> possible_releases;
@@ -184,6 +193,7 @@ struct State {
     };
     std::shared_ptr<const ChildEffect> active_child;
     Id child_first_id{}, child_context{};
+    Function::ID child_entry; // exact callback role established by spawn
     std::set<Id> child_graph_roots, child_graph_regions;
     bool child_reads{}, child_writes{};
     std::map<Id, Region> regions;

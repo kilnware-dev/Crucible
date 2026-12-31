@@ -283,6 +283,8 @@ void Engine::lifetime_transition(State& state, Frame& frame, const Function::Lif
         fail(event.span,"changing the lifetime of an inferred typed input element requires verified backing storage");
     thread_access(state,id,true,event.span,true);
     auto& region = state.regions.at(id);
+    if (region.class_tail || (region.backing && state.regions.at(region.backing).class_tail))
+        fail(event.span,"placement overlapping a summarized class range needs a checked range transition");
     if (!event.count && (region.typed_prefix || region.retired_typed_prefix)) {
         if (!scalar(event.type) || event.type.pointer_depth || builtin(event.type)==K::kw_u08)
             fail(event.span,"individual placement requires splitting the counted scalar prefix");
@@ -294,7 +296,8 @@ void Engine::lifetime_transition(State& state, Frame& frame, const Function::Lif
         }
         return;
     }
-    if (event.begin && region.kind==RegionKind::External && region.requires_explicit_backing)
+    // A placement starts a language object lifetime, not external backing.
+    if (event.begin && region.kind==RegionKind::External)
         fail(event.span,"placement requires explicitly established backing storage for a modeled native result");
     const auto* event_class=program.find(event.type.class_type);
     const bool tagged_sum=event_class && !event.type.pointer_depth && !event.type.reference_access &&
@@ -383,7 +386,7 @@ void Engine::lifetime_transition(State& state, Frame& frame, const Function::Lif
         region.discarded_range = true;
         region.initialized_all = false; region.initialized_ranges.clear();
         region.cells.clear(); region.symbolic_cells.clear();
-        if (region.kind != RegionKind::Resource) region.alive = Liveness::Dead;
+        if (region.kind != RegionKind::Resource && region.kind != RegionKind::Parameter) region.alive = Liveness::Dead;
         state.effects.push_back("end byte lifetimes of " + describe_region(state,id));
     };
     if (event.count) {
@@ -398,15 +401,8 @@ void Engine::lifetime_transition(State& state, Frame& frame, const Function::Lif
             if (region.alive == Liveness::Dead || region.foreign_consumed || region.nullness == Nullness::Null)
                 fail(event.span,"cannot construct byte lifetimes through an ended or null address");
             if (region.declared_bytes || region.has_objects()) fail(event.span,"overlapping live byte lifetime ranges");
-            if (region.kind == RegionKind::External) {
-                // The language's placement precondition (actual accessible,
-                // aligned storage) is a semantic UB boundary, not inferred
-                // from the foreign function's signature or runtime address.
-                region.alive = Liveness::Live;
-                region.nullness = Nullness::NonNull;
-                region.extent = length; region.extent_symbol = count.symbol;
-            } else if (region.kind == RegionKind::Parameter && state.infer_requirements) {
-                state.require(describe_region(state,id) + " placement requires accessible backing by language semantics",event.span);
+            if (region.kind == RegionKind::Parameter && state.infer_requirements) {
+                state.require(describe_region(state,id) + " placement requires live writable backing of argument size",event.span);
                 region.alive = Liveness::Live; region.nullness = Nullness::NonNull;
                 region.extent = length; region.extent_symbol = count.symbol;
             } else {
@@ -430,6 +426,7 @@ void Engine::lifetime_transition(State& state, Frame& frame, const Function::Lif
                 if (region.alive == Liveness::Dead || region.nullness == Nullness::Null)
                     fail(event.span,"cannot discard ended byte lifetimes");
                 state.require(describe_region(state,id) + " requires the complete live byte lifetime range of argument size",event.span);
+                region.alive=Liveness::Live; region.nullness=Nullness::NonNull;
                 region.extent = length; region.extent_symbol = count.symbol;
             } else {
                 const auto existing = state.extent(region);
@@ -452,12 +449,7 @@ void Engine::lifetime_transition(State& state, Frame& frame, const Function::Lif
         if (region.discarded_range) fail(event.span,"reconstruction requires fresh lifetime provenance");
         if (is_byte && region.declared_bytes) fail(event.span,"placement overlaps an existing live byte lifetime");
         bool whole_byte_range=false;
-        if (region.kind == RegionKind::External && !region.declared_bytes && is_byte && base) {
-            region.alive = Liveness::Live; region.nullness = Nullness::NonNull;
-            region.extent = Interval::constant(1); region.extent_symbol = 0;
-            whole_byte_range=true;
-            if (!region.owner_frame) region.owner_frame=frame.id;
-        } else if (region.alive != Liveness::Live || region.read_only || !covered(state,region,pointer.address,*width))
+        if (region.alive != Liveness::Live || region.read_only || !covered(state,region,pointer.address,*width))
             fail(event.span,"placement lacks the required typed backing range");
         if (const auto backing=proved_alignment(state,region),required=native_alignment(event.type);
             backing && required && (*backing<*required || offset%*required!=0))
@@ -518,73 +510,6 @@ void Engine::lifetime_transition(State& state, Frame& frame, const Function::Lif
         region.objects.erase(at); region.cells.erase(offset); region.symbolic_cells.clear(); region.initialized_ranges.clear();
         state.effects.push_back("end typed object lifetime of " + describe_region(state,id));
     }
-}
-
-std::vector<Outcome> Engine::opaque_call(const Function& fn, State state, const std::vector<Value>& args, Id caller_frame, SourceSpan span) {
-    const auto unsupported = [&] { fail(span,"foreign call has no trusted state-transition contract: " +
-        std::string(identifiers.find(fn.name))); };
-    // Opaque native address production conveys no access, extent, ownership,
-    // initialization, freshness or non-null guarantee. The placement
-    // operation's semantic precondition is the only byte-lifetime boundary.
-    if (fn.c_variadic || (!fn.native_extern && fn.function_abi != "\"C\"" && fn.function_abi != "\"system\"")) unsupported();
-    for (const auto& [id,region]:state.regions)
-        if (region.kind==RegionKind::Resource && region.alive==Liveness::Live && !region.discarded_range)
-            fail(span,"opaque foreign call cannot prove preservation of an existing owned resource");
-    // A native call cannot end an already established Cinnabar object
-    // lifetime: doing so violates the accessible-storage semantic boundary.
-    // It may change bytes. Preserve initialization only for byte objects
-    // (every bit pattern represents a byte), not values or typed provenance.
-    const auto forget_external_values=[&] {
-        const auto physical=[&](Id id) {
-            while (state.regions.at(id).backing || state.regions.at(id).parent) {
-                const auto& item=state.regions.at(id);id=item.backing?item.backing:item.parent;
-            }
-            return id;
-        };
-        for (auto& [id,region]:state.regions) if (state.regions.at(physical(id)).kind==RegionKind::External && region.alive==Liveness::Live) {
-            for (auto it=region.cells.begin();it!=region.cells.end();) {
-                if (!byte_type(it->second.type)) { it=region.cells.erase(it); continue; }
-                Value value; value.type=it->second.type; value.range=numeric_type_range(value.type);
-                it->second.value=state.remember(value); ++it;
-            }
-            for (auto it=region.symbolic_cells.begin();it!=region.symbolic_cells.end();) {
-                if (!byte_type(it->second.type)) { it=region.symbolic_cells.erase(it); continue; }
-                Value value; value.type=it->second.type; value.range=numeric_type_range(value.type);
-                it->second.value=state.remember(value); ++it;
-            }
-        }
-    };
-    if (fn.return_type.pointer_depth) {
-        for (const auto& arg:args)
-            if (arg.type.pointer_depth && arg.address.kind != AddressKind::Null) unsupported();
-        // A foreign call cannot silently discharge a Cinnabar destruction
-        // obligation. Other bytes may have changed, so forget value evidence
-        // while retaining the logical lifetime and its debt. Releasing
-        // occupied backing without ending the objects is semantic UB.
-        forget_external_values();
-        const auto id=state.fresh(); Region region; region.kind=RegionKind::External; region.owner_frame=caller_frame;
-        state.regions.emplace(id,std::move(region));
-        Value result; result.type=fn.return_type; result.address={AddressKind::Region,id,{0,0}};
-        state.effects.push_back("opaque foreign address (no byte permissions)");
-        result=state.remember(result);
-        return single_outcome({std::move(state),std::move(result)});
-    }
-    if (builtin(fn.return_type)==K::kw_void) {
-        bool handoff=false;
-        for (const auto& arg:args) if (arg.type.pointer_depth) {
-            if (arg.address.kind!=AddressKind::Region || !arg.address.offset.exact() || arg.address.offset.low!=0 || arg.address.offset_symbol)
-                unsupported();
-            auto& region=state.regions.at(arg.address.region);
-            if (!region.discarded_range || region.foreign_consumed || region.has_objects()) unsupported();
-            region.foreign_consumed=true; handoff=true;
-        }
-        if (!handoff) unsupported();
-        forget_external_values();
-        state.effects.push_back("opaque foreign handoff of ended byte lifetime range");
-        return single_outcome({std::move(state),{}});
-    }
-    unsupported();
-    return {};
 }
 
 } // namespace intermediate::proof

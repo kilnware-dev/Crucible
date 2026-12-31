@@ -90,9 +90,19 @@ class Engine {
     // non-escaping and forwarded; actual external reads/writes are replayed
     // against the caller's current state with the same domain operations.
     struct LinearAction { const I* instruction{}; intermediate::Value::ID forwarded; };
-    struct LinearSummary { std::vector<LinearAction> actions; usize elided{}; bool writes_external{}; };
+    struct LinearSummary {
+        std::vector<LinearAction> actions;
+        usize elided{};
+        bool writes_external{}, thread_transition{};
+        std::set<usize> spawn_callback_parameters;
+    };
     std::map<usize,std::optional<LinearSummary>> linear_summaries;
+    // Native callback summaries are compiled from the actual retained
+    // implementation, never imported as a statement of its effects.
+    std::map<usize,std::optional<LinearSummary>> callback_summaries;
     usize linear_summary_builds{}, linear_summary_uses{}, linear_summary_elided{};
+    usize callback_summary_builds{},callback_summary_uses{},callback_summary_elided{};
+    usize thread_summary_builds{},thread_summary_uses{},thread_summary_elided{};
 
 public:
     Engine(const Program& p, const frontend::SourceFileTable& s,
@@ -154,8 +164,8 @@ private:
     std::optional<ScalarContract> project_scalar_contract(const Function&,const std::vector<Value>&,const std::vector<Outcome>&) const;
     bool closed_scalar_function(const Function&);
     std::optional<std::vector<Outcome>> reuse_scalar_summary(const Function&,State&,const std::vector<Value>&,SourceSpan);
-    const LinearSummary* linear_summary(const Function&);
-    std::vector<Outcome> apply_linear_summary(const Function&,const LinearSummary&,State,const std::vector<Value>&,SourceSpan);
+    const LinearSummary* linear_summary(const Function&,bool native_callback=false);
+    std::vector<Outcome> apply_linear_summary(const Function&,const LinearSummary&,State,const std::vector<Value>&,SourceSpan,bool native_callback,Id caller_frame);
     void check_call_inputs(const Function&,State&,const std::vector<Value>&,SourceSpan);
     void check_call_result(const Function&,Outcome&,Id frame_id);
     std::vector<Outcome> imported_scalar_call(const Function&, const ScalarContract&, State, const std::vector<Value>&, SourceSpan);
@@ -164,6 +174,10 @@ private:
     std::vector<Outcome> run_program(const Function&, State, const std::vector<Value>& args);
     std::vector<Outcome> execute(const Function&, State, Frame, Function::BasicBlock::ID, usize);
     struct LoopExit { State state; Frame frame; Function::BasicBlock::ID block; };
+    bool summarize_class_lifetime_loop(const Function&,State&,Frame&,Function::BasicBlock::ID&,std::vector<LoopExit>&);
+    std::optional<Value> uniform_class_probe(const Function*,Type,const Value*,SourceSpan);
+    bool class_tail_contains(const State&,const Region&,i64 offset) const;
+    Value materialize_class_tail(State&,Id backing,i64 offset,Type pointer_type,SourceSpan);
     bool summarize_scalar_loop(const Function&,State&,Frame&,Function::BasicBlock::ID&,std::vector<LoopExit>&,bool early=false,bool recursive_arithmetic=false);
     void instruction(const Function&, const I&, State&, Frame&);
     std::vector<Outcome> call(const Function&, State, const std::vector<Value>&, Id, SourceSpan);
@@ -185,7 +199,6 @@ private:
     bool counted_extent_fits(const State&, const Region&, const AffineBound& count, i64 stride) const;
     void typed_prefix_transition(State&, const Value&, const Value& count, Type, bool begin, SourceSpan);
     void lifetime_transition(State&, Frame&, const Function::LifetimeTransition&);
-    std::vector<Outcome> opaque_call(const Function&, State, const std::vector<Value>&, Id caller_frame, SourceSpan);
     void invalidate(State&, Id, SourceSpan);
     void release(State&, const Primitive&, const std::vector<Value>&, SourceSpan);
 };
