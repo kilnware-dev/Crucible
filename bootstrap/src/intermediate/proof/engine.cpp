@@ -3738,8 +3738,15 @@ Verification Engine::run(const std::set<usize>& disconnected_providers,
         }
     }
     const auto spawn_callback_candidate=[&](const Function& fn) {
+        // A compiler-generated system lambda has its own internal ABI
+        // entry, never a published native symbol. It can use the same
+        // closed-executable spawn-only proof as an ordinary private
+        // native callback, but arbitrary/escaping lambdas cannot.
+        const bool generated_system_lambda=fn.anonymous_lambda &&
+            fn.function_abi=="\"system\"" && fn.native_symbol.empty() &&
+            identifiers.find(fn.name).starts_with("$lambda.system.");
         return executable && fn.id && fn.id!=test_entry && !fn.exported && !fn.external && !fn.native_extern &&
-            !fn.function_abi.empty() && !fn.program_lifetime_helper && !fn.anonymous_lambda &&
+            !fn.function_abi.empty() && !fn.program_lifetime_helper && (!fn.anonymous_lambda || generated_system_lambda) &&
             spawn_callback_sites.contains(fn.id.index()) && !escaped_spawn_callbacks.contains(fn.id.index());
     };
     const auto thread_transition_candidate=[&](const Function& fn) {

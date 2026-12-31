@@ -367,7 +367,7 @@ core::Result<std::pair<std::vector<Type>, std::vector<TemplateArgument>>> ast_lo
 }
 
 core::Result<Function::ID> ast_lowerer::compile_lambda(LambdaClosure& closure, std::vector<Type> parameter_types,
-    std::vector<TemplateArgument> arguments, bool mutable_receiver) {
+    std::vector<TemplateArgument> arguments, bool mutable_receiver, std::string native_abi) {
     using namespace frontend::ast;
     using I = Function::Instruction;
     using CK = expr::Lambda::CaptureKind;
@@ -378,13 +378,20 @@ core::Result<Function::ID> ast_lowerer::compile_lambda(LambdaClosure& closure, s
     if (closure.captures.empty()) mutable_receiver = false;
     for (const auto& instance : closure.instances) {
         if (instance.parameters == parameter_types && instance.arguments == arguments &&
-            instance.mutable_receiver == mutable_receiver) return instance.function;
+            instance.mutable_receiver == mutable_receiver &&
+            program.find(instance.function)->function_abi == native_abi) return instance.function;
     }
     FunctionBuild build {};
     build.function.id = Function::ID {static_cast<u32>(program.functions.size() + 1)};
     const auto id = build.function.id;
     program.functions.emplace_back();
-    build.function.name = sources.identifier_table().intern("$lambda.call." + std::to_string(closure.type.index()));
+    // Each native ABI variant is a separate internal function, not a cast
+    // of an ordinary closure's code address. Ordinary calls and conversions
+    // therefore keep their own independently lowered entry point.
+    build.function.name = sources.identifier_table().intern(native_abi.empty()
+        ? "$lambda.call." + std::to_string(closure.type.index())
+        : "$lambda.system." + std::to_string(id.index()));
+    build.function.function_abi = std::move(native_abi);
     build.function.span = span;
     build.function.anonymous_lambda = true;
     build.function.readonly_receiver = !mutable_receiver && !closure.captures.empty();
@@ -510,19 +517,40 @@ core::Result<Function::ID> ast_lowerer::compile_lambda(LambdaClosure& closure, s
     return id;
 }
 
+bool ast_lowerer::supported_lambda_pointer(Type target) const {
+    const auto* definition = program.find(target.class_type);
+    if (!definition || !definition->function_signature || target.pointer_depth != 1 ||
+        definition->signature_types.empty()) return false;
+    if (definition->function_abi.empty()) return true;
+    // In addition to ordinary Cinnabar pointers, support the precise native
+    // system callback shape used by CreateThread. Do not generalize to
+    // aggregate ABI transport, C variadics, references or other signatures.
+    using K = frontend::Token::Kind;
+    const auto& signature = definition->signature_types;
+    if (target.reference_access || definition->function_abi != "\"system\"" || signature.size() != 2)
+        return false;
+    const auto result = signature.front();
+    auto context = signature.back();
+    if (result.pointer_depth || result.reference_access || builtin_kind(result) != K::kw_u32 ||
+        context.pointer_depth != 1 || context.reference_access || !context.mutable_pointee())
+        return false;
+    context.remove_pointers();
+    return is_void_type(context);
+}
+
 core::Result<Value::ID> ast_lowerer::lambda_address(FunctionBuild& build, Type closure_type, Type target, SourceSpan span) {
     auto* closure = find_lambda(closure_type);
-    const auto* definition = program.find(target.class_type);
-    if (!closure || !closure->captures.empty() || !definition || !definition->function_signature ||
-        target.pointer_depth != 1 || !definition->function_abi.empty() || definition->signature_types.empty())
+    if (!closure || !closure->captures.empty() || !supported_lambda_pointer(target))
         return std::unexpected(core::Error {core::ErrorCode::SemanticError, span, "only a captureless lambda converts to a compatible native function pointer"});
+    const auto* definition = program.find(target.class_type);
     const auto signature = definition->signature_types;
+    const auto native_abi = definition->function_abi;
     const auto params = std::span<const Type>(signature).subspan(1);
     auto resolved = lambda_signature(*closure, params, {}, span);
     if (!resolved) return std::unexpected(resolved.error());
     if (!std::equal(params.begin(), params.end(), resolved->first.begin(), resolved->first.end()))
         return std::unexpected(core::Error {core::ErrorCode::SemanticError, span, "lambda parameter types do not match function pointer"});
-    auto fn = compile_lambda(*closure, std::move(resolved->first), std::move(resolved->second), false);
+    auto fn = compile_lambda(*closure, std::move(resolved->first), std::move(resolved->second), false, native_abi);
     if (!fn) return std::unexpected(fn.error());
     if (program.find(*fn)->return_type != signature.front())
         return std::unexpected(core::Error {core::ErrorCode::SemanticError, span, "lambda return type does not match function pointer"});
