@@ -75,13 +75,23 @@ namespace std {
     }
 
     fn classify_native_file_error(i32 code) -> native_file_error_kind {
-        if (code == linux::ENOENT || code == linux::ENOTDIR) { return native_file_error_kind::missing; }
-        if (code == linux::EPERM || code == linux::EACCES || code == linux::EROFS) { return native_file_error_kind::denied; }
-        if (code == linux::EINTR) { return native_file_error_kind::interrupted; }
-        if (code == linux::ENOMEM || code == linux::ENFILE || code == linux::EMFILE || code == linux::ENOSPC || code == linux::EDQUOT) {
-            return native_file_error_kind::exhausted;
-        }
-        return native_file_error_kind::other;
+        // Errno constants in these categories are distinct. Form one
+        // categorical result, rather than a separate control-flow path for
+        // each equivalent spelling of the same error.
+        u08 missing = (u08)(code == linux::ENOENT) | (u08)(code == linux::ENOTDIR);
+        u08 denied = (u08)(code == linux::EPERM) | (u08)(code == linux::EACCES) |
+            (u08)(code == linux::EROFS);
+        u08 interrupted = (u08)(code == linux::EINTR);
+        u08 exhausted = (u08)(code == linux::ENOMEM) | (u08)(code == linux::ENFILE) |
+            (u08)(code == linux::EMFILE) | (u08)(code == linux::ENOSPC) |
+            (u08)(code == linux::EDQUOT);
+        u08 recognized = missing | denied | interrupted | exhausted;
+        u08 result = (missing * (u08)native_file_error_kind::missing) |
+            (denied * (u08)native_file_error_kind::denied) |
+            (interrupted * (u08)native_file_error_kind::interrupted) |
+            (exhausted * (u08)native_file_error_kind::exhausted) |
+            ((u08)(recognized == 0) * (u08)native_file_error_kind::other);
+        return (native_file_error_kind)result;
     }
 
     template<typename result_t>
