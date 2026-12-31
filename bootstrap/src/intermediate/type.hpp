@@ -32,6 +32,18 @@ struct Type {
         if (value) mutable_pointers |= bit;
         else mutable_pointers &= ~bit;
     }
+    // Adding read-only qualification is safe only while every enclosing
+    // pointer slot is also read-only. Otherwise the new view could store
+    // a less-qualified pointer into storage whose old aliases still expect
+    // the original stronger capabilities.
+    bool permits_pointer_qualification(const Type& target) const {
+        if (pointer_depth != target.pointer_depth ||
+            (target.mutable_pointers & ~mutable_pointers)) return false;
+        const auto removed = mutable_pointers & ~target.mutable_pointers;
+        if (!removed) return true;
+        const auto inner=removed & (~removed+u64{1});
+        return !(target.mutable_pointers & ~(inner | (inner-1)));
+    }
     void remove_pointers(u32 count = 1) {
         pointer_depth -= count;
         if (pointer_depth < 64) mutable_pointers &= (u64 {1} << pointer_depth) - 1;

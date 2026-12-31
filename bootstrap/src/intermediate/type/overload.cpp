@@ -694,6 +694,8 @@ core::Result<std::vector<CandidateMatch>> ast_lowerer::visible_candidates(
             rhs->kind == S::Kind::TemplateParameter && lhs->name == ap.front().name &&
             rhs->name == bp.front().name && lhs->reference_kind == K::none &&
             rhs->reference_kind == K::none && lhs->qualifier == rhs->qualifier &&
+            !lhs->mutable_pointer_components && !rhs->mutable_pointer_components &&
+            !lhs->const_pointer_components && !rhs->const_pointer_components &&
             lhs->pointer_depth > rhs->pointer_depth &&
             lhs->suffixes.size() == lhs->pointer_depth && rhs->suffixes.size() == rhs->pointer_depth &&
             std::all_of(lhs->suffixes.begin(), lhs->suffixes.end(), [](const auto& s) { return s.kind == K::punc_star; }) &&

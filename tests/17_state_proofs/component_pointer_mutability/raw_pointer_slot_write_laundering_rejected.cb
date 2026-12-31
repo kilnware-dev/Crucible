@@ -1,0 +1,1 @@
+fn main(i32 argc,char** argv)->i32 { i32 a=1; mut i32* p=&a; mut void* raw=(mut void*)&p; i32 mut** forged=(i32 mut**)raw; *forged=&a; return *p; }

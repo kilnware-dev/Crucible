@@ -60,7 +60,7 @@ namespace std {
         }
 
         template<typename proc_t>
-        fn get_address(this, mut proc_t*& output, char* name) -> void | not_found | allocation_failure | overflow {
+        fn get_address(this, proc_t mut*& output, char* name) -> void | not_found | allocation_failure | overflow {
             var address = library_address(this.handle, name);
             if (address == nullptr) {
                 return not_found(name) ?? {

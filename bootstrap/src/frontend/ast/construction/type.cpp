@@ -182,7 +182,18 @@ core::Result<planned_type> ast_builder::build_state::token_type(syntax_node::ID 
         if (tail.empty()) {
             break;
         }
-        const auto suffix = tokens[tree.position(tail.at(0).begin()).token_index].kind;
+        auto suffix = tokens[tree.position(tail.at(0).begin()).token_index].kind;
+        usize following = 1;
+        if (suffix == Token::Kind::kw_mut || suffix == Token::Kind::kw_const) {
+            if (result.pointer_depth >= 64)
+                return unsupported(node_id, "qualified pointer depth exceeds representation");
+            const auto bit = u64{1} << result.pointer_depth;
+            if (suffix == Token::Kind::kw_mut) result.mutable_pointer_components |= bit;
+            else result.const_pointer_components |= bit;
+            suffix = tokens[tree.position(tail.at(1).begin()).token_index].kind;
+            if (suffix != Token::Kind::punc_star) return unsupported(node_id, "pointer component qualifier must precede '*'");
+            following = 2;
+        }
         if (suffix == Token::Kind::punc_lbracket) {
             result.suffixes.emplace_back(suffix, tail.at(1).id);
             tail_id = tail.at(3).id;
@@ -192,11 +203,13 @@ core::Result<planned_type> ast_builder::build_state::token_type(syntax_node::ID 
             result.pack_expansion = true;
             break;
         }
+        if (result.reference_kind != Token::Kind::none)
+            return unsupported(node_id, "reference must be the final type component");
         result.reference_kind = suffix == Token::Kind::punc_dollar || suffix == Token::Kind::punc_ampersand
             ? suffix : Token::Kind::none;
         result.suffixes.emplace_back(suffix, syntax_node::ID{});
         ++result.pointer_depth;
-        tail_id = tail.at(1).id;
+        tail_id = tail.at(following).id;
     }
     return result;
 }
@@ -232,6 +245,8 @@ Type::ID ast_builder::build_state::materialize_type(const planned_type& type, co
     syntax.span = type.span;
     syntax.builtin = type.kind;
     syntax.pointer_depth = type.pointer_depth;
+    syntax.mutable_pointer_components = type.mutable_pointer_components;
+    syntax.const_pointer_components = type.const_pointer_components;
     syntax.pack_expansion = type.pack_expansion;
     if (type.value_pattern) {
         syntax.kind = TypeSyntax::Kind::ValuePattern;

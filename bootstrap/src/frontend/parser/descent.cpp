@@ -565,7 +565,9 @@ class descent {
     ID pointer_tail() {
         std::vector<std::vector<ID>> parts;
         for (; ; ) {
-            if (peek() == K::punc_star || peek() == K::punc_ampersand || peek() == K::punc_dollar)
+            if ((peek() == K::kw_mut || peek() == K::kw_const) && ahead() == K::punc_star)
+                parts.push_back({take(peek()), take(K::punc_star)});
+            else if (peek() == K::punc_star || peek() == K::punc_ampersand || peek() == K::punc_dollar)
                 parts.push_back({take(peek())});
             else if (peek() == K::punc_lbracket)
                 parts.push_back({take(K::punc_lbracket), expression(), take(K::punc_rbracket)});

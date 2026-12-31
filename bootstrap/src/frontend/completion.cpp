@@ -46,9 +46,15 @@ CompletionIndex::CompletionIndex(std::shared_ptr<const IdentifierTable> ids,
                 for (auto arg : t.template_arguments) { if (text.back() != '<') text += ", "; text += format(arg); }
                 text += ">";
             }
-            text.append(t.pointer_depth, '*');
-            if (t.reference_kind == K::punc_ampersand) text += "&";
-            if (t.reference_kind == K::punc_ampersandampersand) text += "&&";
+            if (t.qualifier==K::kw_mut) text="mut "+text;
+            else if (t.qualifier==K::kw_const) text="const "+text;
+            for (u32 i=0;i<t.pointer_depth;++i) {
+                if (i<64 && (t.mutable_pointer_components&(u64{1}<<i))) text+=" mut";
+                else if (i<64 && (t.const_pointer_components&(u64{1}<<i))) text+=" const";
+                if (i+1==t.pointer_depth && t.reference_kind==K::punc_ampersand) text+="&";
+                else if (i+1==t.pointer_depth && t.reference_kind==K::punc_dollar) text+="$";
+                else text+="*";
+            }
             return text.empty() ? "?" : text;
         }
         case ast::TypeKind::Function: {

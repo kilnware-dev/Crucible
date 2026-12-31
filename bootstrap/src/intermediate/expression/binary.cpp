@@ -494,6 +494,13 @@ core::Result<Value::ID> ast_lowerer::lower_binary_expression(FunctionBuild& buil
         left_type.mutable_pointers != right_type.mutable_pointers) {
         auto common = left_type;
         common.mutable_pointers &= right_type.mutable_pointers;
+        // A common comparison type must not expose a writable outer slot
+        // above any differing inner qualification.
+        const auto different=left_type.mutable_pointers ^ right_type.mutable_pointers;
+        for (u32 level=0;level<64;++level) {
+            const auto bit=u64{1}<<level;
+            if (different & bit) {common.mutable_pointers &= bit-1;break;}
+        }
         left = convert_implicit(build, *left, common, expression.span);
         if (!left) return left;
         right = convert_implicit(build, *right, common, expression.span);

@@ -1,0 +1,1 @@
+fn main(i32 argc,char** argv)->i32 { i32 a=1; i32* p=&a; i32 mut** pp=&p; **pp=42; return a; }

@@ -510,6 +510,16 @@ std::string Engine::describe(const State& state, const Value& value) const {
         (interval.high_known ? std::to_string(interval.high) : std::string("?")) + "]";
 }
 
+// Physical pointer slots retain their declared nested access capabilities.
+// A read may safely weaken qualification, but a write must preserve the
+// exact designated pointer type seen by every other alias.
+static bool compatible_scalar_object(Type actual,Type requested,bool write) {
+    if (!same_object_type(actual,requested)) return false;
+    if (!requested.pointer_depth) return true;
+    return write ? actual.mutable_pointers==requested.mutable_pointers :
+        actual.permits_pointer_qualification(requested);
+}
+
 void Engine::access(State& state, const Value& designation, Type type, bool write, SourceSpan span, AccessMode mode) {
     check_scalar_lifetime(state,designation,span);
     const auto pointer=resolve_designation(state,designation,type);
@@ -556,7 +566,7 @@ void Engine::access(State& state, const Value& designation, Type type, bool writ
             if (write || (builtin(type)!=K::kw_u32 && builtin(type)!=K::kw_i32))
                 fail(span,"tag access requires its actual read-only tag type");
         } else if (*pointer.address.sum_member!=*sum.alternative+1 || !sum.payload ||
-            !same_object_type(sum.payload->type,type))
+            !compatible_scalar_object(sum.payload->type,type,write))
             fail(span,"tagged-union member pointer does not designate the active payload");
         return;
     }
@@ -671,7 +681,7 @@ void Engine::access(State& state, const Value& designation, Type type, bool writ
     if (region.typed_prefix) {
         const auto stride=size(region.typed_prefix->type);
         if (region.alive!=Liveness::Live || region.nullness!=Nullness::NonNull ||
-            !stride || !same_object_type(region.typed_prefix->type,type) ||
+            !stride || !compatible_scalar_object(region.typed_prefix->type,type,write) ||
             !typed_prefix_covers(state,region,pointer.address,*width) ||
             (*stride>1 && !typed_prefix_index(state,pointer.address,*stride)))
             fail(span,"access requires a live element of the proved typed prefix");
@@ -686,6 +696,9 @@ void Engine::access(State& state, const Value& designation, Type type, bool writ
     }
     if (region.retired_typed_prefix) fail(span,"memory access uses an invalidated lifetime of a retired scalar prefix");
     if (region.kind == RegionKind::Parameter && !region.declared_bytes) {
+        if (type.pointer_depth && region.object_type.class_type &&
+            !compatible_scalar_object(region.object_type,type,write))
+            fail(span,"pointer slot access changes its declared nested mutability");
         // Independent input-lifetime inference never resurrects a retired
         // slot or assumes access to a potentially overlapping old object.
         for (const auto& [start,retired]:region.ended_objects) {
@@ -736,7 +749,7 @@ void Engine::access(State& state, const Value& designation, Type type, bool writ
     }
     if (region.alive != Liveness::Live) fail(span, "region lifetime is not proven");
     if (region.borrowed_value) {
-        if (write || !offset.exact() || pointer.address.offset_symbol || offset.low!=0 || !same_object_type(region.object_type,type))
+        if (write || !offset.exact() || pointer.address.offset_symbol || offset.low!=0 || !compatible_scalar_object(region.object_type,type,write))
             fail(span,"borrowed native value requires a read of its exact live scalar type");
         return;
     }
@@ -759,8 +772,11 @@ void Engine::access(State& state, const Value& designation, Type type, bool writ
             fail(span,"write through byte backing overlaps a live class representation");
     }
     if (!write && !region.readable) fail(span, "read requires readable storage");
+    if (type.pointer_depth && offset.exact() && !pointer.address.offset_symbol && region.objects.contains(offset.low) &&
+        !compatible_scalar_object(region.objects.at(offset.low),type,write))
+        fail(span,"pointer slot access changes its declared nested mutability");
     const auto placed = offset.exact() && !pointer.address.offset_symbol && region.objects.contains(offset.low) &&
-        same_object_type(region.objects.at(offset.low), type);
+        compatible_scalar_object(region.objects.at(offset.low), type,write);
     if (byte_type(type) && !region.declared_bytes)
         for (const auto& [start,ended]:region.ended_objects) {
             const auto finish=add(start,size(ended).value_or(0));
@@ -780,7 +796,8 @@ void Engine::access(State& state, const Value& designation, Type type, bool writ
         auto object = region.object_type;
         const auto* cls = program.find(object.class_type);
         if (!object.pointer_depth && cls && cls->array_element.class_type) object = cls->array_element;
-        if (!same_object_type(object, type)) fail(span, "memory access lacks a live object of the requested type");
+        if (!same_object_type(object,type)) fail(span, "memory access lacks a live object of the requested type");
+        if (!compatible_scalar_object(object,type,write)) fail(span,"pointer slot access changes its declared nested mutability");
         if (*width > 1 && !(offset.exact()?offset.low%*width==0:
             typed_prefix_index(state,pointer.address,*width).has_value()))
             fail(span, "memory access alignment is not proven");
@@ -813,7 +830,9 @@ Value Engine::load(State& state, const Value& pointer, Type type, SourceSpan spa
         }
         auto child=resolve_designation(state,pointer,type);
         if (!child.address.sum_member) return load(state,child,type,span);
-        return *sum.payload;
+        auto value=*sum.payload;
+        if (type.pointer_depth) value.type=type;
+        return value;
     }
     const auto* cls=program.find(type.class_type);
     if (!type.pointer_depth && !type.reference_access && cls && cls->result_type) {
@@ -932,6 +951,9 @@ Value Engine::load(State& state, const Value& pointer, Type type, SourceSpan spa
     if (pointer.address.offset_symbol) {
         if (auto at=region.symbolic_cells.find(pointer.address.offset_symbol);
             at!=region.symbolic_cells.end() && same_object_type(at->second.type,type)) {
+            if (type.pointer_depth && (!compatible_scalar_object(at->second.type,type,false) ||
+                !compatible_scalar_object(at->second.value.type,type,false)))
+                fail(span,"pointer load would grant unestablished nested mutability");
             auto value=at->second.value; value.type=type; return value;
         }
         if (!initialized && (region.kind!=RegionKind::Parameter || region.declared_bytes || region.typed_prefix || region.initialization_forgotten))
@@ -940,6 +962,9 @@ Value Engine::load(State& state, const Value& pointer, Type type, SourceSpan spa
     if (pointer.address.offset.exact() && !pointer.address.offset_symbol) {
         auto at = region.cells.find(pointer.address.offset.low);
         if (at != region.cells.end() && same_object_type(at->second.type, type)) {
+            if (type.pointer_depth && (!compatible_scalar_object(at->second.type,type,false) ||
+                !compatible_scalar_object(at->second.value.type,type,false)))
+                fail(span,"pointer load would grant unestablished nested mutability");
             auto value = at->second.value;
             value.type = type;
             return value;
@@ -1145,7 +1170,7 @@ void Engine::store(State& state, const Value& pointer, const Value& value, Type 
             return;
         }
         access(state,pointer,type,true,span,mode);
-        if (!same_object_type(value.type,type)) fail(span,"store requires the active tagged-union payload type");
+        if (!compatible_scalar_object(value.type,type,false)) fail(span,"store requires the active tagged-union payload type");
         auto child=resolve_designation(state,pointer,type);
         if (!child.address.sum_member) { store(state,child,value,type,span);return; }
         auto& sum=state.regions.at(pointer.address.region).cells.at(0).value;
@@ -1246,6 +1271,8 @@ void Engine::store(State& state, const Value& pointer, const Value& value, Type 
         return;
     }
     access(state, pointer, type, true, span,mode);
+    if (type.pointer_depth && !compatible_scalar_object(value.type,type,false))
+        fail(span,"pointer store value lacks the declared nested mutability");
     auto& region = state.regions.at(pointer.address.region);
     // Symbolic parameters may alias. An unknown write invalidates knowledge
     // of all other parameter cells, even when the names differ.

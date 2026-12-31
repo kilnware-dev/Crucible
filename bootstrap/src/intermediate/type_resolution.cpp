@@ -249,7 +249,7 @@ std::optional<usize> ast_lowerer::implicit_conversion_rank(Type source, Type tar
     const bool function_pointer = definition && definition->function_signature && source.pointer_depth == 1;
     if (source.pointer_depth && target.pointer_depth) {
         if (source.class_type == target.class_type && source.pointer_depth == target.pointer_depth &&
-            (target.mutable_pointers & ~source.mutable_pointers) == 0) return 0;
+            source.permits_pointer_qualification(target)) return 0;
         if (!function_pointer && target.pointer_depth == 1 && builtin_kind(target) == frontend::Token::Kind::kw_void &&
             (!target.mutable_pointee() || source.mutable_pointee())) return 2;
     }
@@ -447,7 +447,7 @@ core::Result<std::optional<bool>> ast_lowerer::global_mutability(IdentifierTable
                     return self(self, syntax->qualifier_source, global.name, global.declaration.span);
                 }
                 return std::optional<bool>{!syntax || (syntax->pointer_depth && syntax->reference_kind == K::none) ||
-                    (syntax->qualifier != K::kw_const && (syntax->reference_kind != K::punc_ampersand || syntax->qualifier == K::kw_mut))};
+                    (syntax->qualifier != K::kw_const && (syntax->reference_kind != K::punc_ampersand || syntax->immediate_qualifier() == K::kw_mut))};
             }
             if (scope.empty()) break;
             scope.resize(scope.size() - 2);
@@ -501,6 +501,60 @@ core::Result<Type> ast_lowerer::resolve_body_type(FunctionBuild& build, frontend
     return resolve_type(type, {build.template_arguments, build.template_parameters, build.owner_class, mutabilities}, span);
 }
 
+// Every written pointer or reference adds one designation level. The
+// preceding component's qualification controls that designation, including
+// the outermost component of an alias or substituted template argument.
+// Indexed declarators retain their established behavior until their own
+// component qualification is specified; never silently ignore a new one.
+static core::Result<Type> qualify_type_components(Type resolved,const frontend::ast::TypeSyntax& syntax,
+    bool base_mut,SourceSpan span) {
+    using K=frontend::Token::Kind;
+    if (!syntax.pointer_depth) return resolved;
+    const bool indexed=std::any_of(syntax.suffixes.begin(),syntax.suffixes.end(),
+        [](const auto& suffix){return suffix.kind==K::punc_lbracket;});
+    if (indexed) {
+        if (syntax.mutable_pointer_components || syntax.const_pointer_components)
+            return std::unexpected(core::Error{core::ErrorCode::UnsupportedFeature,span,
+                "explicit pointer component qualification in indexed declarators is not supported"});
+        if (syntax.reference_kind==K::punc_dollar) resolved.reference_access=3;
+        else if (syntax.reference_kind==K::punc_ampersand) resolved.reference_access=base_mut?2:1;
+        else if (syntax.qualifier!=K::none && resolved.pointer_depth) {
+            if (resolved.pointer_depth>64)
+                return std::unexpected(core::Error{core::ErrorCode::UnsupportedFeature,span,"qualified pointer depth exceeds representation"});
+            resolved.set_mutable_pointee(base_mut);
+        }
+        return resolved;
+    }
+    if (resolved.pointer_depth<syntax.pointer_depth)
+        return std::unexpected(core::Error{core::ErrorCode::SemanticError,span,"invalid pointer component depth"});
+    if (resolved.pointer_depth>64) {
+        if (syntax.qualifier!=K::none || syntax.mutable_pointer_components || syntax.const_pointer_components)
+            return std::unexpected(core::Error{core::ErrorCode::UnsupportedFeature,span,"qualified pointer depth exceeds representation"});
+        if (syntax.reference_kind==K::punc_dollar) resolved.reference_access=3;
+        else if (syntax.reference_kind==K::punc_ampersand) resolved.reference_access=1;
+        return resolved;
+    }
+    const auto base_depth=resolved.pointer_depth-syntax.pointer_depth;
+    // A final pointer component is a value/binding, not a pointee
+    // capability. Explicit mut is the ordinary writable binding; const
+    // binding syntax is a separate design, so reject rather than ignore.
+    if (syntax.reference_kind==K::none &&
+        (syntax.const_pointer_components & (u64{1}<<(syntax.pointer_depth-1))))
+        return std::unexpected(core::Error{core::ErrorCode::UnsupportedFeature,span,
+            "const on the outer pointer binding is not supported"});
+    for (u32 i=0;i<syntax.pointer_depth;++i) {
+        const bool mut=i==0?base_mut:bool(syntax.mutable_pointer_components & (u64{1}<<(i-1)));
+        if (i+1==syntax.pointer_depth && syntax.reference_kind!=K::none) {
+            resolved.reference_access=syntax.reference_kind==K::punc_dollar?3:(mut?2:1);
+            continue;
+        }
+        const auto bit=u64{1}<<(base_depth+i);
+        if (mut) resolved.mutable_pointers|=bit;
+        else resolved.mutable_pointers&=~bit;
+    }
+    return resolved;
+}
+
 core::Result<Type> ast_lowerer::resolve_type(frontend::ast::Type::ID type, TypeSubstitution substitution, SourceSpan span) {
     if (const auto* syntax = type_syntax(type); syntax && syntax->pack_expansion)
         return std::unexpected(core::Error {core::ErrorCode::SemanticError, span, "pack expansion requires a supported list context"});
@@ -511,16 +565,7 @@ core::Result<Type> ast_lowerer::resolve_type(frontend::ast::Type::ID type, TypeS
     using K = frontend::Token::Kind;
     auto mut = qualifier_is_mutable(*syntax, substitution, span);
     if (!mut) return std::unexpected(mut.error());
-    if (syntax->reference_kind == K::punc_dollar) {
-        resolved->reference_access = 3;
-    } else if (syntax->reference_kind == K::punc_ampersand) {
-        resolved->reference_access = *mut ? 2 : 1;
-    } else if (syntax->pointer_depth && syntax->qualifier != K::none && resolved->pointer_depth) {
-        if (resolved->pointer_depth > 64)
-            return std::unexpected(core::Error {core::ErrorCode::UnsupportedFeature, span, "qualified pointer depth exceeds representation"});
-        resolved->set_mutable_pointee(*mut);
-    }
-    return resolved;
+    return qualify_type_components(*resolved,*syntax,*mut,span);
 }
 
 usize ast_lowerer::expanded_parameter_count(const frontend::ast::ParameterList& list, TypeSubstitution substitution) const {
@@ -559,12 +604,7 @@ core::Result<Type> ast_lowerer::resolve_parameter_at(const frontend::ast::Parame
             auto resolved = materialize_type(argument.elements[index - last].type, span);
             if (!resolved) return resolved;
             resolved->pointer_depth += syntax->pointer_depth;
-            if (syntax->reference_kind == K::punc_dollar) resolved->reference_access = 3;
-            else if (syntax->reference_kind == K::punc_ampersand)
-                resolved->reference_access = syntax->qualifier == K::kw_mut ? 2 : 1;
-            else if (syntax->pointer_depth && syntax->qualifier != K::none)
-                resolved->set_mutable_pointee(syntax->qualifier == K::kw_mut);
-            return resolved;
+            return qualify_type_components(*resolved,*syntax,syntax->qualifier==K::kw_mut,span);
         }
     }
     return std::unexpected(core::Error {core::ErrorCode::SemanticError, span, "invalid function parameter pack"});
@@ -749,6 +789,8 @@ core::Result<Type> ast_lowerer::resolve_storage_type(frontend::ast::Type::ID typ
             owner_syntax.pointer_depth = 0;
             owner_syntax.reference_kind = K::none;
             owner_syntax.qualifier = K::none;
+            owner_syntax.mutable_pointer_components=0;
+            owner_syntax.const_pointer_components=0;
             owner_syntax.suffixes.clear();
             auto owner_id = context.types.add_dependent({context.type_syntax.add(std::move(owner_syntax))});
             const bool dependent_owner = type_syntax_depends_on_parameters(owner_id, substitution);

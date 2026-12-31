@@ -72,7 +72,7 @@ pointer_slots=preamble+"""fn main(i32 argc, char** argv) -> i32 {
     usize count = (usize)argc + 96;
     std::vector<char*> items;
     @items.resize(count) ?? { case void: yield; default: return 0; };
-    mut char** raw = @items.data();
+    char mut** raw = @items.data();
     raw[80] = "hello";
     @items.reserve(count+100) ?? { case void: yield; default: return 0; };
     if (items.data()[80][0]!='h' || items.data()[20]!=nullptr) { return 1; }

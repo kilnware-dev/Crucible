@@ -1,0 +1,1 @@
+fn set(i32 mut*& p,i32* next) { p=next; } fn main(i32 argc,char** argv)->i32 { i32 a=1; i32 b=2; i32* p=&a; set(@p,&b); return *p; }

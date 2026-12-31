@@ -70,7 +70,11 @@ core::Result<Value::ID> ast_lowerer::qualify_reference(FunctionBuild& build, Val
             }
         }
     }
+    auto source_object=source,target_object=target;
+    if (source_object.pointer_depth) source_object.remove_pointers();
+    if (target_object.pointer_depth) target_object.remove_pointers();
     if (source.class_type != target.class_type || source.pointer_depth != target.pointer_depth ||
+        source_object.mutable_pointers!=target_object.mutable_pointers ||
         (target.reference_access == 2 && source.reference_access == 1))
         return std::unexpected(core::Error{core::ErrorCode::SemanticError, span, "reference qualification would grant mutable access or change its type"});
     if (source == target) return value;
@@ -205,14 +209,14 @@ core::Result<std::vector<std::pair<IdentifierTable::Symbol, bool>>> ast_lowerer:
         set(sources.identifier_table().intern("this"), declaration.receiver_mutable);
     for (usize i = 0; i < params.types.size(); ++i) {
         const auto* syntax = type_syntax(params.types[i]);
-        if (syntax && syntax->qualifier == K::kw_auto) continue;
+        if (syntax && syntax->immediate_qualifier() == K::kw_auto) continue;
         const bool pointer = syntax && syntax->pointer_depth && syntax->reference_kind == K::none;
         const bool mut = pointer || !syntax || (syntax->qualifier != K::kw_const &&
-            (syntax->reference_kind != K::punc_ampersand || syntax->qualifier == K::kw_mut));
+            (syntax->reference_kind != K::punc_ampersand || syntax->immediate_qualifier() == K::kw_mut));
         set(params.names[i], mut);
         if (pointer)
             set(sources.identifier_table().intern("*" + std::string(sources.identifier_table().find(params.names[i]))),
-                syntax->qualifier == K::kw_mut);
+                syntax->immediate_qualifier() == K::kw_mut);
     }
     const auto add_globals = [&](auto&& self, frontend::ast::Type::ID id) -> core::Result<void> {
         const auto* syntax = type_syntax(id);
@@ -282,8 +286,8 @@ core::Result<std::vector<std::pair<IdentifierTable::Symbol, bool>>> ast_lowerer:
             if (arguments[i].marked) return std::unexpected(core::Error{core::ErrorCode::SemanticError, declaration.span, "unexpected mutable argument marker"});
             continue;
         }
-        bool mut = syntax->qualifier == K::kw_mut;
-        if (syntax->qualifier == K::kw_auto) {
+        bool mut = syntax->immediate_qualifier() == K::kw_mut;
+        if (syntax->immediate_qualifier() == K::kw_auto) {
             const auto it = std::find_if(result.begin(), result.end(), [&](const auto& entry) { return entry.first == syntax->qualifier_source; });
             if (it == result.end()) return std::unexpected(core::Error{core::ErrorCode::SemanticError, declaration.span, "undeduced mutability source"});
             mut = it->second;

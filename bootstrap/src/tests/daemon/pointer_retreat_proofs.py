@@ -41,7 +41,7 @@ cases = [
     ("before_start_rejected", entry.replace("BODY", array + "i32* q = end - 3; return *q;"), False),
     ("one_past_dereference_rejected", entry.replace("BODY", array + "i32* q = end - 0; return *q;"), False),
     ("unbounded_retreat_rejected", entry.replace("BODY", array + "i32* q = end - argc; return *q;"), False),
-    ("one_past_alias_rejected", entry.replace("BODY", "i32[2] arr = {10, 20}; i32* p = &arr[0]; mut i32** pp = &p; *pp = p + 2; return *p;"), False),
+    ("one_past_alias_rejected", entry.replace("BODY", "i32[2] arr = {10, 20}; i32* p = &arr[0]; i32 mut** pp = &p; *pp = p + 2; return *p;"), False),
     ("dead_array_rejected", entry.replace("BODY", "i32* end; { i32[2] arr = {10, 20}; end = &arr[0] + 2; } i32* q = end - 1; return *q;"), False),
     ("ended_allocation_rejected", """
 export namespace runtime { abstract #memory heap; }

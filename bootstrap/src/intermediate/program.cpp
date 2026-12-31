@@ -578,6 +578,8 @@ core::Result<EntityIdentity> ast_lowerer::canonical_attribute_entity(const front
                            r->kind == S::Kind::TemplateParameter || r->kind == S::Kind::ValueParameter)) {
                 if (l->kind != r->kind || !same_parameter(l->name, r->name) || l->pointer_depth != r->pointer_depth ||
                     l->reference_kind != r->reference_kind || l->qualifier != r->qualifier ||
+                    l->mutable_pointer_components != r->mutable_pointer_components ||
+                    l->const_pointer_components != r->const_pointer_components ||
                     !same_qualifier_source(l->qualifier_source, r->qualifier_source) || l->pack_expansion != r->pack_expansion ||
                     l->member_type != r->member_type || l->value_pattern.kind || r->value_pattern.kind ||
                     !l->template_arguments.empty() || !r->template_arguments.empty() ||
@@ -594,7 +596,9 @@ core::Result<EntityIdentity> ast_lowerer::canonical_attribute_entity(const front
                 auto rc = lookup_class(r->name, rspan, false);
                 if (lc && rc && canonical_owner(*lc) == canonical_owner(*rc) &&
                     l->pointer_depth == r->pointer_depth && l->reference_kind == r->reference_kind &&
-                    l->qualifier == r->qualifier && same_qualifier_source(l->qualifier_source, r->qualifier_source) &&
+                    l->qualifier == r->qualifier &&
+                    l->mutable_pointer_components == r->mutable_pointer_components &&
+                    l->const_pointer_components == r->const_pointer_components && same_qualifier_source(l->qualifier_source, r->qualifier_source) &&
                     l->member_type == r->member_type && l->pack_expansion == r->pack_expansion &&
                     l->suffixes.size() == r->suffixes.size() && !l->member_type &&
                     !l->value_pattern.kind && !r->value_pattern.kind) {
@@ -1199,9 +1203,19 @@ std::string ast_lowerer::diagnostic_type(Type type) const {
         }
         name += ">";
     }
-    for (u32 i = type.reference_access ? 1 : 0; i < type.pointer_depth; ++i) name += "*";
-    if (type.reference_access) name += "&";
-    if (type.reference_access == 2 || type.mutable_pointers) name = "mut " + name;
+    for (u32 i=0;i<type.pointer_depth;++i) {
+        const bool reference=type.reference_access && i+1==type.pointer_depth;
+        const bool mut=reference?type.reference_access==2:(i<64 && (type.mutable_pointers&(u64{1}<<i)));
+        if (mut) {
+            if (i==0) name="mut "+name;
+            else {
+                // Insert before the immediately preceding pointer component.
+                const auto star=name.rfind('*');
+                if (star!=std::string::npos) name.insert(star," mut");
+            }
+        }
+        name+=reference?(type.reference_access==3?"$":"&"):"*";
+    }
     return name;
 }
 

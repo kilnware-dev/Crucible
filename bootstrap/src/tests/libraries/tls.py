@@ -43,7 +43,7 @@ extern "C" fn dlsym(mut void* library, char* symbol) -> mut void*;
 extern "C" fn dlclose(mut void* library) -> i32;
 extern "C" fn pthread_create(mut usize* thread, void* attributes,
     (extern "C" fn(mut void*) -> mut void*)* start, mut void* parameter) -> i32;
-extern "C" fn pthread_join(usize thread, mut void** result) -> i32;
+extern "C" fn pthread_join(usize thread, void mut** result) -> i32;
 
 using touch_fn = (extern "C" fn() -> void)*;
 
