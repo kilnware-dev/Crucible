@@ -80,6 +80,27 @@ cases = {
         win32::FARPROC proc = win32::GetProcAddress(handle, "symbol");
         if (proc != nullptr) { discard proc(); }
     ''' + close), "indirect call has no proven state-transition contract"),
+    "loader_rejects_scalar_pointer_bits": (entry('''
+        i32 value = 7;
+        discard loader_with_scalar((usize)&value);
+    ''', '''
+        extern "intrinsic" fn abstract_require_module_isolation();
+        extern "C" abstract fn loader_with_scalar(usize bits) -> mut void* {
+            abstract_require_module_isolation();
+            return loader_with_scalar(bits);
+        }
+    '''), "native module loader has an unsupported externally reachable argument"),
+    "loader_rejects_other_live_native_handle": (entry('''
+        mut void* other = acquire_nonmodule();
+        if (other == nullptr) { return 0; }
+    ''' + load + close, '''
+        extern "intrinsic" fn abstract_acquire_handle(mut void* handle);
+        extern "C" abstract fn acquire_nonmodule() -> mut void* {
+            mut void* handle = acquire_nonmodule();
+            if (handle != nullptr) { abstract_acquire_handle(handle); }
+            return handle;
+        }
+    '''), "other native handles"),
     "loader_rejects_borrowed_handle": (entry('''
         win32::HMODULE borrowed = win32::GetModuleHandleW(nullptr);
         if (borrowed == nullptr) { return 0; }

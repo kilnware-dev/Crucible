@@ -544,18 +544,19 @@ void Engine::require_module_loader_isolation(const State& state,SourceSpan span)
             (region.kind==RegionKind::Parameter && state.infer_requirements))) continue;
         if (region.kind==RegionKind::Literal && region.read_only) continue;
         if (region.native_exposed || region.kind==RegionKind::Global || region.native_opaque ||
-            (region.kind==RegionKind::External && region.alive==Liveness::Live))
-            fail(span,"native module loader cannot preserve escaped, borrowed or global Cinnabar state");
+            (region.kind==RegionKind::External && region.alive==Liveness::Live) ||
+            (region.kind==RegionKind::Resource && region.alive==Liveness::Live && region.family=="native_handle"))
+            fail(span,"native module loader cannot preserve escaped, borrowed or global Cinnabar state or other native handles");
     }
 }
 
 void Engine::require_module_loader_arguments(const State& state,const Frame& frame,
     const std::vector<Value>& args,SourceSpan span) {
-    // The explicit loader claim permits only scalar arguments, exact owned
-    // lease tokens, and checked terminated read-only strings. In contrast
-    // to an arbitrary foreign call, those strings are read, not retained.
+    // The initial loader slice admits only exact owned lease tokens and
+    // checked terminated read-only strings. No scalar argument is accepted:
+    // arbitrary integer bits may carry a pointer or a resource identity.
+    // In contrast to arbitrary foreign calls, strings are read, not retained.
     for (const auto& argument:args) {
-        if (!argument.type.pointer_depth && !argument.type.reference_access && scalar(argument.type)) continue;
         if (argument.type.pointer_depth!=1 || argument.type.reference_access || argument.function)
             fail(span,"native module loader has an unsupported externally reachable argument");
         if (argument.address.kind==AddressKind::Region &&
