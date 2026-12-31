@@ -3304,6 +3304,108 @@ public:
 };
 }
 
+// Only called for an exact, same-program-point trivial-record destruction
+// sequence. Infer an incoming obligation, not ownership of a concrete
+// object. The caller's actual execution must still establish independent
+// placement and the responsibility bearer through the ordinary evaluator.
+std::optional<Id> Engine::infer_independent_record_overlay(State& state,const Value& address,Type type,SourceSpan span) {
+    if (!state.infer_requirements || !state.infer_independent_object_end || state.running_program ||
+        state.independent_library_globals || state.has_children() || state.child_first_id ||
+        !state.mutexes.empty() || !state.held_mutexes.empty() || !state.pending_mutex_acquires.empty() ||
+        !state.pending_relinquish.empty() || !state.borrowed_native_regions.empty() ||
+        !state.native_scalar_resources.empty() || !state.abstract_fields.empty() ||
+        !state.loop_read_bounds.empty() || scalar_partition_probe_depth || retry_trace ||
+        independent_object_inference_probe_depth ||
+        std::any_of(call_stack.begin(),call_stack.end(),[&](Function::ID id) {
+            const auto* active=program.find(id);
+            return !active || active->external || active->abstract_contract || active->native_extern || !active->function_abi.empty();
+        }) ||
+        address.address.kind!=AddressKind::Region || address.address.sum_member ||
+        address.address.offset_symbol || !address.address.offset.exact() || address.address.offset.low!=0 ||
+        address.type.pointer_depth!=1 || !address.type.mutable_pointee())
+        return {};
+    const auto raw_id=address.address.region;
+    auto& raw=state.regions.at(raw_id);
+    const auto* cls=program.find(type.class_type);
+    const auto width=size(type),alignment=native_alignment(type);
+    if (!cls || !record(type) || !width || *width<=0 || !alignment || *alignment<=0 ||
+        raw.kind!=RegionKind::Parameter || !raw.parameter || raw.parent || raw.backing ||
+        raw.placement_object || raw.occupant || raw.read_only || raw.storage_ended ||
+        raw.discarded_range || raw.foreign_consumed || raw.native_exposed || raw.borrowed_value ||
+        raw.native_module_lease || raw.requires_explicit_backing || raw.declared_bytes ||
+        raw.has_objects() || !raw.object_regions.empty() || !raw.ended_objects.empty() ||
+        !raw.scalar_lifetimes.empty() || raw.retired_typed_prefix || raw.class_range_known ||
+        !raw.cells.empty() || !raw.symbolic_cells.empty() || raw.initialized_all ||
+        !raw.initialized_ranges.empty() || raw.alive==Liveness::Dead || raw.nullness==Nullness::Null ||
+        state.inferred_array_subobject(raw_id) || !same_object_type(raw.object_type,type) ||
+        cls->untagged_union || cls->result_type || cls->array_element.class_type || !cls->virtual_slots.empty() ||
+        !std::all_of(cls->fields.begin(),cls->fields.end(),[&](const auto& field) {
+            return scalar(field.type) && !field.type.reference_access;
+        })) return {};
+    // All already-materialized fields must still be the original complete
+    // scalar members. Inference cannot resurrect an explicitly ended member
+    // or an object/lease/native alias created within this function.
+    for (const auto& [slot,id]:raw.fields) {
+        if (slot>=cls->fields.size()) return {};
+        const auto& member=state.regions.at(id);
+        if (member.kind!=RegionKind::Parameter || member.parameter!=raw.parameter || member.parent!=raw_id ||
+            !same_object_type(member.object_type,cls->fields[slot].type) || member.backing ||
+            member.placement_object || member.occupant || member.alive==Liveness::Dead ||
+            member.discarded_range || member.storage_ended || member.foreign_consumed || member.read_only ||
+            member.native_exposed || member.borrowed_value || member.native_module_lease ||
+            member.requires_explicit_backing || member.declared_bytes || member.has_objects() ||
+            !member.object_regions.empty() || !member.ended_objects.empty() ||
+            !member.fields.empty() || state.pending_relinquish.contains(id))
+            fail(span,"independent object destruction requires every original member lifetime to remain occupied");
+    }
+    // Establish only an incoming typed lifetime, including any disjointness
+    // obligation caused by an earlier release of a distinct symbolic input.
+    access(state,address,type,true,span);
+    thread_access(state,raw_id,true,span,true);
+    if (raw.alive!=Liveness::Live || raw.nullness!=Nullness::NonNull ||
+        !covered(state,raw,address.address,*width) || !raw.alignment || *raw.alignment<*alignment)
+        fail(span,"independent complete-object destruction lacks its exact aligned backing extent");
+    const auto requirement=describe_region(state,raw_id)+" requires an independently placement-constructed complete '"+
+        std::string(identifiers.find(cls->name))+"' object at its backing base with exclusive destruction responsibility";
+    state.require(requirement,span);
+    const auto parameter=*raw.parameter;
+    const auto parameter_path=raw.parameter_path;
+    for (usize slot=0;slot<cls->fields.size();++slot) {
+        const auto member_value=field_address(state,address,type,slot,span);
+        const auto member_id=member_value.address.region;
+        auto& member=state.regions.at(member_id);
+        if (member.alive==Liveness::Dead || member.discarded_range || member.storage_ended ||
+            member.foreign_consumed || member.read_only || member.declared_bytes || member.has_objects())
+            fail(span,"independent destruction cannot assume an already ended member lifetime");
+        thread_access(state,member_id,true,span,true);
+        for (auto killed:member.possible_releases) if (!state.disjoint.contains(pair(member_id,killed))) {
+            state.require("distinct allocation identities: "+describe_region(state,killed)+" and "+
+                describe_region(state,member_id),span);
+            state.disjoint.insert(pair(member_id,killed));
+        }
+        // Destruction of a trivial member requires occupancy, not a read
+        // of an invented initialized value. Preserve every existing cell.
+        state.require(describe_region(state,member_id)+" requires its live occupied complete scalar member",span);
+        member.alive=Liveness::Live;member.nullness=Nullness::NonNull;
+    }
+    const auto overlay_id=state.fresh();
+    Region overlay=raw;
+    overlay.kind=RegionKind::Stack;overlay.parameter_typed_lifetime=false;
+    overlay.family.clear();overlay.storage_frame={};
+    overlay.backing=raw_id;overlay.backing_offset=0;overlay.placement_object=true;
+    overlay.extent=Interval::constant(*width);overlay.alignment=alignment;
+    overlay.possible_releases.clear();
+    // Existing field aliases keep their exact IDs and values. The incoming
+    // argument keeps its raw storage identity, which can later be released.
+    for (const auto& [slot,id]:overlay.fields) state.regions.at(id).parent=overlay_id;
+    raw.fields.clear();raw.object_type={};raw.parameter_typed_lifetime=false;
+    raw.object_regions.emplace(0,overlay_id);raw.objects.emplace(0,type);
+    state.regions.emplace(overlay_id,std::move(overlay));
+    state.inferred_independent_object_ends.emplace(overlay_id,
+        State::InferredIndependentObjectEnd{parameter,parameter_path,type,raw_id,span,false});
+    return overlay_id;
+}
+
 std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame frame, Function::BasicBlock::ID block_id, usize begin) {
     // Explore intra-function alternatives depth first on an explicit work
     // list. Branches and multi-result calls are not C++ recursion: thousands
@@ -3326,6 +3428,11 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
         budget(fn.span);
         if (!block_id || block_id.index() >= fn.blocks.size()) fail(fn.span,"invalid state transition target");
         if (begin == 0) {
+            // Speculative induction may copy an independent source state.
+            // Do not infer a new ownership capability inside a discarded
+            // representative or a summary that cannot carry its effects.
+            ++independent_object_inference_probe_depth;
+            struct EndProbe { usize& depth;~EndProbe(){--depth;} } end_probe{independent_object_inference_probe_depth};
             const auto visits=++frame.visits[block_id.index()];
             // In an inferred function with many possible early returns,
             // attempt a symbolic-bound induction before unrolling all 64
@@ -3501,6 +3608,27 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                 if (address.type.pointer_depth) {
                     auto type=address.type;type.remove_pointers();type.reference_access=0;
                     address=resolve_designation(state,address,type);
+                    // The only symbolic complete-object authority inferred
+                    // here is a trivial, immediate explicit destruction.
+                    // Consuming calls, abandon, custom destructors and
+                    // interleaved instructions still require concrete state.
+                    if (event.kind==End::IndirectRelinquish && state.infer_independent_object_end &&
+                        record(type) && !event.member_index && address.address.kind==AddressKind::Region &&
+                        state.regions.at(address.address.region).kind==RegionKind::Parameter) {
+                        const auto* cls=program.find(type.class_type);
+                        const auto same_point=[&](usize step,End kind,usize member=0) {
+                            const auto* next=lifetime_ends.match(end_cursor+step,block_id,index);
+                            return next && next->address==event.address && next->kind==kind && next->member_index==member;
+                        };
+                        bool exact=cls && same_point(1,End::CheckDestroy);
+                        for (usize slot=0;exact && slot<cls->fields.size();++slot)
+                            exact=same_point(slot+2,End::DestroyMember,cls->fields.size()-slot-1);
+                        if (exact) exact=same_point(cls->fields.size()+2,End::Discard);
+                        if (exact) if (auto overlay=infer_independent_record_overlay(state,address,type,span)) {
+                            address.address={AddressKind::Region,*overlay,{0,0}};
+                            assign(frame,event.address,state.remember(address));
+                        }
+                    }
                     // A scalar placement in a raw allocation has its own live
                     // object obligation. Bind the consuming SSA operand to a
                     // separate lifetime identity before reading the value;
@@ -3732,6 +3860,28 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                                 backing.initialized_all=false;backing.initialized_ranges.clear();
                             }
                             backing.object_regions.erase(overlay);backing.objects.erase(region.backing_offset);
+                            if (auto inferred=state.inferred_independent_object_ends.find(id);
+                                inferred!=state.inferred_independent_object_ends.end()) {
+                                if (event.kind!=End::Discard || inferred->second.completed ||
+                                    inferred->second.raw_backing!=region.backing)
+                                    fail(span,"inferred complete-object end lost its exact source endpoint");
+                                inferred->second.completed=true;
+                                // A typed alias to the incoming argument must
+                                // not re-infer its old object after destruction.
+                                // Raw storage remains available to the exact
+                                // release operation; no new placement/read
+                                // capability is inferred for this retired range.
+                                backing.discarded_range=true;backing.explicit_end_origin=span;
+                                backing.ended_objects.insert_or_assign(0,inferred->second.type);
+                                const auto raw_id=region.backing;
+                                for (auto& [other_id,other]:state.regions)
+                                    if (other_id!=raw_id && other.kind==RegionKind::Parameter &&
+                                        !state.disjoint.contains(pair(raw_id,other_id))) {
+                                        other.possible_releases.insert(raw_id);
+                                        if (!other.parent) other.cells.clear();
+                                    }
+                                state.effects.push_back("end independently placed incoming complete object "+describe_region(state,raw_id));
+                            }
                         }
                     }
                     end_stack(state,id,span);
@@ -5153,6 +5303,10 @@ Verification Engine::run(const std::set<usize>& disconnected_providers,
             }
             if (inferred_record && !mutable_scalar_entry) entry["interfaceState"]="requires verified caller state; no record summary published";
             if (inferred_native_resource && !mutable_scalar_entry) entry["interfaceState"]="requires verified caller resource ownership; no native scalar resource summary published";
+            state.infer_independent_object_end=state.infer_requirements && !state.running_program &&
+                !state.independent_library_globals && !state.has_children() && !state.child_first_id &&
+                !fn.native_extern && fn.function_abi.empty() && !fn.program_lifetime_helper &&
+                !address_taken.contains(fn.id.index());
             // This is a new independent proof entry, not a nested call.
             // Checked library startup precedes these fresh incoming
             // parameters. No representative from an earlier proof may
@@ -5207,14 +5361,20 @@ Verification Engine::run(const std::set<usize>& disconnected_providers,
                     check(region.cells); check(region.symbolic_cells);
                 }
             }
+            const bool inferred_object_end=std::any_of(results.begin(),results.end(),[](const auto& result) {
+                return !result.state.inferred_independent_object_ends.empty();
+            });
+            if (inferred_object_end)
+                entry["interfaceState"]="conditional complete-object lifetime requirements; exact source replay required, no callable CBI lifetime summary published";
             if (inferred_byte) {
+                if (inferred_object_end) fail(fn.span,"byte CBI cannot publish an independent object lifetime requirement");
                 auto contract=infer_byte_contract(fn,arguments,results);
                 if (!contract) fail(fn.span,"cannot export a complete inferred byte-operation contract for this function");
                 output.byte_contracts.emplace(fn.id.index(),std::move(*contract));
             }
-            if (!independent_global && !diagnostic_dependent.contains(fn.id.index()))
+            if (!inferred_object_end && !independent_global && !diagnostic_dependent.contains(fn.id.index()))
                 if (auto contract=infer_scalar_contract(fn,arguments,results)) output.scalar_contracts.emplace(fn.id.index(),std::move(*contract));
-            if (static_contracts && !independent_global && !inferred_byte && !address_taken.contains(fn.id.index()) && !diagnostic_dependent.contains(fn.id.index()))
+            if (!inferred_object_end && static_contracts && !independent_global && !inferred_byte && !address_taken.contains(fn.id.index()) && !diagnostic_dependent.contains(fn.id.index()))
                 if (auto contract=infer_record_contract(fn)) {
                     output.record_contracts.emplace(fn.id.index(),std::move(*contract));
                     entry["interfaceState"]="ordered record transition inferred; requires standalone static CBI";
@@ -5223,7 +5383,7 @@ Verification Engine::run(const std::set<usize>& disconnected_providers,
             // model must first establish its own independent proof above.
             // Publish only a single exact forwarding operation; consumers
             // replay the same checked native source on their actual state.
-            if (!independent_global && !inferred_byte && !address_taken.contains(fn.id.index()) &&
+            if (!inferred_object_end && !independent_global && !inferred_byte && !address_taken.contains(fn.id.index()) &&
                 !diagnostic_dependent.contains(fn.id.index()))
                 if (auto contract=infer_thread_contract(fn,true)) {
                     output.thread_contracts.emplace(fn.id.index(),std::move(*contract));
@@ -5236,6 +5396,18 @@ Verification Engine::run(const std::set<usize>& disconnected_providers,
                 entry["paths"].push_back({{"conditions",result.state.assumptions},{"requires",result.state.requirements},
                     {"effects",result.state.effects},{"return",result.terminated?"termination":describe(result.state,result.result)},
                     {"returnFact",result.terminated?Json(nullptr):value_fact(result.state,result.result)}});
+                if (!result.state.inferred_independent_object_ends.empty()) {
+                    auto& obligations=entry["paths"].back()["independentObjectEnds"]=Json::array();
+                    for (const auto& [object,requirement]:result.state.inferred_independent_object_ends) {
+                        const auto* cls=program.find(requirement.type.class_type);
+                        const auto& backing=result.state.regions.at(requirement.raw_backing);
+                        obligations.push_back({{"parameter",requirement.parameter+1},{"path",requirement.parameter_path},
+                            {"type",cls?identifiers.find(cls->name):std::string_view{}},
+                            {"requires","independent complete placement at backing base, exclusive destruction responsibility, occupied scalar members"},
+                            {"origin",location(requirement.origin)},{"completed",requirement.completed},
+                            {"backingReleased",backing.alive==Liveness::Dead}});
+                    }
+                }
                 if (mutable_scalar_entry && !result.terminated) {
                     auto& transition=entry["paths"].back()["globalExitInvariant"]=Json::array();
                     for (auto slot:mutable_scalar_slots) {

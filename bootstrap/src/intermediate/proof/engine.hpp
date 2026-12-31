@@ -61,6 +61,7 @@ class Engine {
     Json points = Json::array();
     std::vector<Function::ID> call_stack;
     usize steps{}, paths{};
+    usize independent_object_inference_probe_depth{}; // no new ownership obligations in speculative loop replay
     ExecutionProfile* profile{}; // opt-in diagnostics only, scoped to run()
     std::uintptr_t native_stack_low{},native_stack_high{};
     bool record_points{};
@@ -147,6 +148,7 @@ private:
     Value resolve_designation(const State&, const Value&, Type) const;
     bool contextual(const Function&) const;
     void end_stack(State&,Id,SourceSpan);
+    std::optional<Id> infer_independent_record_overlay(State&,const Value&,Type,SourceSpan);
     void thread_access(State&,Id,bool,SourceSpan,bool lifetime=false,AccessMode mode=AccessMode::Ordinary);
     std::set<usize> contextual_calls;
     bool byte_type(Type type) const;

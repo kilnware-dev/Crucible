@@ -299,6 +299,18 @@ struct State {
     std::vector<RequirementOrigin> requirement_origins;
     std::vector<std::string> effects;
     std::vector<ByteEffect> inferred_byte_effects;
+    // Path-local caller obligations for an independent complete-object
+    // destruction. These are source inference evidence only; region IDs
+    // are revision-local and are never serialized as a callable CBI.
+    struct InferredIndependentObjectEnd {
+        usize parameter{};
+        std::string parameter_path;
+        Type type;
+        Id raw_backing{};
+        SourceSpan origin{};
+        bool completed{};
+    };
+    std::map<Id,InferredIndependentObjectEnd> inferred_independent_object_ends;
     std::set<std::pair<Id, Id>> disjoint;
     std::set<std::pair<Id, Id>> less_equal;
     std::map<Id,usize> parameter_symbols;
@@ -313,6 +325,10 @@ struct State {
     // Function parameters owned by the top-level symbolic invocation. Its
     // callers may instantiate the resulting requirements; closed roots may not.
     bool infer_requirements{true};
+    // Only the actual independent source-root evaluator grants permission
+    // to infer a new complete-object destruction requirement. A speculative
+    // helper that creates its own symbolic State does not inherit it.
+    bool infer_independent_object_end{};
     // During one speculative inductive iteration, only stable incoming
     // parameter values may bound a newly inferred *read-only* byte range.
     // Other numeric/lifetime inference stays disabled in the widened state.
