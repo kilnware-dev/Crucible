@@ -305,8 +305,10 @@ bool Engine::summarize_affine_indexed_array_loop(const Function& fn,State& state
             !r.placement_object && !r.occupant && !r.storage_ended && !r.read_only &&
             !r.declared_bytes && !r.discarded_range && !r.foreign_consumed && !r.native_exposed &&
             !r.native_global_publication_blocked && !r.native_opaque && !r.native_module_lease &&
-            !r.borrowed_value && !r.parameter && !r.has_objects() && !r.fields.size() &&
-            !r.object_regions.size() && r.possible_releases.empty();
+            !r.borrowed_value && !r.parameter && !r.has_objects() && r.fields.empty() &&
+            r.object_regions.empty() && r.ended_objects.empty() && r.scalar_lifetimes.empty() &&
+            !r.typed_prefix && !r.retired_typed_prefix && r.retired_prefixes.empty() &&
+            !r.initialization_forgotten && r.possible_releases.empty();
     };
     const I* rank_load{};
     for (const auto& ins:head.instructions) if (ins.kind==I::Kind::Load && ins.result==cmp.arguments[0]) rank_load=&ins;
@@ -508,6 +510,27 @@ bool Engine::summarize_affine_indexed_array_loop(const Function& fn,State& state
         path.regions.at(reverse_id).cells.at(0).value=path.remember(jv);
         path.integer_expression_values.clear();path.integer_expression_correlation_disabled=true;
     };
+    // Prove all operations over the actual preceding valid traversal
+    // slice before accepting a closed form or replaying a counterexample.
+    // The independently widened intervals cover every correlated pair;
+    // no actual prefix body is skipped on the authority of a single base.
+    const auto checked_prefix=[&](i64 n) {
+        if (n<=0 || n>count) return false;
+        const auto displacement=multiply_nonnegative(n-1,reverse_step);
+        const auto bottom=displacement?add(reverse_start.low,-*displacement):std::optional<i64>{};
+        const auto top_rank=add(rank_start.low,n-1);
+        if (!bottom || !top_rank || *bottom<0) return false;
+        State induction=incoming;Frame iteration=values;
+        counters(induction,{rank_start.low,*top_rank},{*bottom,reverse_start.low});
+        try {
+            return run_head(induction,iteration) &&
+                assume(induction,lookup(iteration,head.terminator.condition),true,head.terminator.span) &&
+                run_body(induction,iteration,false);
+        } catch (const Failure& error) {
+            if (trace) std::fprintf(stderr,"PROOF_AFFINE_ARRAY_TRACE widened=%s\n",error.error.message().c_str());
+            return false;
+        }
+    };
     // A mathematically derived concrete first out-of-bounds iteration
     // is reachable after the checked unit-rank/constant-index recurrence.
     // The body has no array reads, calls or additional effects; replay
@@ -516,7 +539,7 @@ bool Engine::summarize_affine_indexed_array_loop(const Function& fn,State& state
         if (*last>=0 || reverse_start.low>=array_count) return reject(__LINE__);
         const auto witness=reverse_start.low/reverse_step+1;
         const auto displacement=multiply_nonnegative(witness,reverse_step);
-        if (!displacement || witness>=count) return reject(__LINE__);
+        if (!displacement || witness>=count || !checked_prefix(witness)) return reject(__LINE__);
         const auto index=add(reverse_start.low,-*displacement);
         const auto rank=add(rank_start.low,witness);
         if (!index || !rank || *index>=0) return reject(__LINE__);
@@ -533,16 +556,7 @@ bool Engine::summarize_affine_indexed_array_loop(const Function& fn,State& state
     // their enclosing intervals; this only strengthens all arithmetic,
     // lifetime, alignment and bounds checks. Their exact relation follows
     // from the separately checked affine recurrences, not range guessing.
-    State induction=incoming;Frame iteration=values;
-    counters(induction,{rank_start.low,bound.low-1},{*last,reverse_start.low});
-    try {
-        if (!run_head(induction,iteration) ||
-            !assume(induction,lookup(iteration,head.terminator.condition),true,head.terminator.span) ||
-            !run_body(induction,iteration,false)) return reject(__LINE__);
-    } catch (const Failure& error) {
-        if (trace) std::fprintf(stderr,"PROOF_AFFINE_ARRAY_TRACE widened=%s\n",error.error.message().c_str());
-        return reject(__LINE__);
-    }
+    if (!checked_prefix(count)) return reject(__LINE__);
     // Induction theorem: t in [0,count), i=i0+t, j=j0-step*t.
     // Every actual step writes precisely value i into the distinct slot j.
     // A local scalar cell map is existing exact representation; bounded
