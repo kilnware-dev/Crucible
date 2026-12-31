@@ -542,7 +542,22 @@ std::vector<Outcome> Engine::invoke(const Function& fn, State state, const std::
                 return instruction.kind==I::Kind::AbstractFieldRead || instruction.kind==I::Kind::AbstractFieldWrite;
             });
         });
-        if (state.active_child || state.child_first_id || (state.independent_library_globals && opaque_model))
+        // An exclusively handed-off heap root can be consumed by a modeled
+        // release, but this is not permission for arbitrary native child effects.
+        const bool child_release = state.child_first_id && args.size()==1 &&
+            args[0].address.kind==AddressKind::Region && !args[0].address.sum_member &&
+            !args[0].address.offset_symbol && args[0].address.offset.exact() && args[0].address.offset.low==0 &&
+            state.child_graph_roots.contains(args[0].address.region) && !opaque_model &&
+            std::any_of(fn.blocks.begin(),fn.blocks.end(),[](const auto& block) {
+                return std::any_of(block.instructions.begin(),block.instructions.end(),[](const auto& instruction) {
+                    return instruction.kind==I::Kind::AbstractMemoryRemove;
+                });
+            }) && std::none_of(fn.blocks.begin(),fn.blocks.end(),[](const auto& block) {
+                return std::any_of(block.instructions.begin(),block.instructions.end(),[](const auto& instruction) {
+                    return instruction.kind==I::Kind::AbstractMemoryAdd;
+                });
+            });
+        if (state.active_child || (state.child_first_id && !child_release) || (state.independent_library_globals && opaque_model))
             fail(call_span,"abstract foreign contract requires an exclusive calling context");
     }
     if (fn.external && !fn.abstract_contract) {
@@ -2572,6 +2587,64 @@ Verification Engine::run(const std::set<usize>& disconnected_providers,
         return fn.id != test_entry && (test_contextual || local_contextual) &&
             !address_taken.contains(fn.id.index()) && identifiers.find(fn.name)!="main";
     };
+    // A native callback has an independently callable ABI in libraries.
+    // In a closed executable only, a nonexported callback whose every
+    // address use is the verified spawn entry argument may instead receive
+    // its actual context from that spawn. No arbitrary escaped address or
+    // unrelated native entry receives this permission.
+    std::map<usize,std::set<usize>> spawn_callback_sites;
+    std::set<usize> escaped_spawn_callbacks;
+    if (executable) for (const auto& owner:program.functions) {
+        if (!owner.id || owner.external || owner.blocks.empty() || disconnected_providers.contains(owner.id.index())) continue;
+        if (std::none_of(owner.blocks.begin(),owner.blocks.end(),[](const auto& block) {
+            return std::any_of(block.instructions.begin(),block.instructions.end(),[](const auto& ins) {
+                return ins.kind==I::Kind::FunctionAddress || ins.kind==I::Kind::VirtualFunctionAddress;
+            });
+        })) continue;
+        struct Use { const I* consumer{}; usize argument{},count{}; };
+        std::map<usize,Use> uses;
+        const auto use=[&](intermediate::Value::ID value,const I* consumer=nullptr,usize argument=0) {
+            if (!value) return;
+            auto& found=uses[value.index()];found.consumer=consumer;found.argument=argument;++found.count;
+        };
+        for (const auto& block:owner.blocks) {
+            for (const auto& instruction:block.instructions) for (usize index=0;index<instruction.arguments.size();++index)
+                use(instruction.arguments[index],&instruction,index);
+            use(block.terminator.value);use(block.terminator.condition);
+        }
+        for (const auto& end:owner.lifetime_ends) use(end.address);
+        for (const auto& transition:owner.lifetime_transitions) {use(transition.address);use(transition.count);}
+        for (const auto& block:owner.blocks) for (const auto& address:block.instructions) {
+            if ((address.kind!=I::Kind::FunctionAddress && address.kind!=I::Kind::VirtualFunctionAddress) || !address.callee || !address.result) continue;
+            const auto target=address.callee.index();
+            if (address.kind!=I::Kind::FunctionAddress) {escaped_spawn_callbacks.insert(target);continue;}
+            auto value=address.result;
+            std::set<usize> seen;
+            bool modeled=false;
+            while (value && seen.insert(value.index()).second) {
+                const auto used=uses.find(value.index());
+                if (used==uses.end() || used->second.count!=1 || !used->second.consumer) break;
+                const auto* consumer=used->second.consumer;
+                const auto argument=used->second.argument;
+                if (consumer->kind==I::Kind::Conversion && consumer->type.pointer_depth==1 && consumer->operand_type.pointer_depth==1) {
+                    value=consumer->result;continue;
+                }
+                if (consumer->kind==I::Kind::Call && consumer->callee) {
+                    const auto found=primitives.find(consumer->callee.index());
+                    modeled=found!=primitives.end() && found->second.kind==Primitive::Kind::Spawn &&
+                        argument==found->second.source_parameter;
+                }
+                break;
+            }
+            if (modeled) spawn_callback_sites[target].insert(owner.id.index());
+            else escaped_spawn_callbacks.insert(target);
+        }
+    }
+    const auto spawn_callback_candidate=[&](const Function& fn) {
+        return executable && fn.id && fn.id!=test_entry && !fn.exported && !fn.external && !fn.native_extern &&
+            !fn.function_abi.empty() && !fn.program_lifetime_helper && !fn.anonymous_lambda &&
+            spawn_callback_sites.contains(fn.id.index()) && !escaped_spawn_callbacks.contains(fn.id.index());
+    };
     const auto callback_candidate = [&](const Function& fn) {
         if (!executable || !fn.id || fn.id==test_entry || fn.exported || fn.external ||
             fn.native_extern || !fn.function_abi.empty() || !fn.native_symbol.empty() ||
@@ -2630,7 +2703,7 @@ Verification Engine::run(const std::set<usize>& disconnected_providers,
     std::vector<Function::ID> direct_pending;
     for (const auto& fn:program.functions) {
         if (!fn.id || fn.external || fn.blocks.empty() || disconnected_providers.contains(fn.id.index())) continue;
-        if (!existing_contextual(fn) && !callback_candidate(fn) && !recursive_candidate(fn)) direct_pending.push_back(fn.id);
+        if (!existing_contextual(fn) && !callback_candidate(fn) && !recursive_candidate(fn) && !spawn_callback_candidate(fn)) direct_pending.push_back(fn.id);
     }
     direct_pending.insert(direct_pending.end(),program.startup_functions.begin(),program.startup_functions.end());
     while (!direct_pending.empty()) {
@@ -2643,6 +2716,12 @@ Verification Engine::run(const std::set<usize>& disconnected_providers,
         for (const auto& block:fn->blocks) for (const auto& ins:block.instructions)
             if ((ins.kind==I::Kind::Call || ins.kind==I::Kind::RegisterDestruction) && ins.callee)
                 direct_pending.push_back(ins.callee);
+    }
+    std::set<usize> contextual_spawn_callbacks;
+    for (const auto& fn:program.functions) if (spawn_callback_candidate(fn)) {
+        const auto& sites=spawn_callback_sites.at(fn.id.index());
+        if (!sites.empty() && std::all_of(sites.begin(),sites.end(),[&](usize owner){return direct_reachable.contains(owner);}))
+            contextual_spawn_callbacks.insert(fn.id.index());
     }
     // A library's startup is an actual once-only transition, not an
     // independently callable function with unknown initial storage. Prove it
@@ -2810,7 +2889,8 @@ Verification Engine::run(const std::set<usize>& disconnected_providers,
         // declaration can be instantiated in its actual calling context.
         // Foreign/native entry points or exported library boundaries never
         // acquire this permission by annotation or contextual skipping.
-        if (existing_contextual(fn) || contextual_callbacks.contains(fn.id.index()) || contextual_recursive.contains(fn.id.index())) {
+        if (existing_contextual(fn) || contextual_callbacks.contains(fn.id.index()) || contextual_recursive.contains(fn.id.index()) ||
+            contextual_spawn_callbacks.contains(fn.id.index())) {
             entry["status"]="requires_execution_context";
             summaries.push_back(std::move(entry));
             continue;

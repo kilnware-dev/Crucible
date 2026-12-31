@@ -115,17 +115,34 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
         background_wake.notify_one();
     };
     const bool workspace_builds = batch_operation.empty();
+    bool inline_running = false;
+    std::ostringstream deferred;
+    const auto elapsed_text = [](std::chrono::nanoseconds elapsed) {
+        const auto milliseconds = std::chrono::duration_cast<std::chrono::milliseconds>(elapsed).count();
+        return milliseconds ? std::to_string(milliseconds) + " ms" : std::string("<1 ms");
+    };
     Coordinator coordinator(emitter, scratch.path, installed_provider, options, wake_background, automatic_builds,
         [&](std::string_view name, CompilationStage stage) {
             if (terminal.enabled()) terminal.phase(compilation_stage_name(stage), name);
             else write_progress(std::cout, "compile", 0, 0, compilation_stage_name(stage), name);
-        }, workspace_builds, incremental_native);
+        }, workspace_builds, incremental_native,
+        [&](std::string_view name, const CompilationResult& result) {
+            // A whole check includes frontend input, parsing/lowering,
+            // validation and enabled state proofs, not just the verifier.
+            // Generation begins only at that shared validation boundary.
+            const auto& times = result.timings;
+            auto& out = inline_running ? static_cast<std::ostream&>(deferred) : std::cout;
+            out << "[compile] " << name << " check " << (result.validated ? "took " : "failed after ")
+                << elapsed_text(*times.checking);
+            if (!times.proofs_enabled) out << " (proofs disabled)";
+            if (times.generation) out << "; generation "
+                << (result.status == CompilationStatus::success ? "took " : "failed after ") << elapsed_text(*times.generation);
+            out << '\n' << std::flush;
+        });
     std::mutex mutex;
     std::atomic_uint pending_editor_inputs{};
     EditorInspectionStore inspection;
     EditorResidentCache editor_cache;
-    bool inline_running = false;
-    std::ostringstream deferred;
     std::map<std::string, std::string> active; // last announced ready revision
     // Runtime reports are revision-owned, while reusable proof evidence
     // remains separately keyed by semantic dependency digests.

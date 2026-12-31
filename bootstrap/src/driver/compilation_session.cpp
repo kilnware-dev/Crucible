@@ -53,9 +53,18 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
             else request.validation_target = backend::ArtifactKind::executable;
         }
     }
+    const bool measure_check = request.validate_intermediate || request.artifact.has_value();
+    phase_timings.proofs_enabled = project->state_proofs;
+    std::optional<std::chrono::steady_clock::time_point> generation_started;
+    const auto early_finish = [&]() -> CompilationResult {
+        const auto elapsed = std::chrono::steady_clock::now() - compilation_started;
+        if (measure_check && result.status != CompilationStatus::cancelled) phase_timings.checking = elapsed;
+        phase_timings.total = elapsed;
+        return std::move(result);
+    };
     if (request.cancellation.stop_requested()) {
         result.status = CompilationStatus::cancelled;
-        return result;
+        return early_finish();
     }
     const auto triple = core::resolve_target_triple(project->target.triple);
     phase_timings.target_triple = triple.str();
@@ -69,7 +78,7 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
         *requested_target != backend::ArtifactKind::shared_library &&
         *requested_target != backend::ArtifactKind::static_library) {
         result.message = "embedded tests require an executable or library target";
-        return result;
+        return early_finish();
     }
     const bool explicit_linux_link = project->linux_link && requested_target == backend::ArtifactKind::executable;
     if (foreign_target || project->linux_link) {
@@ -79,21 +88,21 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
             result.message = "cross-target linking and library interfaces are not supported";
             if (*requested_target == backend::ArtifactKind::executable && triple.isOSLinux())
                 result.message = "cross-target Linux linking requires linker, sysroot, crt-directory and dynamic-linker";
-            return result;
+            return early_finish();
         }
         if (!project->native_links.empty() || !project->native_objects.empty() || !project->foreign_link.empty() || !project->foreign_runtime.empty() ||
             !project->library_name.empty()) {
             result.message = "cross-target native dependencies are not supported";
-            return result;
+            return early_finish();
         }
         if (project->tests == true) {
             result.message = "cross-target test execution is not supported";
-            return result;
+            return early_finish();
         }
     }
     if (request.artifact && *request.artifact != backend::ArtifactKind::library_interface && !emitter) {
         result.message = "no native artifact emitter configured";
-        return result;
+        return early_finish();
     }
 
     // A published editor index owns its previous source/token interner. Never
@@ -216,13 +225,18 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
             phase_timings.resident_budget_limit = core::ResidentBudget::limit();
             phase_timings.resident_budget_used = phase_timings.resident_budget_limit - core::ResidentBudget::available();
         }
-        phase_timings.total = std::chrono::steady_clock::now() - compilation_started;
+        const auto ended = std::chrono::steady_clock::now();
+        phase_timings.total = ended - compilation_started;
+        if (measure_check && status != CompilationStatus::cancelled) {
+            if (!phase_timings.checking) phase_timings.checking = phase_timings.total;
+            if (generation_started) phase_timings.generation = ended - *generation_started;
+        }
         return std::move(result);
     };
 
     // Capture the exact toolchain inputs for the normal coordinator's
     // publication/revision check. Backend path checks are repeated before link.
-    if (explicit_linux_link && request.artifact) {
+    if (explicit_linux_link) {
         auto files = backend::linux_link_inputs(*project->linux_link);
         if (!files) {
             diagnostics.errors.push_back(files.error());
@@ -682,11 +696,6 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
             diagnostics.errors.emplace_back(core::ErrorCode::UnsupportedFeature, SourceSpan{}, "explicit native library or runtime file not found");
             return finish(CompilationStatus::diagnostics_error);
         }
-        if (!request.artifact) {
-            auto checked = frontend::library::build(project->library_name, backend::ArtifactKind::library_interface,
-                project->entry, sources, context, *program, project->foreign_link, project->foreign_runtime);
-            if (!checked) { diagnostics.errors.push_back(checked.error()); return finish(CompilationStatus::diagnostics_error); }
-        }
     }
     program->native_objects = project->native_objects;
     for (const auto& path:project->include_paths)if (std::find(program->native_include_paths.begin(), program->native_include_paths.end(), path) == program->native_include_paths.end())program->native_include_paths.push_back(path);
@@ -833,11 +842,31 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
         phase_timings.semantic_cache_retained=retention.stored;
         phase_timings.semantic_cache_commit=std::chrono::steady_clock::now()-started;
     };
-    result.validated = !request.artifact || project->foreign_link.empty();
+    // Prepare the same validated interface for a library check and build.
+    // This is an in-memory operation, not serialization or native emission;
+    // preparation may reject invalid exports and completeness of contracts.
+    std::filesystem::path output;
+    std::optional<frontend::library::Interface> interface;
+    if (validation_target) {
+        const auto kind = *validation_target;
+        output = native_output_path(request.output, project->entry, kind,
+            explicit_linux_link, foreign_target && triple.isOSLinux());
+        if (!search.editor_only && (frontend::library::is_library(kind) || kind == backend::ArtifactKind::library_interface)) {
+            report(CompilationStage::building_interface);
+            auto name = project->library_name.empty() ? output.stem().string() : project->library_name;
+            auto built = frontend::library::build(name, kind, output, sources, context, *program, project->foreign_link, project->foreign_runtime);
+            if (!built) { diagnostics.errors.push_back(built.error()); return finish(CompilationStatus::diagnostics_error); }
+            interface = std::move(*built);
+        }
+    }
+    result.validated = true;
+    const auto check_finished = std::chrono::steady_clock::now();
+    if (measure_check) phase_timings.checking = check_finished - compilation_started;
     if (!request.artifact) {
         publish_semantics();
         return finish(CompilationStatus::success);
     }
+    generation_started = check_finished;
     if (diagnostics.has_warnings() || diagnostics.has_information()) {
         result.validation_diagnostics = frontend::render_source_diagnostics(sources, diagnostics, request.diagnostics);
         auto structured = request.diagnostics;
@@ -846,37 +875,25 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
             ? result.validation_diagnostics : frontend::render_source_diagnostics(sources, diagnostics, structured);
     }
 
-    auto output = native_output_path(request.output, project->entry, *request.artifact,
-        explicit_linux_link, foreign_target && triple.isOSLinux());
-
-    std::optional<frontend::library::Interface> interface;
     const auto kind = *request.artifact;
-    if (frontend::library::is_library(kind) || kind == backend::ArtifactKind::library_interface) {
-        report(CompilationStage::building_interface);
-        auto name = project->library_name.empty() ? output.stem().string():project->library_name;
-        auto built = frontend::library::build(name, kind, output, sources, context, *program, project->foreign_link, project->foreign_runtime);
-        if (!built) { diagnostics.errors.push_back(built.error()); return finish(CompilationStatus::diagnostics_error); }
-        interface = std::move(*built);
-        result.validated = true;
-        if (kind == backend::ArtifactKind::library_interface) {
-            try {
-                if (!project->foreign_link.empty()) {
-                    auto native = reader(project->foreign_link);
-                    if (!native)throw std::runtime_error("native link file not found");
-                    interface->link_fingerprint = frontend::library::artifact_fingerprint(*native);
-                }
-                if (!project->foreign_runtime.empty()) {
-                    auto runtime = reader(project->foreign_runtime);
-                    if (!runtime)throw std::runtime_error("native runtime file not found");
-                    interface->runtime_fingerprint = frontend::library::artifact_fingerprint(*runtime);
-                }
-                if (!output.parent_path().empty())std::filesystem::create_directories(output.parent_path());
-                frontend::library::write_interface(output, *interface);
-                result.artifact = output;
-                return finish(CompilationStatus::success);
-            } catch (const std::exception& e) { diagnostics.errors.emplace_back(core::ErrorCode::UnsupportedFeature, SourceSpan{}, e.what());
-                return finish(CompilationStatus::diagnostics_error); }
-        }
+    if (kind == backend::ArtifactKind::library_interface) {
+        try {
+            if (!project->foreign_link.empty()) {
+                auto native = reader(project->foreign_link);
+                if (!native)throw std::runtime_error("native link file not found");
+                interface->link_fingerprint = frontend::library::artifact_fingerprint(*native);
+            }
+            if (!project->foreign_runtime.empty()) {
+                auto runtime = reader(project->foreign_runtime);
+                if (!runtime)throw std::runtime_error("native runtime file not found");
+                interface->runtime_fingerprint = frontend::library::artifact_fingerprint(*runtime);
+            }
+            if (!output.parent_path().empty())std::filesystem::create_directories(output.parent_path());
+            frontend::library::write_interface(output, *interface);
+            result.artifact = output;
+            return finish(CompilationStatus::success);
+        } catch (const std::exception& e) { diagnostics.errors.emplace_back(core::ErrorCode::UnsupportedFeature, SourceSpan{}, e.what());
+            return finish(CompilationStatus::diagnostics_error); }
     }
 
     // Individual LLVM/LLD calls are not interruptible. The coordinator builds

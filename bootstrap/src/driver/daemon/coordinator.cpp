@@ -122,6 +122,13 @@ class Coordinator::Impl {
     std::function<void()> wake;
     FileNotifications notifications;
     std::function<void(std::string_view, CompilationStage)> foreground_progress;
+    // Only accepted, newly completed passes. Cached requests/receipts and
+    // superseded or cancelled worker snapshots must not replay old timings.
+    std::function<void(std::string_view, const CompilationResult&)> completed_compilation;
+    void report_completed(std::string_view target, const CompilationResult* result) const {
+        if (completed_compilation && result && result->timings.checking && result->status != CompilationStatus::cancelled)
+            completed_compilation(target, *result);
+    }
     std::unique_ptr<BuildJob> job;
     std::mutex interrupt_mutex;
     std::stop_source active_build_stop{std::nostopstate};
@@ -474,6 +481,7 @@ class Coordinator::Impl {
             snapshot.last_good.clear();
             p.last_good_revision = p.revision;
         }
+        report_completed(work->target, p.last_build ? &*p.last_build : p.checked ? &*p.checked : nullptr);
     }
     // Explicit commands retain their synchronous protocol. Native emission
     // remains serialized (the in-process linker is not reentrant).
@@ -539,12 +547,13 @@ class Coordinator::Impl {
 public:
     Impl(ArtifactEmitter emitter, std::filesystem::path root, std::filesystem::path installed,
         core::DiagnosticOptions options, std::function<void()> wake, bool automatic_builds,
-        std::function<void(std::string_view, CompilationStage)> foreground_progress, bool workspace_builds, bool incremental_native)
+        std::function<void(std::string_view, CompilationStage)> foreground_progress, bool workspace_builds, bool incremental_native,
+        std::function<void(std::string_view, const CompilationResult&)> completed_compilation)
         : emitter(emitter), root(std::move(root)), installed_provider(std::move(installed)),
           automatic_builds(automatic_builds), workspace_builds(workspace_builds),
           incremental_native(workspace_builds && incremental_native && emitter == &backend::compile),
           diagnostic_options(options), wake(std::move(wake)), notifications(this->wake),
-          foreground_progress(std::move(foreground_progress)) {}
+          foreground_progress(std::move(foreground_progress)), completed_compilation(std::move(completed_compilation)) {}
     bool shutdown()const{return stopped;}
     bool idle() const { return !job; }
     std::optional<ActiveWork> active_work() const {
@@ -1036,7 +1045,8 @@ public:
                 return p.source_check && p.source_check_revision == p.revision && p.source_check_workspace_revision == sequence &&
                     p.source_check_overlay_revision == overlay_sequence && current_inputs(p.source_check->inputs);
             };
-            if (command == "source-check" && (!valid() || p.source_check->external_work_deferred)) {
+            const bool fresh_check = command == "source-check" && (!valid() || p.source_check->external_work_deferred);
+            if (fresh_check) {
                 // Do not cancel or join an unrelated (or same-revision)
                 // save/build. Native emission cannot be interrupted in every
                 // LLVM/LLD call; a source check must neither emit nor wait.
@@ -1096,6 +1106,7 @@ public:
             if (!valid()) return {m.id, {"3", std::to_string(p.revision), "pending", "",
                 "source inputs changed during static validation", "", "0", ""}};
             const auto& result = *p.source_check;
+            if (fresh_check) report_completed(id, &result);
             std::ostringstream stats;
             source_check_statistics(stats, p);
             return {m.id, {std::to_string(result.exit_code()), std::to_string(p.revision), "ready",
@@ -1159,9 +1170,12 @@ public:
                 };
                 p.run_external_tools = true;
                 prepare_session(p);
+                const auto before = p.validation_count;
                 if (command == "check") {
                     if (p.pending || !p.checked || p.checked->external_work_deferred || p.cancelled) if (!check(p, {}, progress)) dirty(p);
                 } else if (!build(p, {}, progress, cache_reclaimer(p))) dirty(p);
+                if (!p.pending && p.validation_count != before)
+                    report_completed(id, p.last_build ? &*p.last_build : p.checked ? &*p.checked : nullptr);
             }
             // run only selects the current published artifact; it never compiles.
             return describe(m.id, p, command != "check", command == "build" && !needs_build);
@@ -1275,9 +1289,11 @@ public:
 Coordinator::Coordinator(ArtifactEmitter emitter, std::filesystem::path artifact_directory,
     std::filesystem::path installed_provider, core::DiagnosticOptions options, std::function<void()> wake,
     bool automatic_builds, std::function<void(std::string_view, CompilationStage)> foreground_progress,
-    bool workspace_builds, bool incremental_native)
+    bool workspace_builds, bool incremental_native,
+    std::function<void(std::string_view, const CompilationResult&)> completed_compilation)
     : impl(std::make_unique<Impl>(emitter, std::move(artifact_directory), std::move(installed_provider),
-        options, std::move(wake), automatic_builds, std::move(foreground_progress), workspace_builds, incremental_native)) {}
+        options, std::move(wake), automatic_builds, std::move(foreground_progress), workspace_builds, incremental_native,
+        std::move(completed_compilation))) {}
 Coordinator::~Coordinator() = default;
 bool Coordinator::shutdown()const{return impl->shutdown();}
 bool Coordinator::idle() const { return impl->idle(); }

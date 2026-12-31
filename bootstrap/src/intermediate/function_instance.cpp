@@ -2,6 +2,7 @@
 #include "core/intrinsic.hpp"
 #include "intermediate/ast_lowerer.hpp"
 #include "frontend/ast/expr/reference.hpp"
+#include "frontend/numeric_literal.hpp"
 #include "frontend/ast/stmt/block.hpp"
 #include "frontend/ast/expr/member_access.hpp"
 
@@ -127,8 +128,10 @@ core::Result<void> ast_lowerer::lower_instance(InstanceRequest::ID request, std:
     if (!transport) return std::unexpected(transport.error());
     build.function.return_type = *transport;
     const auto abstract_value = [&](Type type) {
+        const auto* cls=program.find(type.class_type);
+        const bool scalar_enum=cls && cls->scoped_enum && frontend::numeric_integer_kind(builtin_kind(type)).first!=0;
         return !type.reference_access && (type.pointer_depth == 1 ||
-            (!type.pointer_depth && (is_integer_type(type) || builtin_kind(type) == frontend::Token::Kind::kw_bool)));
+            (!type.pointer_depth && (is_integer_type(type) || scalar_enum || builtin_kind(type) == frontend::Token::Kind::kw_bool)));
     };
     if (declaration.abstract_contract && !is_void_type(*transport) && !abstract_value(*transport))
         return std::unexpected(core::Error{core::ErrorCode::UnsupportedFeature, declaration.span,

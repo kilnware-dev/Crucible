@@ -67,6 +67,8 @@ void CompilationPhaseTimings::print(std::ostream& output) const {
     print_phase(output, "  output write/flush", backend.artifact_output);
     print_phase(output, "integer runtime emission", backend.integer_runtime_emission);
     print_phase(output, "linking", backend.linking);
+    if (checking) print_phase(output, proofs_enabled ? "check (proofs enabled)" : "check (proofs disabled)", *checking);
+    if (generation) print_phase(output, "artifact generation", *generation);
     print_phase(output, "total", total);
     output << "Session work:\n"
            << "  raw dependency token passes: " << raw_lexical_passes << "\n"

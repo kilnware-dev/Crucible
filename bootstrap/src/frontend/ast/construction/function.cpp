@@ -136,8 +136,8 @@ core::Result<planned_function> ast_builder::build_state::parse_function(syntax_n
         plan.external = abstract_contract || function.back().is_token();
     }
 
-    if (abstract_contract && plan.function_abi != "\"C\"")
-        return unsupported(function_node, "abstract contracts currently require C linkage");
+    if (abstract_contract && plan.function_abi != "\"C\"" && plan.function_abi != "\"system\"")
+        return unsupported(function_node, "abstract contracts require native C or system linkage");
     plan.native_extern = native_extern;
     if (native_extern) plan.external = function.back().is_token();
     const usize abi_shift = native_extern ? 1 : 0;

@@ -34,6 +34,10 @@ struct CompilationPhaseTimings {
     std::chrono::nanoseconds ast_construction{};
     std::chrono::nanoseconds intermediate_lowering{};
     backend::CompilationTimings backend;
+    // Wall time of a fresh check and, if requested after that check,
+    // artifact generation. Absent for unattempted phases/cached receipts.
+    std::optional<std::chrono::nanoseconds> checking, generation;
+    bool proofs_enabled{};
     std::chrono::nanoseconds total{};
 
     usize raw_lexical_passes{};
@@ -133,7 +137,7 @@ inline std::string_view compilation_stage_name(CompilationStage stage) {
     case CompilationStage::resolving_dependencies: return "Resolving includes and imports";
     case CompilationStage::parsing: return "Parsing and constructing AST";
     case CompilationStage::semantic_analysis: return "Lowering and validating semantics";
-    case CompilationStage::building_interface: return "Building CBI interface";
+    case CompilationStage::building_interface: return "Validating CBI interface";
     case CompilationStage::emitting_native: return "Emitting native artifact";
     case CompilationStage::finalizing: return "Finalizing artifact";
     }

@@ -477,7 +477,13 @@ std::vector<Outcome> Engine::primitive_call(const Function& fn, State state, con
     Id caller_frame, SourceSpan span) {
     for (const auto& arg:args) check_scalar_lifetime(state,arg,span);
     const auto at = primitives.find(fn.id.index());
-    if (state.child_first_id) fail(span,"foreign effects are outside the initial child thread proof slice");
+    if (state.child_first_id && (at==primitives.end() || at->second.kind!=Primitive::Kind::Release ||
+        args.at(at->second.address_parameter).address.kind!=AddressKind::Region ||
+        !state.child_graph_roots.contains(args.at(at->second.address_parameter).address.region) ||
+        std::any_of(args.begin(),args.end(),[&](const Value& arg) {
+            return &arg!=&args.at(at->second.address_parameter) && arg.type.pointer_depth;
+        })))
+        fail(span,"foreign effects are outside the initial child thread proof slice");
     if (state.active_child && (at==primitives.end() || (at->second.kind!=Primitive::Kind::Join && at->second.kind!=Primitive::Kind::Terminate)))
         fail(span,"foreign effects while a child thread is active need an interference contract");
     if (fn.function_abi==core::intrinsic_binding &&
@@ -772,16 +778,18 @@ std::vector<Outcome> Engine::apply_primitive(const Function& fn,const Primitive&
         std::vector<Outcome> outcomes;
         if (p.kind==Primitive::Kind::Join) {
             const auto child=state.active_child;
-            if (!child || p.family!=child->family || args.at(p.address_parameter).symbol!=child->handle_symbol)
+            if (!child || p.family!=child->family)
                 fail(span,"join requires the outstanding thread's original handle identity");
             if (p.thread_pointer_handle) {
                 const auto& handle=args.at(p.address_parameter);
                 if (!child->handle_region || handle.address.kind!=AddressKind::Region || handle.address.region!=child->handle_region ||
+                    handle.address.sum_member || handle.address.offset_symbol || !handle.address.offset.exact() || handle.address.offset.low!=0 ||
                     state.regions.at(child->handle_region).alive!=Liveness::Live)
-                    fail(span,"join requires a live native thread handle");
+                    fail(span,"join requires the outstanding thread's original handle identity");
                 statuses(outcomes,state,false);
             } else {
-                if (child->handle_region) fail(span,"thread handle ABI does not match the join contract");
+                if (child->handle_region || args.at(p.address_parameter).symbol!=child->handle_symbol)
+                    fail(span,"join requires the outstanding thread's original handle identity");
                 statuses(outcomes,state,false);
             }
             state.active_child.reset();
@@ -789,6 +797,28 @@ std::vector<Outcome> Engine::apply_primitive(const Function& fn,const Primitive&
                 auto after=child->after;
                 for (auto& [offset,cell]:after.cells) cell.value=state.remember(std::move(cell.value));
                 state.regions.at(child->context)=std::move(after);
+            }
+            if (!child->graph_after.empty()) {
+                const auto rebind=[&](auto&& self,Value value)->Value {
+                    value.symbol=0;value.condition.reset();value.numeric_origin.reset();
+                    if (value.payload) value.payload=std::make_shared<Value>(self(self,*value.payload));
+                    if (value.record_elements) {
+                        auto fresh=std::make_shared<std::map<usize,Value>>();
+                        for (const auto& [slot,member]:*value.record_elements) fresh->emplace(slot,self(self,member));
+                        value.record_elements=std::move(fresh);
+                    }
+                    if (value.array_elements) {
+                        auto fresh=std::make_shared<std::map<i64,Value>>();
+                        for (const auto& [offset,element]:*value.array_elements) fresh->emplace(offset,self(self,element));
+                        value.array_elements=std::move(fresh);
+                    }
+                    return state.remember(std::move(value));
+                };
+                for (const auto& [id,snapshot]:child->graph_after) {
+                    auto after=snapshot;
+                    for (auto& [offset,cell]:after.cells) cell.value=rebind(rebind,std::move(cell.value));
+                    state.regions.at(id)=std::move(after);
+                }
             }
             state.effects.push_back("successful join publishes the child's checked state");
             statuses(outcomes,std::move(state),true);
@@ -811,7 +841,88 @@ std::vector<Outcome> Engine::apply_primitive(const Function& fn,const Primitive&
             return a.region;
         };
         const auto handle_id=p.thread_pointer_handle?0:complete_stack(handle_address);
-        const auto context_id=context.address.kind==AddressKind::Null?0:complete_stack(context);
+        const auto physical=[&](Id id) {
+            while (state.regions.at(id).backing || state.regions.at(id).parent) {
+                const auto& item=state.regions.at(id);id=item.backing?item.backing:item.parent;
+            }
+            return id;
+        };
+        Id context_id{};
+        std::set<Id> graph_roots,graph_regions;
+        if (context.address.kind!=AddressKind::Null) {
+            const auto& a=context.address;
+            const auto root=a.kind==AddressKind::Region?physical(a.region):0;
+            if (root && state.regions.at(root).kind==RegionKind::Resource) {
+                if (a.sum_member || a.offset_symbol || !a.offset.exact() || a.offset.low!=0 ||
+                    (a.region!=root && state.regions.at(a.region).backing!=root) ||
+                    (a.region!=root && state.regions.at(a.region).backing_offset!=0) ||
+                    state.regions.at(a.region).alive!=Liveness::Live)
+                    fail(span,"heap thread context requires an exact original allocation base or its complete object");
+                const auto owner=state.regions.at(root).owner_frame;
+                // No fabricated ownership for a global, external, borrowed,
+                // potentially aliased parameter, or unresolved native address.
+                if (!owner) fail(span,"heap thread context requires an owned allocation graph");
+                std::vector<Id> pending{root};
+                std::map<Id,std::vector<Id>> members;
+                for (const auto& [id,region]:state.regions) members[physical(id)].push_back(id);
+                const auto inspect=[&](auto&& self,const Value& value)->void {
+                    budget(span);
+                    if (value.type.pointer_depth && !value.function && value.address.kind!=AddressKind::Null) {
+                        if (value.address.kind!=AddressKind::Region || value.address.offset_symbol || !value.address.offset.exact())
+                            fail(span,"heap thread context contains unresolved pointer provenance");
+                        const auto linked=physical(value.address.region);
+                        const auto& region=state.regions.at(linked);
+                        if (region.kind==RegionKind::Literal && region.read_only) return;
+                        if (region.kind!=RegionKind::Resource || region.owner_frame!=owner || region.alive!=Liveness::Live ||
+                            region.nullness!=Nullness::NonNull)
+                            fail(span,"heap thread context references storage outside its owned graph");
+                        pending.push_back(linked);
+                    }
+                    if (value.payload) self(self,*value.payload);
+                    if (value.record_elements) for (const auto& [slot,member]:*value.record_elements) self(self,member);
+                    if (value.array_elements) for (const auto& [offset,element]:*value.array_elements) self(self,element);
+                };
+                for (usize index=0;index<pending.size();++index) {
+                    budget(span);
+                    const auto id=pending[index];
+                    if (!graph_roots.insert(id).second) continue;
+                    const auto& resource=state.regions.at(id);
+                    if (resource.kind!=RegionKind::Resource || resource.owner_frame!=owner || resource.alive!=Liveness::Live ||
+                        resource.nullness!=Nullness::NonNull || resource.parent || resource.backing || resource.storage_ended)
+                        fail(span,"heap thread context requires live, completely owned resource roots");
+                    for (auto member:members.at(id)) {
+                        budget(span);
+                        const auto& region=state.regions.at(member);
+                        graph_regions.insert(member);
+                        if (state.pending_relinquish.contains(member)) fail(span,"heap thread context contains a pending lifetime transfer");
+                        if (region.alive!=Liveness::Live) continue;
+                        if (!region.symbolic_cells.empty() || region.typed_prefix || region.retired_typed_prefix || region.quantified_read_origin)
+                            fail(span,"heap thread context contains unresolved symbolic cells or quantified lifetime ranges");
+                        for (const auto& [offset,cell]:region.cells) inspect(inspect,cell.value);
+                    }
+                }
+                // A global or opaque alias can be accessed by an unobserved
+                // native caller; do not infer exclusivity from a local handle.
+                const auto aliases=[&](auto&& self,const Value& value)->bool {
+                    if (value.address.kind==AddressKind::Region && graph_roots.contains(physical(value.address.region))) return true;
+                    if (value.payload && self(self,*value.payload)) return true;
+                    if (value.record_elements) for (const auto& [slot,member]:*value.record_elements) if (self(self,member)) return true;
+                    if (value.array_elements) for (const auto& [offset,element]:*value.array_elements) if (self(self,element)) return true;
+                    return false;
+                };
+                for (const auto& [key,fact]:state.abstract_fields) if (aliases(aliases,fact.value))
+                    fail(span,"heap thread context has an externally reachable abstract alias");
+                for (const auto& [id,region]:state.regions) {
+                    if (graph_regions.contains(id) || region.alive!=Liveness::Live) continue;
+                    const auto& backing=state.regions.at(physical(id));
+                    if (backing.kind!=RegionKind::Global && backing.kind!=RegionKind::External && backing.kind!=RegionKind::Parameter && backing.owner_frame) continue;
+                    for (const auto& [offset,cell]:region.cells) if (aliases(aliases,cell.value))
+                        fail(span,"heap thread context has an externally reachable alias");
+                    for (const auto& [offset,cell]:region.symbolic_cells) if (aliases(aliases,cell.value))
+                        fail(span,"heap thread context has an externally reachable alias");
+                }
+            } else context_id=complete_stack(context);
+        }
         if (handle_id && context_id==handle_id) fail(span,"thread handle storage must be distinct from child context");
         if (handle_id) access(state,handle_address,handle_type,true,span);
         Value output_address;Type output_type;Id output_id{};
@@ -866,6 +977,7 @@ std::vector<Outcome> Engine::apply_primitive(const Function& fn,const Primitive&
         auto child_state=state;
         child_state.child_first_id=state.next_id;
         child_state.child_context=context_id;
+        child_state.child_graph_roots=graph_roots;child_state.child_graph_regions=graph_regions;
         child_state.infer_requirements=false;
         auto children=call(*entry,std::move(child_state),{context},caller_frame,span);
         if (children.empty()) fail(span,"child has no established returning path");
@@ -888,6 +1000,56 @@ std::vector<Outcome> Engine::apply_primitive(const Function& fn,const Primitive&
                         fail(span,"child context contains unsupported escaping provenance");
                     cell.value.range=child.state.interval(cell.value);
                     cell.value.symbol=0;cell.value.condition.reset();
+                }
+            }
+            if (!graph_roots.empty()) {
+                // A modeled native release may conservatively invalidate
+                // opaque facts. They are never published from child-only state.
+                parent.abstract_fields.clear();
+                effect->graph_roots=graph_roots;
+                // Never publish a child-local pointer, a new untracked
+                // subobject identity, or a child-only symbolic offset.
+                const auto rebind=[&](auto&& self,Value value)->Value {
+                    if (value.type.pointer_depth && !value.function && value.address.kind!=AddressKind::Null) {
+                        if (value.address.kind!=AddressKind::Region || value.address.offset_symbol || !value.address.offset.exact())
+                            fail(span,"child heap context contains unsupported escaping provenance");
+                        const auto found=parent.regions.find(value.address.region);
+                        const bool literal=found!=parent.regions.end() && found->second.kind==RegionKind::Literal && found->second.read_only;
+                        if (!graph_regions.contains(value.address.region) && !literal)
+                            fail(span,"child heap context contains unsupported escaping provenance");
+                    }
+                    value.range=child.state.interval(value);value.symbol=0;value.condition.reset();value.numeric_origin.reset();
+                    if (value.payload) value.payload=std::make_shared<Value>(self(self,*value.payload));
+                    if (value.record_elements) {
+                        auto fresh=std::make_shared<std::map<usize,Value>>();
+                        for (const auto& [slot,member]:*value.record_elements) fresh->emplace(slot,self(self,member));
+                        value.record_elements=std::move(fresh);
+                    }
+                    if (value.array_elements) {
+                        auto fresh=std::make_shared<std::map<i64,Value>>();
+                        for (const auto& [offset,element]:*value.array_elements) fresh->emplace(offset,self(self,element));
+                        value.array_elements=std::move(fresh);
+                    }
+                    return value;
+                };
+                for (auto id:graph_regions) {
+                    auto snapshot=child.state.regions.at(id);
+                    if (child.state.pending_relinquish.contains(id)) fail(span,"child leaves a pending heap lifetime transfer");
+                    if (snapshot.occupant && !graph_regions.contains(snapshot.occupant)) fail(span,"child created unsupported heap object identity");
+                    for (const auto& [slot,member]:snapshot.fields) if (!graph_regions.contains(member)) fail(span,"child created unsupported heap member identity");
+                    for (const auto& [offset,object]:snapshot.object_regions) if (!graph_regions.contains(object)) fail(span,"child created unsupported heap object identity");
+                    if (!snapshot.symbolic_cells.empty()) fail(span,"child heap context contains unsupported symbolic cells");
+                    if (snapshot.extent_symbol && !parent.symbols.contains(snapshot.extent_symbol)) {
+                        snapshot.extent=child.state.extent(snapshot);snapshot.extent_symbol=0;
+                    }
+                    if (snapshot.alignment_symbol && !parent.symbols.contains(snapshot.alignment_symbol)) {
+                        snapshot.alignment=proved_alignment(child.state,snapshot);snapshot.alignment_symbol=0;
+                    }
+                    for (auto& range:snapshot.initialized_ranges) if (range.count_symbol && !parent.symbols.contains(range.count_symbol)) {
+                        range.count=child.state.intervals.at(range.count_symbol);range.count_symbol=0;
+                    }
+                    for (auto& [offset,cell]:snapshot.cells) cell.value=rebind(rebind,std::move(cell.value));
+                    effect->graph_after.emplace(id,std::move(snapshot));
                 }
             }
             parent.active_child=std::move(effect);
