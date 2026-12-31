@@ -1096,7 +1096,12 @@ void Engine::invalidate(State& state, Id id, SourceSpan span) {
         for (auto& [other_id, other] : state.regions)
             if (other_id != id && other.kind == RegionKind::Parameter && !state.disjoint.contains(pair(id, other_id))) {
                 other.possible_releases.insert(id);
-                other.cells.clear();
+                // A verified semantic field's previous value is unchanged
+                // if its enclosing allocation survives this release. Keep
+                // that value conditional on the existing disjointness
+                // obligation checked by subsequent typed field access. Raw
+                // input aliases retain no such complete-object guarantee.
+                if (!other.parent) other.cells.clear();
             }
     }
     state.effects.push_back("invalidate " + describe_region(state, id));

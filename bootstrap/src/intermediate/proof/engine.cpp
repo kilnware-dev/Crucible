@@ -2176,14 +2176,30 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
             const bool recursive_arithmetic=visits==1 && fn.blocks.at(block_id.index()).terminator.kind==Term::Kind::ConditionalBranch && !active_invocations.empty() &&
                 active_invocations.back().function==fn.id && active_invocations.back().ranking_parameter.has_value();
             const auto& candidate_header=fn.blocks.at(block_id.index());
-            const bool possible_class_discard=visits==1 && candidate_header.terminator.kind==Term::Kind::ConditionalBranch &&
-                !candidate_header.instructions.empty() && candidate_header.instructions.back().kind==I::Kind::Binary &&
-                candidate_header.instructions.back().operation==K::punc_rchevron;
-            if (visits==16 || visits>64 || (possible_class_discard && std::any_of(state.regions.begin(),state.regions.end(),[](const auto& region) {
-                    return region.second.class_tail.has_value();
-                }))) {
+            const bool possible_class_range=[&] {
+                if (candidate_header.terminator.kind!=Term::Kind::ConditionalBranch ||
+                    !candidate_header.terminator.target || candidate_header.instructions.empty() ||
+                    candidate_header.instructions.back().kind!=I::Kind::Binary ||
+                    (candidate_header.instructions.back().operation!=K::punc_rchevron &&
+                     candidate_header.instructions.back().operation!=K::punc_lchevron)) return false;
+                const auto body_id=candidate_header.terminator.target;
+                const auto& body=fn.blocks.at(body_id.index());
+                if (body.terminator.kind!=Term::Kind::Branch) return false;
+                const auto latch=body.terminator.target==block_id?Function::BasicBlock::ID{}:body.terminator.target;
+                if (latch && (fn.blocks.at(latch.index()).terminator.kind!=Term::Kind::Branch ||
+                    fn.blocks.at(latch.index()).terminator.target!=block_id)) return false;
+                const auto iteration=[&](auto id){return id==body_id || (latch && id==latch);};
+                return std::any_of(fn.lifetime_transitions.begin(),fn.lifetime_transitions.end(),[&](const auto& event) {
+                    return iteration(event.block) && event.begin && !event.count &&
+                        (record(event.type) || event.type.pointer_depth);
+                }) || std::any_of(fn.lifetime_ends.begin(),fn.lifetime_ends.end(),[&](const auto& event) {
+                    return iteration(event.block) && event.kind==Function::LifetimeEnd::Kind::IndirectRelinquish;
+                });
+            }();
+            if ((visits==1 || visits==16 || visits>64) && possible_class_range) {
                 std::vector<LoopExit> class_exits;
-                if (summarize_class_lifetime_loop(fn,state,frame,block_id,class_exits)) {
+                if (summarize_class_relocation_loop(fn,state,frame,block_id,class_exits) ||
+                    summarize_class_lifetime_loop(fn,state,frame,block_id,class_exits)) {
                     for (auto at=class_exits.rbegin();at!=class_exits.rend();++at) {
                         ++paths;
                         pending.emplace_back(Resume{std::move(at->state),std::move(at->frame),at->block,0});
