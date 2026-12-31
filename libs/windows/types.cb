@@ -45,6 +45,12 @@ namespace win32 {
         fn abstract_require_writable_elements(mut element_t* pointer, count_t count);
         template<typename element_t, typename count_t>
         fn abstract_observe_element_output(mut element_t* pointer, count_t capacity, count_t actual, bool size_query);
+        template<typename element_t>
+        fn abstract_read_terminated_elements(element_t* pointer);
+        template<typename element_t>
+        fn abstract_require_writable_terminated_elements(mut element_t* pointer);
+        template<typename element_t>
+        fn abstract_observe_terminated_mutation(mut element_t* pointer);
     }
 
     export extern "system" abstract fn MultiByteToWideChar(u32 code_page, u32 flags, char* source, i32 source_count, mut wchar* destination, i32 destination_count) -> i32 {

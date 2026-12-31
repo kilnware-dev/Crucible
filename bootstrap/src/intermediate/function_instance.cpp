@@ -345,6 +345,15 @@ core::Result<void> ast_lowerer::lower_instance(InstanceRequest::ID request, std:
                     valid &= parameters.size()==1 && parameters[0].type.pointer_depth==1 && !parameters[0].type.reference_access && is_integer_type(Type{parameters[0].type.class_type});
                 } else if (operation==I::AbstractObserveCStringLength) {
                     valid &= parameters.size()==2 && parameters[0].type==builtin_type(K::kw_char,1) && parameters[1].type==builtin_type(K::kw_usize);
+                } else if (operation==I::AbstractReadTerminatedElements || operation==I::AbstractRequireWritableTerminatedElements ||
+                    operation==I::AbstractObserveTerminatedMutation) {
+                    valid &= parameters.size()==1;
+                    if (valid) {
+                        const auto pointer=parameters[0].type;const auto element=Type{pointer.class_type};
+                        valid = pointer.pointer_depth==1 && !pointer.reference_access && is_integer_type(element) &&
+                            builtin_kind(element)!=K::kw_bool &&
+                            (operation==I::AbstractReadTerminatedElements?!pointer.mutable_pointee():pointer.mutable_pointee());
+                    }
                 } else if (operation==I::AbstractReadElements || operation==I::AbstractRequireWritableElements ||
                     operation==I::AbstractObserveElementOutput) {
                     const bool observe=operation==I::AbstractObserveElementOutput;
