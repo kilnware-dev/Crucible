@@ -166,6 +166,9 @@ struct State {
     std::set<std::pair<Id, Id>> disjoint;
     std::set<std::pair<Id, Id>> less_equal;
     std::map<Id,usize> parameter_symbols;
+    // Scalar members of original by-value input records are stable symbolic
+    // values too, but are not standalone argument indexes for CBI contracts.
+    std::set<Id> parameter_member_symbols;
     std::set<std::pair<Id, Id>> strict_less; // directed symbolic comparisons
     Id next_id{1};
     // Function parameters owned by the top-level symbolic invocation. Its

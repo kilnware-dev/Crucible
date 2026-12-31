@@ -145,6 +145,12 @@ Value Engine::symbolic_input(State& state,Type type,usize index,std::string path
 Value Engine::symbolic_parameter(State& state,const Function::Parameter& parameter,usize index) {
     auto value=symbolic_input(state,parameter.type,index,"",parameter.span);
     if (!parameter.type.pointer_depth && scalar(parameter.type)) state.parameter_symbols.emplace(value.symbol,index);
+    const auto record_members=[&](auto&& self,const Value& member)->void {
+        if (!member.type.pointer_depth && scalar(member.type) && member.symbol)
+            state.parameter_member_symbols.insert(member.symbol);
+        if (member.record_elements) for (const auto& [slot,nested]:*member.record_elements) self(self,nested);
+    };
+    if (value.record_elements) for (const auto& [slot,member]:*value.record_elements) record_members(record_members,member);
     return value;
 }
 
@@ -988,24 +994,61 @@ std::vector<Outcome> Engine::call(const Function& fn, State state, const std::ve
 // is exhausted. Carried cells are still integers; read-only accesses to
 // external storage use the ordinary lifetime, extent and initialization
 // checks on the widened iteration. No external writes, lifetime changes,
-// nested control flow or foreign memory effects are summarized.
+// converging internal branches or foreign memory effects are summarized.
+// An early exit is kept as a separate outcome, not merged into the backedge.
 // Ordinary native code is untouched, including every scalar foreign call.
-bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,Function::BasicBlock::ID& block_id) {
+bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,Function::BasicBlock::ID& block_id,std::vector<LoopExit>& side_exits,bool early) {
     using Block=Function::BasicBlock::ID;
     if (state.active_child || state.child_first_id) return false;
     const auto header=block_id;
     const auto& test=fn.blocks.at(header.index());
     if (test.terminator.kind!=Term::Kind::ConditionalBranch) return false;
+    // Classify edges by whether they can eventually reach the header. The
+    // inductive slice accepts a single continuing chain, optionally with
+    // side exits. A branch whose two successors can both return is not yet
+    // a supported induction (no arbitrary join or nested-loop assumption).
+    std::map<usize,std::vector<Block>> predecessors;
+    for (const auto& block:fn.blocks) {
+        const auto& term=block.terminator;
+        if (term.kind==Term::Kind::Branch || term.kind==Term::Kind::ConditionalBranch)
+            predecessors[term.target.index()].push_back(block.id);
+        if (term.kind==Term::Kind::ConditionalBranch)
+            predecessors[term.alternate_target.index()].push_back(block.id);
+    }
+    // Only form a natural loop: returning paths must be dominated by
+    // this header. In a nested loop, an exit may reach this header again
+    // through the next outer iteration; that does not make it an inner
+    // backedge. Reachability with the header removed identifies precisely
+    // the blocks which it does not dominate.
+    std::set<usize> bypasses_header;
+    std::vector<Block> search{fn.blocks.front().id};
+    while (!search.empty()) {
+        const auto block=search.back();search.pop_back();
+        if (!block || block==header || block.index()>=fn.blocks.size() || !bypasses_header.insert(block.index()).second) continue;
+        const auto& term=fn.blocks.at(block.index()).terminator;
+        if (term.kind==Term::Kind::Branch || term.kind==Term::Kind::ConditionalBranch) search.push_back(term.target);
+        if (term.kind==Term::Kind::ConditionalBranch) search.push_back(term.alternate_target);
+    }
+    std::set<usize> reaches_header{header.index()};
+    search={header};
+    while (!search.empty()) {
+        const auto block=search.back();search.pop_back();
+        for (auto pred:predecessors[block.index()])
+            if (!bypasses_header.contains(pred.index()) && reaches_header.insert(pred.index()).second) search.push_back(pred);
+    }
+    const auto can_return=[&](Block block){return block && reaches_header.contains(block.index());};
     const auto linear_body=[&](Block start)->std::optional<std::vector<Block>> {
         std::vector<Block> chain;
         std::set<usize> visited;
         while (start!=header) {
             if (!start || start.index()>=fn.blocks.size() || chain.size()>=32 || !visited.insert(start.index()).second)
                 return {};
-            const auto& block=fn.blocks.at(start.index());
-            if (block.terminator.kind!=Term::Kind::Branch) return {};
+            const auto& term=fn.blocks.at(start.index()).terminator;
             chain.push_back(start);
-            start=block.terminator.target;
+            if (term.kind==Term::Kind::Branch) start=term.target;
+            else if (term.kind==Term::Kind::ConditionalBranch && can_return(term.target)!=can_return(term.alternate_target))
+                start=can_return(term.target)?term.target:term.alternate_target;
+            else return {};
         }
         if (chain.empty()) return {};
         return chain;
@@ -1018,8 +1061,19 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
     const auto exit=body_if_true?test.terminator.alternate_target:test.terminator.target;
     std::set<usize> body_blocks,loop_blocks{header.index()};
     for (auto block:*body) {body_blocks.insert(block.index());loop_blocks.insert(block.index());}
-    if (!exit || loop_blocks.contains(exit.index())) return false;
+    if (!exit || can_return(exit) || loop_blocks.contains(exit.index())) return false;
     const auto in_loop=[&](Block block){return loop_blocks.contains(block.index());};
+    // Normal header exits have no body SSA values. Side exits may carry
+    // values or temporary lifetimes from the prefix they actually executed.
+    std::set<usize> normal_exit_blocks;
+    search={exit};
+    while (!search.empty()) {
+        const auto block=search.back();search.pop_back();
+        if (!block || block.index()>=fn.blocks.size() || in_loop(block) || !normal_exit_blocks.insert(block.index()).second) continue;
+        const auto& term=fn.blocks.at(block.index()).terminator;
+        if (term.kind==Term::Kind::Branch || term.kind==Term::Kind::ConditionalBranch) search.push_back(term.target);
+        if (term.kind==Term::Kind::ConditionalBranch) search.push_back(term.alternate_target);
+    }
 
     const auto pointer_size=program.target_layout.pointer_size;
     const auto integer=[&](Type type){return !type.pointer_depth && !type.reference_access && integer_width(builtin(type),pointer_size);};
@@ -1047,14 +1101,17 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
         if ((term.kind==Term::Kind::Branch || term.kind==Term::Kind::ConditionalBranch) && body_blocks.contains(term.target.index()))
             return false;
         if (term.kind==Term::Kind::ConditionalBranch && body_blocks.contains(term.alternate_target.index())) return false;
-        if (refers_to_body(term.value) || refers_to_body(term.condition)) return false;
-        for (const auto& ins:block.instructions) for (auto arg:ins.arguments) if (refers_to_body(arg)) return false;
+        if (normal_exit_blocks.contains(block.id.index())) {
+            if (refers_to_body(term.value) || refers_to_body(term.condition)) return false;
+            for (const auto& ins:block.instructions) for (auto arg:ins.arguments) if (refers_to_body(arg)) return false;
+        }
     }
     for (const auto& event:fn.lifetime_transitions)
-        if (in_loop(event.block) || refers_to_body(event.address) || refers_to_body(event.count)) return false;
+        if (in_loop(event.block) || (normal_exit_blocks.contains(event.block.index()) &&
+            (refers_to_body(event.address) || refers_to_body(event.count)))) return false;
     for (const auto& event:fn.lifetime_ends) {
         if (!in_loop(event.block)) {
-            if (refers_to_body(event.address)) return false;
+            if (normal_exit_blocks.contains(event.block.index()) && refers_to_body(event.address)) return false;
             continue;
         }
         if (event.block==header || !event.address || !temporaries.contains(event.address.index()) ||
@@ -1143,12 +1200,26 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
     if (!check_block(test,true)) return false;
     for (auto block:*body) if (!check_block(fn.blocks.at(block.index()),false)) return false;
     if (carried.empty() || carried.size()>8) return false;
+    // The widened iteration discards old loop SSA definitions. Do not lose
+    // the ordinary allocation-site rejection for a previous live temporary.
+    for (auto temporary:temporaries) {
+        auto previous=frame.values.find(temporary);
+        if (previous==frame.values.end()) continue;
+        const auto& address=previous->second.address;
+        if (address.kind!=AddressKind::Region || !state.regions.contains(address.region)) return false;
+        const auto& region=state.regions.at(address.region);
+        if (region.alive!=Liveness::Dead || !region.storage_ended) return false;
+    }
     // Every outwardly moving bound may be widened to its full type-domain
     // limit once. Inductiveness is checked on the actual widened state, not
     // inferred from a syntactic counter pattern alone.
     for (usize attempt=0;attempt<=2*carried.size();++attempt) {
         State induction=state;
         Frame iteration=frame;
+        // Never allow a side exit to use an SSA value from one of the
+        // previous explicit iterations instead of its actual prefix.
+        for (const auto& [id,definition]:loop_defs) iteration.values.erase(id);
+        std::vector<LoopExit> candidate_exits;
         induction.infer_requirements=false;
         induction.loop_read_bounds.clear();
         if (state.infer_requirements) {
@@ -1157,6 +1228,8 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
                     induction.loop_read_bounds.insert(value.symbol);
             };
             for (const auto& [symbol,parameter]:state.parameter_symbols)
+                if (auto found=state.symbols.find(symbol);found!=state.symbols.end()) stable(found->second);
+            for (const auto symbol:state.parameter_member_symbols)
                 if (auto found=state.symbols.find(symbol);found!=state.symbols.end()) stable(found->second);
             for (const auto& [id,region]:state.regions) if (region.kind==RegionKind::Parameter && region.alive==Liveness::Live)
                 for (const auto& [offset,cell]:region.cells) stable(cell.value);
@@ -1209,11 +1282,35 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
             if (!run_block(test,induction,iteration)) return false;
             const auto condition=lookup(iteration,test.terminator.condition);
             if (condition.type.pointer_depth || builtin(condition.type)!=K::kw_bool) return false;
+            if (early) {
+                // Avoid spending the entire explicit path budget on symbolic
+                // scans with a side exit per element. Do not trade away the
+                // exact results of small, known-bound loops for this shortcut.
+                const auto symbolic_bound=[&](Id symbol) {
+                    const auto found=induction.intervals.find(symbol);
+                    return induction.loop_read_bounds.contains(symbol) && found!=induction.intervals.end() && !found->second.exact() &&
+                        (!found->second.high_known || found->second.high>64);
+                };
+                if (!condition.condition || (!symbolic_bound(condition.condition->left) && !symbolic_bound(condition.condition->right))) return false;
+            }
             auto exiting=induction;
             const bool can_exit=assume(exiting,condition,!body_if_true,test.terminator.span);
             if (!assume(induction,condition,body_if_true,test.terminator.span)) return false;
             auto exit_frame=iteration;
-            for (auto block:*body) if (!run_block(fn.blocks.at(block.index()),induction,iteration)) return false;
+            for (auto block:*body) {
+                const auto& current=fn.blocks.at(block.index());
+                if (!run_block(current,induction,iteration)) return false;
+                const auto& term=current.terminator;
+                if (term.kind!=Term::Kind::ConditionalBranch) continue;
+                const auto condition=lookup(iteration,term.condition);
+                if (condition.type.pointer_depth || builtin(condition.type)!=K::kw_bool) return false;
+                const bool continues_if_true=can_return(term.target);
+                auto exiting_early=induction;
+                if (assume(exiting_early,condition,!continues_if_true,term.span))
+                    candidate_exits.push_back({std::move(exiting_early),iteration,
+                        continues_if_true?term.alternate_target:term.target});
+                if (!assume(induction,condition,continues_if_true,term.span)) return false;
+            }
             for (auto temporary:temporaries) {
                 const auto& a=iteration.values.at(temporary).address;
                 if (a.kind!=AddressKind::Region || induction.regions.at(a.region).alive!=Liveness::Dead ||
@@ -1231,7 +1328,7 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
                 if (next.high.sgt(cell.invariant.high)) {cell.invariant.high=domain.high;widen=true;}
             }
             if (widen) continue;
-            if (!can_exit) return false;
+            if (!can_exit || (early && candidate_exits.empty())) return false;
             // A finite mathematical ranking measure: one carried integer
             // changes strictly in the same direction on every backedge.
             // Check the actual arithmetic range, including unsigned wrap,
@@ -1264,11 +1361,19 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
             // is intentionally discarded when we produce the loop exit.
             for (const auto& requirement:induction.requirement_origins)
                 exiting.require(requirement.message,requirement.span);
+            for (auto& alternative:candidate_exits) {
+                alternative.state.infer_requirements=state.infer_requirements;
+                alternative.state.loop_read_bounds.clear();
+                for (const auto& requirement:induction.requirement_origins)
+                    alternative.state.require(requirement.message,requirement.span);
+                alternative.state.effects.push_back("verified side exit of inductive loop");
+            }
             exiting.effects.push_back("verified inductive loop with a strictly progressing finite integer bound and checked read-only memory access");
             // Discard speculative body facts; the continuing state is the
             // widened header filtered by its actual exit condition.
             for (auto value:body_defs) exit_frame.values.erase(value);
             state=std::move(exiting);frame=std::move(exit_frame);block_id=exit;
+            side_exits=std::move(candidate_exits);
             return true;
         } catch (const Failure&) {return false;}
     }
@@ -1429,9 +1534,24 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
         { // End the current path scope before resuming another one.
         budget(fn.span);
         if (!block_id || block_id.index() >= fn.blocks.size()) fail(fn.span,"invalid state transition target");
-        if (begin == 0 && ++frame.visits[block_id.index()] > 64) {
-            if (summarize_scalar_loop(fn,state,frame,block_id)) continue;
-            fail(fn.span,"loop did not converge within bounded exploration; an inductive invariant is required");
+        if (begin == 0) {
+            const auto visits=++frame.visits[block_id.index()];
+            // In an inferred function with many possible early returns,
+            // attempt a symbolic-bound induction before unrolling all 64
+            // iterations. Exact-bound and closed caller states retain the
+            // original exploration threshold.
+            const bool early=state.infer_requirements && (visits==4 || visits==16 || visits==32) && paths>=2;
+            if (early || visits>64) {
+                std::vector<LoopExit> loop_exits;
+                if (summarize_scalar_loop(fn,state,frame,block_id,loop_exits,early)) {
+                    for (auto at=loop_exits.rbegin();at!=loop_exits.rend();++at) {
+                        ++paths;
+                        pending.emplace_back(Resume{std::move(at->state),std::move(at->frame),at->block,0});
+                    }
+                    continue;
+                }
+                if (visits>64) fail(fn.span,"loop did not converge within bounded exploration; an inductive invariant is required");
+            }
         }
         const auto& block = fn.blocks.at(block_id.index());
         for (usize index = begin; index <= block.instructions.size(); ++index) {
@@ -2268,7 +2388,7 @@ Verification Engine::run(const std::set<usize>& disconnected_providers,
                 }
                 snapshot.assumptions.clear(); snapshot.requirements.clear();
                 snapshot.requirement_origins.clear(); snapshot.effects.clear();
-                snapshot.inferred_byte_effects.clear(); snapshot.parameter_symbols.clear();
+                snapshot.inferred_byte_effects.clear(); snapshot.parameter_symbols.clear(); snapshot.parameter_member_symbols.clear();
                 snapshot.pending_relinquish.clear();
                 snapshot.independent_library_globals=true;
                 library_globals=std::move(snapshot);

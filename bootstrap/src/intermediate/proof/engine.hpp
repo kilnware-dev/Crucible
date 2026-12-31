@@ -153,7 +153,8 @@ private:
         Id caller_frame, SourceSpan call_span);
     std::vector<Outcome> run_program(const Function&, State, const std::vector<Value>& args);
     std::vector<Outcome> execute(const Function&, State, Frame, Function::BasicBlock::ID, usize);
-    bool summarize_scalar_loop(const Function&,State&,Frame&,Function::BasicBlock::ID&);
+    struct LoopExit { State state; Frame frame; Function::BasicBlock::ID block; };
+    bool summarize_scalar_loop(const Function&,State&,Frame&,Function::BasicBlock::ID&,std::vector<LoopExit>&,bool early=false);
     void instruction(const Function&, const I&, State&, Frame&);
     std::vector<Outcome> call(const Function&, State, const std::vector<Value>&, Id, SourceSpan);
     void leave_frame(State&, Id frame, Id caller, const Value& result, SourceSpan, bool terminated);
