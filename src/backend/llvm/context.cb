@@ -64,7 +64,7 @@ export class llvm_emitter {
     fn preflight(this) -> void | llvm_emission_error {
         for (usize index = 0; index < this.source->function_count(); ++index) {
             frontend::function_semantics& function = this.source->function_data()[index];
-            if (function.abstract_contract) {
+            if (function.abstract_contract && !this.source->verified_contracts()) {
                 return this.problem(llvm_emission_error_kind::unsupported_operation, function.declaration);
             }
             if (function.exported) {
@@ -133,6 +133,11 @@ export class llvm_emitter {
     fn function_name(mut this, frontend::semantic_function_id id) -> llvm_status {
         if (id == this.source->entry()) {
             return @this.text("@main");
+        }
+        frontend::function_semantics& function = this.source->function_data()[id.value() - 1];
+        if (function.abstract_contract) {
+            @this.text("@") ?? void;
+            return @this.text(this.source->syntax().spelling(function.name_symbol));
         }
         return @this.name("@__crucible_f", id.value());
     }

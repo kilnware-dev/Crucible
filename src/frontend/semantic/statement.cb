@@ -19,6 +19,7 @@ namespace frontend {
         syntax_node_id body = state.program->function_data()[function.value() - 1].body;
         if (!body.valid()) { return; }
         state.checking_function = function;
+        usize first_binding = state.program->binding_count();
         @state.prepare_visibility(state.program->function_data()[function.value() - 1].declaration) ?? void;
         semantic_type result = state.program->function_data()[function.value() - 1].result;
         state.scope = state.program->function_data()[function.value() - 1].scope;
@@ -36,6 +37,7 @@ namespace frontend {
             return state.fail(semantic_error_kind::reachable_end, body, result, semantic_type::void_value);
         }
         @state.active.clear();
+        @state.program->set_binding_range(function, first_binding, state.program->binding_count() - first_binding);
     }
     export fn check_variable(mut semantic_checker& state, syntax_node_id id,
         semantic_function_id function,

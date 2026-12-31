@@ -60,3 +60,19 @@ export fn emit_function(mut llvm_emitter& state, frontend::semantic_function_id 
     }
     @state.text("}\n") ?? void;
 }
+
+
+export fn emit_abstract_declaration(mut llvm_emitter& state, frontend::semantic_function_id id) -> llvm_status {
+    frontend::function_semantics& function = state.source->function_data()[id.value() - 1];
+    state.current_node = function.declaration;
+    @state.text("\ndeclare ") ?? void;
+    @state.type(function.result) ?? void;
+    @state.text(" ") ?? void;
+    @state.function_name(id) ?? void;
+    @state.text("(") ?? void;
+    for (usize index = 0; index < function.parameter_count; ++index) {
+        if (index != 0) { @state.text(", ") ?? void; }
+        @state.type(state.source->parameter_data()[function.first_parameter + index].type) ?? void;
+    }
+    @state.text(")\n") ?? void;
+}

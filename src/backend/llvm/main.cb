@@ -17,7 +17,9 @@ export fn emit_run(mut llvm_emitter& state) -> llvm_status {
             && state.source->binding_data()[binding - 1].function == function) {
             ++binding;
         }
-        if (state.source->function_data()[index - 1].body.valid()) {
+        if (state.source->function_data()[index - 1].abstract_contract) {
+            emit_abstract_declaration(@state, function) ?? void;
+        } else if (state.source->function_data()[index - 1].body.valid()) {
             emit_function(@state, function, first, binding) ?? void;
         }
     }

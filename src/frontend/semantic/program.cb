@@ -96,6 +96,8 @@ namespace frontend {
         syntax_node_id body;
         usize first_parameter;
         usize parameter_count;
+        usize first_binding;
+        usize binding_count;
         semantic_type result;
         bool exported;
         bool abstract_contract;
@@ -149,7 +151,8 @@ namespace frontend {
         literal_out_of_range, untyped_initializer, immutable_assignment,
         not_designation, invalid_condition, unused_value, missing_return_operand,
         reachable_end, invalid_entry, duplicate_definition, invalid_type,
-        meta_division_by_zero, no_matching_overload, ambiguous_overload, missing_definition
+        meta_division_by_zero, no_matching_overload, ambiguous_overload, missing_definition,
+        invalid_contract, invalid_contract_context
     }
 
     export enum class unsupported_semantics_kind : u08 {
@@ -264,6 +267,8 @@ namespace frontend {
         fn binding_data(this) -> binding_semantics* { return this.bindings.data(); }
         fn binding_count(this) -> usize { return this.bindings.size(); }
         fn entry(this) -> semantic_function_id { return this.entry_index; }
+        fn verified_contracts(this) -> bool { return this.contracts_verified; }
+        fn set_verified_contracts(mut this) { this.contracts_verified = true; }
 
         fn lookup_abstract_space(this, semantic_namespace_id scope, identifier<usize> name) -> usize {
             for (usize index = 0; index < this.abstract_spaces.size(); ++index) {
@@ -371,6 +376,11 @@ namespace frontend {
             return semantic_binding_id(this.bindings.size());
         }
 
+        fn set_binding_range(mut this, semantic_function_id function, usize first, usize count) {
+            @this.functions.data()[function.value() - 1].first_binding = first;
+            @this.functions.data()[function.value() - 1].binding_count = count;
+        }
+
         fn set_entry(mut this, semantic_function_id function) { this.entry_index = function; }
 
       private:
@@ -387,5 +397,6 @@ namespace frontend {
         std::vector<parameter_semantics> parameters;
         std::vector<binding_semantics> bindings;
         semantic_function_id entry_index;
+        bool contracts_verified;
     }
 }

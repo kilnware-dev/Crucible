@@ -182,8 +182,7 @@ namespace frontend {
             }
         }
         function = selected;
-        if ((state.in_abstract_contract() && function != state.checking_function)
-            || (state.program->function_data()[function.value() - 1].abstract_contract && function != state.checking_function)) {
+        if (state.in_abstract_contract() && function != state.checking_function) {
             return state.omit(unsupported_semantics_kind::abstract_contract, id);
         }
         usize first = state.program->function_data()[function.value() - 1].first_parameter;
