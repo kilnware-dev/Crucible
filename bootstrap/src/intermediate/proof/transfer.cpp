@@ -1382,7 +1382,24 @@ Value Engine::offset(State& state, const I& ins, const Value& pointer, const Val
             auto value=pointer;value.type=ins.type;value.address=indexed;
             return remember_derived(std::move(value));
         }
-        if (!range.exact() && (region.declared_bytes || region.extent_symbol || region.typed_prefix) && (region.scalar_lifetimes.empty() || region.typed_prefix) &&
+        // Preserve the actual width-one symbolic index of a known
+        // immutable narrow literal, just as a checked counted byte buffer
+        // preserves its index. The former interval-only fallback discarded
+        // the relationship needed to prove an actual short-write suffix:
+        // index + remaining <= the original initialized literal extent.
+        // This is a designation of the same existing byte storage.
+        const bool narrow_literal=region.kind==RegionKind::Literal && region.read_only && region.readable &&
+            region.initialized_all && region.nullness==Nullness::NonNull && range.bounded() &&
+            !region.parent && !region.backing && !region.storage_ended && !region.discarded_range &&
+            !region.foreign_consumed && !region.initialization_forgotten && !region.has_objects() &&
+            !region.declared_bytes && !region.placement_object && !region.occupant &&
+            region.fields.empty() && region.object_regions.empty() && region.ended_objects.empty() &&
+            region.scalar_lifetimes.empty() && !region.retired_typed_prefix && region.retired_prefixes.empty() &&
+            region.possible_releases.empty() && !pointer.address.scalar_lifetime && !pointer.address.prefix_origin &&
+            !ins.operand_type.pointer_depth && !ins.operand_type.reference_access &&
+            builtin(ins.operand_type)==K::kw_char && same_object_type(region.object_type,ins.operand_type);
+        if (!range.exact() && (region.declared_bytes || region.extent_symbol || region.typed_prefix || narrow_literal) &&
+            (region.scalar_lifetimes.empty() || region.typed_prefix) &&
             region.alive == Liveness::Live && covered(state,region,indexed,0)) {
             auto value = pointer; value.type = ins.type; value.address.offset = range;
             value.address.offset_symbol = index.symbol;

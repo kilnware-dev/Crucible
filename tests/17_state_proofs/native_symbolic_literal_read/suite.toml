@@ -16,3 +16,8 @@ basis = "implementation"
 state-proofs = true
 reject = { code = "CAT1010" }
 
+[partial_write_retry]
+source = "partial_write_retry.cb"
+basis = "implementation"
+state-proofs = true
+check = true

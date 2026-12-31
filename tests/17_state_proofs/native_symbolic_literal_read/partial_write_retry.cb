@@ -1,0 +1,15 @@
+extern "intrinsic" fn abstract_read_bytes(void* source, usize size);
+extern "C" abstract fn consume(void* source, usize size) -> usize {
+    abstract_read_bytes(source,size);
+    return consume(source,size);
+}
+fn main(i32 argc,char** argv)->i32 {
+    usize offset=0;
+    while (offset<6) {
+        usize remaining=6-offset;
+        usize n=consume((void*)("Hello!" + offset),remaining);
+        if (n==0 || n>remaining) { return 0; }
+        offset+=n;
+    }
+    return 0;
+}
