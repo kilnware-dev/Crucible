@@ -83,8 +83,60 @@ fn main(i32 argc, char** argv) -> i32 {
 }
 '''
 missing=transitive.replace('usize limit = (usize)argc + 400;','usize limit = initialized + 1;').replace(' || limit > length','')
+early_return=array.replace('        sum = sum + (u32)buffer[index];','        if (buffer[index] != 0) { return 0; }\n        if (index == (usize)argc) { return 0; }')
+late_invalid=array.replace('        sum = sum + (u32)buffer[index];','        if (index == 999) { return (i32)buffer[1000]; }')
+inferred_break=inferred.replace('value = value + (u32)pointer[index];','if (pointer[index] != 0) { return 0; }')
+break_loop=array.replace('        sum = sum + (u32)buffer[index];','        if (index == 999) { break; }').replace('    return (i32)sum;','    if (index == 999) { return (i32)buffer[index]; }\n    return 0;')
+exit_temp=array.replace('        sum = sum + (u32)buffer[index];','        u08 value = buffer[index];\n        if (index == 999) { return (i32)value; }')
+inferred_view=view[:view.index('fn main')]+"""fn read(byte_view view) -> u32 {
+    for (usize index = 0; index < view.size(); ++index) {
+        if (view.data()[index] != 0) { return 1; }
+    }
+    return 0;
+}
+fn main(i32 argc, char** argv) -> i32 {
+    u08[1000] buffer;
+    byte_view view(&buffer[0],1000);
+    return (i32)read(view);
+}
+"""
+view_compare=view[:view.index('fn main')]+"""fn compare(byte_view left, byte_view right) -> i32 {
+    usize common = left.size();
+    if (common > right.size()) { common = right.size(); }
+    for (usize index = 0; index < common; ++index) {
+        u08 left_byte = left.data()[index];
+        u08 right_byte = right.data()[index];
+        if (left_byte < right_byte) { return -1; }
+        if (left_byte > right_byte) { return 1; }
+    }
+    return 0;
+}
+fn main(i32 argc, char** argv) -> i32 {
+    u08[1000] buffer;
+    byte_view left(&buffer[0],1000);
+    byte_view right(&buffer[0],1000);
+    return compare(left,right);
+}
+"""
+nested_loop=array.replace('    while (index < 1000) {\n','    for (usize outer = 0; outer < 2; ++outer) {\n        index = 0;\n        while (index < 1000) {\n').replace('    return (i32)sum;','    }\n    return (i32)sum;')
+composed_comparisons=view_compare.replace('fn main(i32 argc, char** argv) -> i32 {',"""fn either(byte_view value, byte_view first, byte_view second) -> bool {
+    return compare(value,first) == 0 || compare(value,second) == 0;
+}
+fn main(i32 argc, char** argv) -> i32 {""").replace('return compare(left,right);','if (!either(left,right,right)) { return 1; }\n    return 0;')
 cases={
     'long_initialized_array':(array,None),
+    'nested_long_read_loop':(nested_loop,None),
+    'long_read_loop_with_side_return':(early_return,None),
+    'long_loop_break_with_correlated_followup':(break_loop,None),
+    'side_exit_with_iteration_local':(exit_temp,None),
+    'inferred_read_loop_with_side_return':(inferred_break,None),
+    'inferred_by_value_record_read_range':(inferred_view,None),
+    'compare_two_by_value_records':(view_compare,None),
+    'composed_symbolic_comparisons':(composed_comparisons,None),
+    'comparison_rejects_both_bad_ranges':(view_compare.replace('&buffer[0],1000','&buffer[0],1001'),'loop did not converge'),
+    'inferred_by_value_record_bad_caller':(inferred_view.replace('&buffer[0],1000','&buffer[0],1001'),'loop did not converge'),
+    'side_return_access_after_unroll_limit':(late_invalid,'access'),
+    'inferred_side_return_bad_caller':(inferred_break.replace('&buffer[0],1000','&buffer[0],1001'),'loop did not converge'),
     'long_view_with_reusable_getters':(view,None),
     'runtime_count_bounded_by_array':(runtime,None),
     'inferred_parameter_read_range':(inferred,None),
