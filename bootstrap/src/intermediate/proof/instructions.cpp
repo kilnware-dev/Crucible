@@ -61,9 +61,9 @@ void Engine::instruction(const Function& fn, const I& ins, State& state, Frame& 
         if (ins.type.pointer_depth) out.address.kind=AddressKind::Null;
         else {
             const auto* cls=program.find(ins.type.class_type);
-            if (cls && cls->lambda_closure && record(ins.type)) {
-                // Lowering initializes the closure shell, then writes each
-                // actual capture. No alias or ownership is created by zero.
+            if (cls && (cls->lambda_closure || cls->initializer_list_element.class_type) && record(ins.type)) {
+                // Zero-initialized generated records contain no live views
+                // or ownership. A closure subsequently writes its captures.
                 out.record_elements=std::make_shared<std::map<usize,Value>>();
                 for (usize index=0;index<cls->fields.size();++index) {
                     Value capture; capture.type=cls->fields[index].type;

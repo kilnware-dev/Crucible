@@ -1031,10 +1031,9 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                 if (!event.address || event.kind==End::Unsupported) fail(span,
                     "physical relocation, explicit destruction or placement construction needs an object-lifetime transition proof");
                 if (event.kind==End::ConditionalScope) {
-                    // Only a compiler-materialized trivial temporary uses
-                    // this conditional endpoint. Its allocation can have
-                    // been skipped, or its previous loop iteration already
-                    // ended. Never kill a live object at allocation reentry.
+                    // This endpoint belongs to compiler-materialized trivial
+                    // temporaries or initializer-list storage. Its allocation
+                    // may have been skipped or ended on a previous iteration.
                     const auto previous=frame.values.find(event.address.index());
                     if (previous==frame.values.end()) continue;
                     const auto& address=previous->second.address;
@@ -1042,9 +1041,26 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                         !address.offset.exact() || address.offset.low!=0)
                         fail(span,"temporary cleanup lacks complete-object storage provenance");
                     const auto& temporary=state.regions.at(address.region);
+                    const auto* cls=program.find(temporary.object_type.class_type);
+                    const bool list_storage=cls && !temporary.object_type.pointer_depth &&
+                        (cls->initializer_list_element.class_type || cls->array_element.class_type);
                     if (temporary.kind!=RegionKind::Stack || temporary.storage_frame!=frame.id ||
-                        temporary.parent || temporary.backing || !scalar(temporary.object_type))
-                        fail(span,"conditional temporary cleanup requires its own trivial stack storage");
+                        temporary.parent || temporary.backing || (!scalar(temporary.object_type) && !list_storage))
+                        fail(span,"conditional temporary cleanup requires its own materialized stack storage");
+                    // The view does not own its referents. Check any actual
+                    // subobject debts recursively before ending list backing.
+                    if (list_storage) {
+                        const auto verify_cleanup=[&](auto&& self,Id id)->void {
+                            const auto& region=state.regions.at(id);
+                            if (region.declared_bytes || !region.objects.empty() ||
+                                (region.placement_object && region.alive==Liveness::Live) ||
+                                state.pending_relinquish.contains(id) ||
+                                (region.occupant && state.regions.at(region.occupant).alive==Liveness::Live))
+                                undestroyed(span,state,id,"temporary storage ends with a construction obligation outstanding");
+                            for (const auto& [slot,child]:region.fields) self(self,child);
+                        };
+                        verify_cleanup(verify_cleanup,address.region);
+                    }
                     if (temporary.storage_ended) continue;
                 }
                 auto address = lookup(frame,event.address);

@@ -401,13 +401,16 @@ core::Result<Value::ID> ast_lowerer::lower_initializer_list(FunctionBuild& build
         instruction.kind = I::Kind::Allocate;
         instruction.result = address; instruction.type = pointer;
         instruction.operand_type = object; instruction.span = span;
-        // Fixed-size storage is allocated once per activation, even when the
-        // expression occurs inside a loop. Construction still happens here.
-        auto& entry = build.function.blocks.front().instructions;
-        const auto entry_id=build.function.blocks.front().id;
-        for (auto& event:build.function.lifetime_ends) if (event.block==entry_id) ++event.before_instruction;
-        for (auto& event:build.function.lifetime_transitions) if (event.block==entry_id) ++event.before_instruction;
-        entry.insert(entry.begin(), std::move(instruction));
+        // The native backend hoists fixed-size storage into the entry. The
+        // abstract lifetime starts at each evaluation, not at function entry.
+        append_instruction(build, std::move(instruction));
+        if (program.state_proofs) {
+            // Nontrivial backing elements register their own destruction in
+            // construction order. This earlier entry ends only the backing
+            // storage, after the element cleanups (including failure paths).
+            build.expression_temporaries.push_back({object, address, {}, build.scopes.size(),
+                build.scopes.empty() ? usize{0} : build.scopes.back().size()});
+        }
         return address;
     };
     auto field_address = [&](Value::ID object, Type object_type, Type field_type, usize index, SourceSpan span) {

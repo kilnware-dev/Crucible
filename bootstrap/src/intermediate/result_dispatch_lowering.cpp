@@ -630,6 +630,16 @@ core::Result<Value::ID> ast_lowerer::dispatch_result(FunctionBuild& build,
                 if (!payload) return payload;
                 auto yielded = emit_dispatch_yield(build, *payload, span);
                 if (!yielded) return std::unexpected(yielded.error());
+                // The implicit success is lowered before any raised handler.
+                // Its scalar join slot is scratch storage for this full
+                // expression; even a handler that continues the outer loop
+                // must end it before the site is evaluated again.
+                const auto& target=build.dispatch_targets.back();
+                const auto kind=builtin_kind(target.type);
+                if (program.state_proofs && target.storage &&
+                    (target.type.pointer_depth || (kind!=frontend::Token::Kind::none && kind!=frontend::Token::Kind::kw_void)))
+                    build.expression_temporaries.push_back({target.type, target.storage, {}, build.scopes.size(),
+                        build.scopes.empty() ? usize{0} : build.scopes.back().size()});
             }
             build.current_block = next;
             continue;
