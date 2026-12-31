@@ -1,6 +1,7 @@
 """Focused checks of actual field-owned counted scalar fill induction.
 
-Only C library contracts and a small source class are checked. No application
+Only C library contracts and a small source class are checked in the actual
+executable caller context, rather than an arbitrary library receiver root. No application
 is built or executed. The known last element must survive proof summarization.
 """
 import json
@@ -26,11 +27,11 @@ class owned_buffer {
     mut char* storage;
     u32 preserved;
 }
-export fn probe() {
+fn main(i32 argc, char** argv) -> i32 {
     owned_buffer buffer;
     buffer.preserved = 7;
     mut char* scratch = (mut char*)clib::malloc(128);
-    if (scratch == nullptr) { return; }
+    if (scratch == nullptr) { return 0; }
     for (usize index = 0; index < 128; ++index) { new char(void) @ (scratch + index); }
     clib::memset(scratch, 65, 128);
     buffer.storage = scratch;
@@ -41,6 +42,7 @@ export fn probe() {
     for (usize index = 0; index < 128; ++index) { discard $scratch[index]; }
     clib::free(scratch);
     buffer.storage = nullptr;
+    return 0;
 }
 """
 cases = [
@@ -76,7 +78,7 @@ profiles:
     proofs: true
 targets:
   probe:
-    type: static
+    type: executable
     entry: probe.cb
   clib:
     type: interface
