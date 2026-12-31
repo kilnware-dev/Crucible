@@ -488,6 +488,11 @@ core::Result<void> ast_lowerer::lower_instance(InstanceRequest::ID request, std:
                     ins.arguments.size() != (ins.kind == I::Kind::AbstractMemoryAdd ? 2 : 1))
                     return unsupported_model(ins.span);
                 break;
+            case I::Kind::AbstractFieldRead: case I::Kind::AbstractFieldWrite:
+                if (ins.field_index >= program.abstract_fields.size() ||
+                    ins.arguments.size() != (ins.kind == I::Kind::AbstractFieldWrite ? 2 : 1))
+                    return unsupported_model(ins.span);
+                break;
             case I::Kind::Allocate: break;
             case I::Kind::Call:
                 // The observation is special; other calls may only compute

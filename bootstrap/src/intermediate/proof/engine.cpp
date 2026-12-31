@@ -537,6 +537,10 @@ std::vector<Outcome> Engine::invoke(const Function& fn, State state, const std::
             fail(call_span,"abstract foreign contract requires an exclusive calling context");
     }
     if (fn.external && !fn.abstract_contract) {
+        // An external call without a complete abstract-state model has no
+        // preservation guarantee for opaque native objects.
+        if (!program.imported_scalar_contracts.contains(fn.native_symbol))
+            state.abstract_fields.clear();
         // Independent mutable state is a sequential Cinnabar transition.
         // An arbitrary native call can re-enter a library or arrange an
         // unseen writer; only a verified scalar-only CBI operation is closed.
@@ -639,6 +643,7 @@ std::vector<Outcome> Engine::invoke(const Function& fn, State state, const std::
     Frame frame;
     frame.id = state.fresh();
     frame.arguments = args;
+    frame.abstract_call_site = call_span;
     std::vector<std::pair<Id,Id>> consumed;
     // A consuming reference takes destruction responsibility for a complete
     // object in its caller's storage, not a second copy of the object.
@@ -1090,6 +1095,7 @@ std::vector<Outcome> Engine::call(const Function& fn, State state, const std::ve
 // An early exit is kept as a separate outcome, not merged into the backedge.
 // Ordinary native code is untouched, including every scalar foreign call.
 bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,Function::BasicBlock::ID& block_id,std::vector<LoopExit>& side_exits,bool early,bool recursive_arithmetic) {
+    if (!state.abstract_fields.empty() || !state.abstract_distinct.empty()) return false;
     using Block=Function::BasicBlock::ID;
     if (state.active_child || state.child_first_id) return false;
     const auto header=block_id;
@@ -1614,6 +1620,11 @@ PreservationSnapshot Engine::capture_preservation(const State& state, Id exclude
     snapshot.global_slots=state.global_slots;
     snapshot.global_cleanup=state.global_cleanup;
     snapshot.pending_lifetimes=state.pending_relinquish;
+    for (const auto& [key,fact] : state.abstract_fields) {
+        auto precise = preservation_value(state,fact.value);
+        if (precise) precise->push_back(fact.possible_writers);
+        snapshot.abstract_witnesses.emplace(key, precise ? std::optional<std::string>(precise->dump()) : std::nullopt);
+    }
     for (const auto& [id,region]:state.regions) if (region.alive==Liveness::Live && id!=excluded && id!=snapshot.diagnostic) {
         auto precise=preservation_region(state,region);
         snapshot.witnesses.emplace(id,precise ? std::optional<std::string>(precise->dump()) : std::nullopt);
@@ -1621,6 +1632,17 @@ PreservationSnapshot Engine::capture_preservation(const State& state, Id exclude
     return snapshot;
 }
 void Engine::check_preservation(State& after, const PreservationSnapshot& before, SourceSpan span) {
+    if (after.abstract_fields.size() != before.abstract_witnesses.size())
+        fail(span,"shared harness test changes the incoming opaque abstract state");
+    for (const auto& [key,witness] : before.abstract_witnesses) {
+        const auto found = after.abstract_fields.find(key);
+        if (found == after.abstract_fields.end())
+            fail(span,"shared harness test loses an incoming abstract field fact");
+        auto precise = preservation_value(after,found->second.value);
+        if (precise) precise->push_back(found->second.possible_writers);
+        if (!witness || !precise || precise->dump() != *witness)
+            fail(span,"cannot prove the shared harness test restores its incoming abstract field facts");
+    }
     for (const auto& [id,witness]:before.witnesses) {
         auto found=after.regions.find(id);
         if (found==after.regions.end() || found->second.alive!=Liveness::Live || found->second.discarded_range)
@@ -2143,8 +2165,14 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
             completed.push_back({std::move(state),{},true,term.span});
             goto next_path;
         case Term::Kind::Unreachable:
-            if (fn.abstract_contract && term.abstract_diagnostic)
-                fail(term.span,"abstract contract rejected this calling context: " + *term.abstract_diagnostic);
+            if (fn.abstract_contract && term.abstract_diagnostic) {
+                try { fail(term.span,"abstract contract rejected this calling context: " + *term.abstract_diagnostic); }
+                catch (Failure& failure) {
+                    for (const auto& origin : frame.abstract_branch_origins)
+                        failure.error.add_label(origin,"abstract field fact established here");
+                    throw;
+                }
+            }
             // Unreachable is a compiler assertion, not a way to make an
             // unknown path disappear from the proof.
             fail(term.span,"reachable path reaches an unproved unreachable terminator");
@@ -2155,6 +2183,8 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
             // a complete proof state. On an exact condition assume() does
             // not mutate facts, record requirements, or add path assumptions.
             if (const auto known=state.interval(condition); known.exact()) {
+                if (fn.abstract_contract && condition.abstract_origin.file)
+                    frame.abstract_branch_origins.push_back(condition.abstract_origin);
                 block_id=known.low!=0 ? term.target : term.alternate_target;
                 begin=0;
                 break;

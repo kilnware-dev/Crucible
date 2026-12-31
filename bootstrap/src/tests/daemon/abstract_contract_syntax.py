@@ -64,7 +64,7 @@ cases = {
     "memory_declaration": ("abstract #memory memory;\nabstract #memory vulkan;\n" + entry("return 0;"),
                            None),
     "abstract_class": ("abstract class Resource { bool recording; }\n" + entry("return 0;"),
-                       "abstract class declarations require the abstract-state verifier"),
+                       "abstract class must name an existing nominal opaque pointer type"),
 }
 with tempfile.TemporaryDirectory() as directory:
     root = Path(directory)

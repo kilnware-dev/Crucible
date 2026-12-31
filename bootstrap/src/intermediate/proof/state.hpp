@@ -54,6 +54,7 @@ struct Value {
     std::optional<std::array<u64,2>> integer_bits; // exact up-to-128-bit integer representation
     std::optional<u64> float_bits; // exact IEEE representation, otherwise unknown
     Id symbol{}; // preserves identity through loads/copies for branch refinement
+    SourceSpan abstract_origin{}; // where a proof-only field fact was established
     Function::ID function; // statically known indirect-call target
     std::optional<usize> alternative;
     std::shared_ptr<Value> payload;
@@ -147,6 +148,15 @@ struct State {
     Id child_first_id{}, child_context{};
     bool child_reads{}, child_writes{};
     std::map<Id, Region> regions;
+    // Opaque facts are separate from physical storage and keyed by the
+    // observed handle identity plus its declared proof-only field.
+    struct AbstractFieldFact {
+        Value value;
+        SourceSpan origin;
+        std::vector<Id> possible_writers;
+    };
+    std::map<std::pair<Id,usize>,AbstractFieldFact> abstract_fields;
+    std::set<std::pair<Id,Id>> abstract_distinct;
     std::map<usize,Id> global_slots;
     struct GlobalCleanup { Function::ID function; usize slot{}; SourceSpan span; };
     std::vector<GlobalCleanup> global_cleanup;
@@ -240,6 +250,7 @@ struct State {
 // immutable serialized value witnesses, not shared mutable Value payloads.
 struct PreservationSnapshot {
     std::map<Id,std::optional<std::string>> witnesses;
+    std::map<std::pair<Id,usize>,std::optional<std::string>> abstract_witnesses;
     std::map<usize,Id> global_slots;
     std::vector<State::GlobalCleanup> global_cleanup;
     std::map<Id,Id> pending_lifetimes;
@@ -250,6 +261,8 @@ struct Frame {
     std::vector<Value> arguments;
     // The true native result is observed once per modeled path.
     std::optional<Value> abstract_observation;
+    SourceSpan abstract_call_site{};
+    std::vector<SourceSpan> abstract_branch_origins;
     std::map<usize, Value> values;
     std::map<usize, usize> visits;
     std::map<usize,std::shared_ptr<const PreservationSnapshot>> harness_snapshots;

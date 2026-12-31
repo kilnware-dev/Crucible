@@ -77,6 +77,10 @@ std::optional<bool> Engine::compare(const State& state, K op, const Value& a, co
                 const auto x=add(left.backing_offset,a.address.offset.low),y=add(right.backing_offset,b.address.offset.low);
                 if (x && y) equal=*x==*y;
             }
+            else if (a.address.offset.exact() && a.address.offset.low == 0 &&
+                b.address.offset.exact() && b.address.offset.low == 0 &&
+                !a.address.offset_symbol && !b.address.offset_symbol &&
+                state.abstract_distinct.contains(pair(a.address.region,b.address.region))) equal = false;
             // Distinct live allocations have disjoint storage; do not make
             // this claim for one-past addresses or recycled/dead regions.
             else if (left_backing != right_backing && !left.parent && !right.parent && !left.backing && !right.backing &&
@@ -172,6 +176,21 @@ bool Engine::assume(State& state, const Value& condition, bool truth, SourceSpan
     auto b = state.symbols.at(condition.condition->right);
     if (auto actual = compare(state, op, a, b)) return *actual;
     if (a.type.pointer_depth || b.type.pointer_depth) {
+        const auto opaque_base = [&](const Value& value) {
+            const auto& address = value.address;
+            if (value.type.pointer_depth != 1 || address.kind != AddressKind::Region ||
+                address.sum_member || address.offset_symbol || !address.offset.exact() || address.offset.low != 0)
+                return false;
+            const auto& region = state.regions.at(address.region);
+            return region.kind == RegionKind::External &&
+                std::any_of(program.abstract_fields.begin(),program.abstract_fields.end(),
+                    [&](const auto& field){return field.owner == value.type.class_type;});
+        };
+        if (op == K::punc_exclamationequal && a.type.class_type == b.type.class_type &&
+            opaque_base(a) && opaque_base(b) && a.address.region != b.address.region) {
+            state.abstract_distinct.insert(pair(a.address.region,b.address.region));
+            return true;
+        }
         if (kind(state,b.address) != AddressKind::Null) std::swap(a,b);
         if (kind(state,b.address) == AddressKind::Null && a.address.kind == AddressKind::Region &&
             a.address.offset.exact() && a.address.offset.low == 0 &&
@@ -299,6 +318,7 @@ Value Engine::binary(State& state, const I& ins, const Value& a, const Value& b)
     Value value;
     value.type = ins.type;
     value.range = numeric_type_range(ins.type);
+    if (relation(ins.operation)) value.abstract_origin = a.abstract_origin.file ? a.abstract_origin : b.abstract_origin;
     const auto ak=builtin(a.type),bk=builtin(b.type);
     const auto pointer_size=program.target_layout.pointer_size;
     const bool unsigned_origin=ak==bk && ak==builtin(ins.type) && a.symbol && b.symbol &&

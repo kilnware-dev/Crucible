@@ -69,6 +69,53 @@ void Engine::instruction(const Function& fn, const I& ins, State& state, Frame& 
         state.effects.push_back("add backing storage to "+family);
         return;
     }
+    case I::Kind::AbstractFieldRead: case I::Kind::AbstractFieldWrite: {
+        if (!fn.abstract_contract || ins.field_index >= program.abstract_fields.size())
+            fail(ins.span,"abstract field is outside a native abstract contract");
+        const auto& field = program.abstract_fields[ins.field_index];
+        const auto receiver = arg(0);
+        const auto& address = receiver.address;
+        if (receiver.type.class_type != field.owner || receiver.type.pointer_depth != 1 ||
+            address.kind != AddressKind::Region || address.sum_member || address.offset_symbol ||
+            !address.offset.exact() || address.offset.low != 0)
+            fail(ins.span,"abstract field requires an exact opaque handle identity");
+        const auto& region = state.regions.at(address.region);
+        if (region.kind != RegionKind::External || region.alive == Liveness::Dead ||
+            region.nullness != Nullness::NonNull)
+            fail(ins.span,"abstract field requires a proved non-null opaque handle, not host storage");
+        const auto key = std::pair{address.region, ins.field_index};
+        if (ins.kind == I::Kind::AbstractFieldRead) {
+            if (const auto found = state.abstract_fields.find(key); found != state.abstract_fields.end() &&
+                std::all_of(found->second.possible_writers.begin(),found->second.possible_writers.end(),
+                    [&](Id other){return state.abstract_distinct.contains(pair(other,address.region));})) {
+                auto value = found->second.value;
+                value.abstract_origin = found->second.origin;
+                put(std::move(value));
+            } else {
+                // Unknown is not a default value. The model must establish
+                // the fact before a caller can rely on a particular state.
+                put(state.remember(out));
+            }
+            return;
+        }
+        if (!frame.abstract_observation)
+            fail(ins.span,"abstract field effects require observation of the native call");
+        auto value = arg(1);
+        if (value.type != field.type)
+            fail(ins.span,"abstract field effect has an incompatible value type");
+        // Native addresses from independent observations may alias. Preserve
+        // another identity's fact only when its inequality was established.
+        for (auto& [other,fact] : state.abstract_fields) {
+            if (other.second != ins.field_index || other.first == address.region ||
+                state.abstract_distinct.contains(pair(other.first,address.region))) continue;
+            if (std::find(fact.possible_writers.begin(),fact.possible_writers.end(),address.region)==fact.possible_writers.end())
+                fact.possible_writers.push_back(address.region);
+        }
+        const auto origin = frame.abstract_call_site.file ? frame.abstract_call_site : ins.span;
+        state.abstract_fields.insert_or_assign(key, State::AbstractFieldFact{std::move(value),origin,{}});
+        state.effects.push_back("establish abstract field " + std::string(identifiers.find(field.name)));
+        return;
+    }
     case I::Kind::Parameter: {
         auto value=frame.arguments.at(ins.parameter_index);
         value.type=ins.type;

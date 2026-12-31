@@ -13,7 +13,7 @@ namespace frontend::ast {
 // payloads of affected sources, never stale local nodes from replaced bodies.
 struct RevisionRoots {
     struct File {
-        std::vector<usize> functions, classes, aliases, concepts, literals, globals, constants, attributes, abstract_spaces;
+        std::vector<usize> functions, classes, aliases, concepts, literals, globals, constants, attributes, abstract_spaces, abstract_classes;
     };
     std::unordered_map<SourceFile::ID,File,SourceFile::ID::Hash> files;
 
@@ -31,6 +31,7 @@ struct RevisionRoots {
         add(context.qualified_constants,&File::constants,span_file);
         add(context.attributes,&File::attributes,span_file);
         add(context.abstract_spaces,&File::abstract_spaces,span_file);
+        add(context.abstract_classes,&File::abstract_classes,span_file);
         add(context.globals,&File::globals,[](const auto& value){return value.declaration.span.file;});
     }
 };
@@ -204,6 +205,11 @@ public:
         for (auto index:roots.globals) {auto& value=context.globals.at(index);
             if(!declaration(value.declaration)||!statement(value.initializer))return false;}
         for (auto index:roots.abstract_spaces) if (!span(context.abstract_spaces.at(index).span)) return false;
+        for (auto index:roots.abstract_classes) {
+            auto& model = context.abstract_classes.at(index);
+            if (!span(model.span) || !type(model.target)) return false;
+            for (auto& field : model.fields) if (!span(field.span) || !type(field.type)) return false;
+        }
         for (auto index:roots.attributes) {auto& value=context.attributes.at(index);
             // Body-local attribute identities are not admitted by the
             // semantic replay certificate; reject rather than remap them.
@@ -227,7 +233,8 @@ inline usize ast_storage_bytes(const ast_context& context) {
         context.type_aliases.size()*sizeof(TypeAlias)+context.concepts.size()*sizeof(NamedConcept)+
         context.attributes.size()*sizeof(AttributeOccurrence)+context.literal_functions.size()*sizeof(ast_context::LiteralFunction)+
         context.globals.size()*sizeof(ast_context::Global)+context.qualified_constants.size()*sizeof(ast_context::QualifiedConstant)+
-        context.abstract_spaces.size()*sizeof(ast_context::AbstractSpace);
+        context.abstract_spaces.size()*sizeof(ast_context::AbstractSpace)+
+        context.abstract_classes.size()*sizeof(ast_context::AbstractClass);
 }
 
 } // namespace frontend::ast

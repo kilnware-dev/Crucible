@@ -169,6 +169,7 @@ bool ast_lowerer::replay_bodies(const ReplayState& previous,
     };
     cancellation = stop;
     if (!context.abstract_spaces.empty() || !program.abstract_spaces.empty() ||
+        !context.abstract_classes.empty() || !program.abstract_fields.empty() ||
         std::any_of(context.declarations.pool<frontend::ast::decl::Function>().begin(),
             context.declarations.pool<frontend::ast::decl::Function>().end(),
             [](const auto& declaration) { return declaration.abstract_contract; }))
@@ -776,6 +777,34 @@ core::Result<Program> ast_lowerer::lower(std::stop_token stop, const RootFilter&
                 "exporting an abstract foreign contract requires a serialized verified model"});
     }
     if (auto indexed = index_class_identities(); !indexed) return std::unexpected(indexed.error());
+    program.abstract_fields.clear();
+    std::unordered_set<Class::ID, Class::ID::Hash> abstract_owners;
+    for (const auto& model : context.abstract_classes) {
+        const auto invalid = [&](SourceSpan span, std::string message) {
+            return std::unexpected(core::Error{core::ErrorCode::SemanticError, span, std::move(message)});
+        };
+        if (!program.state_proofs || (model.exported && !program.library_name.empty()))
+            return invalid(model.span, "abstract classes require proofs and a local verified model");
+        auto target = resolve_type(model.target, {}, model.span);
+        if (!target) return invalid(model.span, "abstract class must name an existing nominal opaque pointer type");
+        const auto* definition = program.find(target->class_type);
+        if (target->pointer_depth != 1 || target->reference_access || !definition ||
+            !definition->incomplete || definition->builtin_type != frontend::Token::Kind::none)
+            return invalid(model.span, "abstract class must name an existing nominal opaque pointer type");
+        if (!abstract_owners.insert(target->class_type).second)
+            return invalid(model.span, "abstract classes cannot share the same opaque type identity");
+        std::set<u32> names;
+        for (const auto& field : model.fields) {
+            if (!names.insert(field.name.index()).second)
+                return invalid(field.span, "duplicate abstract field");
+            auto type = resolve_type(field.type, {}, field.span);
+            if (!type) return std::unexpected(type.error());
+            if (type->reference_access || (type->pointer_depth != 1 && (type->pointer_depth ||
+                (!is_integer_type(*type) && builtin_kind(*type) != frontend::Token::Kind::kw_bool))))
+                return invalid(field.span, "abstract fields currently require scalar values or single pointers");
+            program.abstract_fields.push_back({target->class_type, field.name, *type, field.span, model.exported});
+        }
+    }
     // Check names even when no specialization is requested.
     const auto validate_type = [&](auto && self, frontend::ast::Type::ID id, SourceSpan span) -> core::Result<void> {
         const auto* syntax = type_syntax(id);

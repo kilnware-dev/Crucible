@@ -242,8 +242,38 @@ for (;;) {
         context.abstract_spaces.push_back({name, span_of(declaration_node), exported_declaration});
         continue;
     }
-    if (declaration_rule == syntax_kind::abstract_class)
-        return unsupported(declaration_node, "abstract class declarations require the abstract-state verifier");
+    if (declaration_rule == syntax_kind::abstract_class) {
+        if (!abi.empty() || thread_local_storage)
+            return unsupported(declaration_node, "abstract classes cannot declare native linkage or thread storage");
+        const auto wrapper = tree.children(declaration_node);
+        const auto parts = tree.children(wrapper.at(1).id);
+        if (parts.size() != 5 || !parts.front().is_token() ||
+            parts.front().value.terminal != Token::Kind::kw_class)
+            return unsupported(declaration_node, "abstract class requires a named field-only definition");
+        const auto name = qualify_symbol(qualified_symbol(parts.at(1).id), namespace_prefix);
+        mark_child(parts.at(1), SK::class_name, true);
+        TypeSyntax target{};
+        target.kind = TypeSyntax::Kind::Named;
+        target.builtin = Token::Kind::identifier;
+        target.name = name;
+        target.span = span_of(parts.at(1).id);
+        ast_context::AbstractClass model{name, context.types.add_dependent({context.type_syntax.add(target)}),
+            span_of(declaration_node), exported_declaration, {}};
+        for (const auto& member : tree.children(parts.at(3).id)) {
+            const auto field = tree.children(member.id);
+            if (field.size() != 3 || field.front().is_token() ||
+                tree.get(field.front().id).kind != syntax_kind::type ||
+                !field.at(1).is_token() || field.at(1).value.terminal != Token::Kind::identifier)
+                return unsupported(member.id, "abstract class members must be typed proof-only fields");
+            auto type = token_type(field.front().id);
+            if (!type) return std::unexpected(type.error());
+            const auto symbol = tokens[tree.position(field.at(1).begin()).token_index].text;
+            mark_child(field.at(1), SK::property, true);
+            model.fields.push_back({symbol, materialize_type(qualify_type(*type, namespace_prefix, {}), {}), span_of(member.id)});
+        }
+        context.abstract_classes.push_back(std::move(model));
+        continue;
+    }
     if (declaration_rule == syntax_kind::expression_statement) continue;
     if (declaration_rule == syntax_kind::namespace_declaration ||
         declaration_rule == syntax_kind::module_declaration) {

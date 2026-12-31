@@ -81,6 +81,15 @@ struct ast_context {
         bool exported{};
     };
     std::vector<AbstractSpace> abstract_spaces;
+    struct AbstractClass {
+        IdentifierTable::Symbol name;
+        Type::ID target;
+        SourceSpan span;
+        bool exported{};
+        struct Field { IdentifierTable::Symbol name; Type::ID type; SourceSpan span; };
+        std::vector<Field> fields;
+    };
+    std::vector<AbstractClass> abstract_classes;
     struct QualifiedConstant {
         IdentifierTable::Symbol name;
         Type::ID type;

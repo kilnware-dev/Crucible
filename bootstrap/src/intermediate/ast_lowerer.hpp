@@ -368,6 +368,8 @@ private:
     core::Result<void> propagate_result_alternative(FunctionBuild& build, Value::ID result,
         Type result_type, usize alternative_index, SourceSpan span);
     core::Result<Value::ID> lower_unary_expression(FunctionBuild& build, frontend::ast::Expression::ID expression, Type expected);
+    core::Result<Value::ID> lower_abstract_field(FunctionBuild& build,
+        frontend::ast::Expression::ID member, frontend::ast::Expression::ID assigned = {});
     core::Result<Value::ID> lower_binary_expression(FunctionBuild& build, frontend::ast::Expression::ID expression, Type expected);
     core::Result<Value::ID> lower_conversion_expression(FunctionBuild& build, frontend::ast::Expression::ID expression, Type expected);
     core::Result<Value::ID> lower_call_expression(FunctionBuild& build, frontend::ast::Expression::ID expression, Type expected);
