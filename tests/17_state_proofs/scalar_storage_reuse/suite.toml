@@ -1,0 +1,43 @@
+# Semantic-only placement reuse regression cases.
+
+[front_half_reuse]
+source = "front_half_reuse.cb"
+basis = "implementation"
+state-proofs = true
+check = true
+
+[both_halves_then_wider_reuse]
+source = "both_halves_then_wider_reuse.cb"
+basis = "implementation"
+state-proofs = true
+check = true
+
+[rear_half_reuse]
+source = "rear_half_reuse.cb"
+basis = "implementation"
+state-proofs = true
+check = true
+
+[stale_alias_after_smaller_reuse]
+source = "stale_alias_after_smaller_reuse.cb"
+basis = "implementation"
+state-proofs = true
+reject = { code = "CAT1010", message = "invalidated lifetime", line = 12 }
+
+[stale_alias_after_same_size_reuse]
+source = "stale_alias_after_same_size_reuse.cb"
+basis = "implementation"
+state-proofs = true
+reject = { code = "CAT1010", message = "invalidated lifetime", line = 12 }
+
+[uncovered_retired_byte_not_readable]
+source = "uncovered_retired_byte_not_readable.cb"
+basis = "implementation"
+state-proofs = true
+reject = { code = "CAT1010", message = "invalidated lifetime", line = 13 }
+
+[overlap_with_live_object]
+source = "overlap_with_live_object.cb"
+basis = "implementation"
+state-proofs = true
+reject = { code = "CAT1010", message = "overlap", line = 9 }

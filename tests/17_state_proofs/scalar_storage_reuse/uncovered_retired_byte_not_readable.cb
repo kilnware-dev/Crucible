@@ -1,0 +1,17 @@
+include <clib>; import <clib>;
+fn main(i32 argc, char** argv) -> i32 {
+    mut void* p=clib::malloc(64);
+    if (p==nullptr) { return 0; }
+    mut i32* q=(mut i32*)p;
+    new i32(42) @ (q);
+    mut i32& old=q[0];
+    discard $q[0];
+    mut i16* r=(mut i16*)p;
+    new i16(7) @ (r);
+    if (r[0] != 7) { i32* bad=nullptr; discard *bad; }
+    mut u08* tail=(mut u08*)p+2;
+    discard *tail;
+    discard $r[0];
+    clib::free(p);
+    return 0;
+}

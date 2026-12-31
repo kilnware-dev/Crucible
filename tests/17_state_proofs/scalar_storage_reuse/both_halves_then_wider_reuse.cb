@@ -1,0 +1,21 @@
+include <clib>; import <clib>;
+fn main(i32 argc, char** argv) -> i32 {
+    mut void* p=clib::malloc(64);
+    if (p==nullptr) { return 0; }
+    mut i32* q=(mut i32*)p;
+    new i32(42) @ (q);
+    mut i32& old=q[0];
+    discard $q[0];
+    mut i16* r=(mut i16*)p;
+    new i16(7) @ (r);
+    if (r[0] != 7) { i32* bad=nullptr; discard *bad; }
+    new i16(9) @ (r+1);
+    if (r[0] != 7 || r[1] != 9) { i32* bad=nullptr; discard *bad; }
+    discard $r[0];
+    discard $r[1];
+    new i32(11) @ (q);
+    if (q[0] != 11) { i32* bad=nullptr; discard *bad; }
+    discard $q[0];
+    clib::free(p);
+    return 0;
+}
