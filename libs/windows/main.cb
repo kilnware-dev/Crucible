@@ -1,4 +1,5 @@
 include <kernel32>;
+include <ntdll>;
 include <user32>;
 include <gdi32>;
 include <shell32>;

@@ -445,6 +445,9 @@ if(BUILD_TESTING)
     add_test(NAME daemon_win32_concurrency_contract_proofs COMMAND "${Python3_EXECUTABLE}" -E -u
         "${CMAKE_CURRENT_SOURCE_DIR}/src/tests/daemon/win32_concurrency_contract_proofs.py" $<TARGET_FILE:Crucible>)
     set_tests_properties(daemon_win32_concurrency_contract_proofs PROPERTIES LABELS integration TIMEOUT 120)
+    add_test(NAME daemon_win32_console_output_proofs COMMAND "${Python3_EXECUTABLE}" -E -u
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/tests/daemon/win32_console_output_proofs.py" $<TARGET_FILE:Crucible>)
+    set_tests_properties(daemon_win32_console_output_proofs PROPERTIES LABELS integration TIMEOUT 180)
     add_test(NAME daemon_cbi_state_proofs COMMAND "${Python3_EXECUTABLE}" -E -u
         "${CMAKE_CURRENT_SOURCE_DIR}/src/tests/daemon/cbi_state_proofs.py" $<TARGET_FILE:Crucible>)
     set_tests_properties(daemon_cbi_state_proofs PROPERTIES LABELS integration TIMEOUT 120)

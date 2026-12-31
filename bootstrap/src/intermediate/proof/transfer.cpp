@@ -488,6 +488,28 @@ Value Engine::binary(State& state, const I& ins, const Value& a, const Value& b)
     // contract repeats. Recomputing x & (x - 1) must retain that fact,
     // rather than introduce a new unconstrained result.
     if (unsigned_origin && ins.operation==K::punc_ampersand) {
+        // A masked test of the same immutable scalar with the same exact
+        // mask has the same result. Preserve branch facts when a native model
+        // tests an observed mode and its ordinary caller repeats the test.
+        const auto exact_a=exact_integer(a,state.interval(a),ak,pointer_size);
+        const auto exact_b=exact_integer(b,state.interval(b),bk,pointer_size);
+        if (bool(exact_a)!=bool(exact_b)) {
+            const auto& input=exact_a?b:a;
+            const auto& mask=exact_a?*exact_a:*exact_b;
+            const auto matching_mask=[&](Id symbol) {
+                const auto* operand=symbol_value(state,symbol);
+                if (!operand || !same_object_type(operand->type,input.type) || operand->type.pointer_depth) return false;
+                const auto bits=exact_integer(*operand,state.interval(*operand),ak,pointer_size);
+                return bits && *bits==mask;
+            };
+            for (const auto& [symbol,candidate]:state.symbols) {
+                if (!candidate.numeric_origin || candidate.type!=ins.type) continue;
+                const auto& origin=*candidate.numeric_origin;
+                if (origin.operation!=K::punc_ampersand) continue;
+                if ((origin.left==input.symbol && matching_mask(origin.right)) ||
+                    (origin.right==input.symbol && matching_mask(origin.left))) return candidate;
+            }
+        }
         const auto cleared_low_bit=[&](const Value& number,const Value& decrement) {
             if (!decrement.numeric_origin) return false;
             const auto& origin=*decrement.numeric_origin;

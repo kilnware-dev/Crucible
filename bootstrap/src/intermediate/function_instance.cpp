@@ -383,7 +383,7 @@ core::Result<void> ast_lowerer::lower_instance(InstanceRequest::ID request, std:
                         !parameters[0].type.reference_access && parameters[0].type.mutable_pointee();
                     if (observe && valid) valid=parameters[1].type==builtin_type(K::kw_bool) &&
                         (parameters.size()==2 || parameters[2].type==builtin_type(K::kw_bool));
-                } else if (operation==I::AbstractObserveSynchronousHandle || operation==I::AbstractRequireSynchronousHandle) {
+                } else if (operation==I::AbstractObserveSynchronousHandle || operation==I::AbstractObserveSynchronousInputHandle || operation==I::AbstractRequireSynchronousHandle) {
                     valid &= parameters.size()==1 && parameters[0].type.pointer_depth==1 && !parameters[0].type.reference_access &&
                         builtin_kind(parameters[0].type)==K::kw_void;
                 } else if (operation==I::AbstractRequireOutputCount || operation==I::AbstractObserveTransferCount) {
@@ -446,6 +446,9 @@ core::Result<void> ast_lowerer::lower_instance(InstanceRequest::ID request, std:
                         valid = pointer.pointer_depth==1 && !pointer.reference_access && builtin_kind(pointer)==K::kw_char;
                         if (parameters.size()==3) valid &= parameters[1].type==builtin_type(K::kw_usize) && parameters[2].type==builtin_type(K::kw_bool);
                     }
+                } else if (operation==I::AbstractRequireOutput) {
+                    valid &= parameters.size()==1 && parameters[0].type.pointer_depth==1 && !parameters[0].type.reference_access &&
+                        parameters[0].type.mutable_pointee() && builtin_kind(parameters[0].type)!=K::kw_void;
                 } else if (valid && parameters.size()==2) {
                     const auto pointer=parameters[0].type;
                     if (operation==I::AbstractReadBytes)
@@ -650,9 +653,15 @@ core::Result<void> ast_lowerer::lower_instance(InstanceRequest::ID request, std:
             case I::Kind::FieldAddress:
                 if (!ins.result || ins.arguments.size()!=1) return unsupported_model(ins.span);
                 break;
-            case I::Kind::Load: case I::Kind::Store:
-                if (!abstract_value(ins.type) || ins.arguments.empty() || (!locals.contains(ins.arguments.front().index()) &&
-                    !(ins.kind==I::Kind::Load && native_fields.contains(ins.arguments.front().index()))))
+            case I::Kind::Load:
+                // A scalar read of an actual native output may be checked
+                // after observation. All nonlocal stores remain forbidden.
+                if (!abstract_value(ins.type) || ins.arguments.empty() ||
+                    (!locals.contains(ins.arguments.front().index()) && !native_fields.contains(ins.arguments.front().index()) && ins.type.pointer_depth))
+                    return unsupported_model(ins.span);
+                break;
+            case I::Kind::Store:
+                if (!abstract_value(ins.type) || ins.arguments.empty() || !locals.contains(ins.arguments.front().index()))
                     return unsupported_model(ins.span);
                 break;
             case I::Kind::Binary:
@@ -661,12 +670,19 @@ core::Result<void> ast_lowerer::lower_instance(InstanceRequest::ID request, std:
                         ins.operation != frontend::Token::Kind::punc_exclamationequal))
                     return unsupported_model(ins.span);
                 break;
-            case I::Kind::Conversion:
-                if (!abstract_value(ins.type) || !abstract_value(ins.operand_type) ||
+            case I::Kind::Conversion: {
+                // A direct scalar pointer dereference lowers through a
+                // reference designation before its separately checked Load.
+                // No other reference conversion is enabled in abstract bodies.
+                const bool scalar_designation=ins.type.pointer_depth==1 && ins.type.reference_access &&
+                    ins.operand_type.pointer_depth==1 && !ins.operand_type.reference_access &&
+                    ins.type.class_type==ins.operand_type.class_type && is_integer_type(Type{ins.type.class_type});
+                if (!scalar_designation && (!abstract_value(ins.type) || !abstract_value(ins.operand_type) ||
                     (bool(ins.type.pointer_depth) != bool(ins.operand_type.pointer_depth) &&
                         !(ins.type.pointer_depth==1 && !ins.type.reference_access && !ins.operand_type.pointer_depth &&
-                            is_integer_type(ins.operand_type)))) return unsupported_model(ins.span);
+                            is_integer_type(ins.operand_type))))) return unsupported_model(ins.span);
                 break;
+            }
             case I::Kind::AbstractMemoryAdd: case I::Kind::AbstractMemoryRemove:
                 if (ins.field_index >= program.abstract_spaces.size() ||
                     (ins.kind == I::Kind::AbstractMemoryAdd ? (ins.arguments.size() != 2 && ins.arguments.size() != 3) : ins.arguments.size() != 1))
