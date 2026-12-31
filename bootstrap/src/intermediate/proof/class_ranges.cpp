@@ -287,7 +287,7 @@ bool Engine::summarize_affine_indexed_array_loop(const Function& fn,State& state
         if (event.block==header || event.block==body_id || body_value(event.address) || body_value(event.count))
             return reject(__LINE__);
     for (const auto& event:fn.lifetime_ends)
-        if (event.block==header || event.block==body_id || body_value(event.address)) return reject(__LINE__);
+        if (event.block==header || event.block==body_id || body_value(event.address) || body_value(event.relocation_destination)) return reject(__LINE__);
     const auto integral=[&](Type type) {
         return !type.pointer_depth && !type.reference_access && integer_width(builtin(type),program.target_layout.pointer_size) &&
             !wide_integer(builtin(type),program.target_layout.pointer_size) && builtin(type)!=K::kw_bool;
