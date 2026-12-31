@@ -582,9 +582,9 @@ Value::ID ast_lowerer::register_expression_temporary(FunctionBuild& build, Type 
 core::Result<void> ast_lowerer::cleanup_expression_temporary(FunctionBuild& build,
     const FunctionBuild::ExpressionTemporary& temporary, SourceSpan span) {
     if (!temporary.active_flag) {
-        // Unlike nontrivial expression objects, scalar materializations do
-        // not require emitted destructor dispatch. The proof endpoint is
-        // conditional because short-circuiting may skip the expression.
+        // Trivial materializations and backing storage with separately
+        // registered element destruction require only a proof endpoint.
+        // Short-circuiting or a failed construction may skip the allocation.
         if (program.state_proofs) build.function.lifetime_ends.push_back({build.current_block,
             build.function.blocks.at(build.current_block.index()).instructions.size(),temporary.pointer_slot,span,
             Function::LifetimeEnd::Kind::ConditionalScope});

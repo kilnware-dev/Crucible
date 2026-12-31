@@ -591,6 +591,31 @@ Value Engine::offset(State& state, const I& ins, const Value& pointer, const Val
             return value;
         }
     }
+    if (pointer.address.kind==AddressKind::Region && !pointer.address.sum_member &&
+        !pointer.address.offset_symbol && pointer.address.offset.exact() && pointer.address.offset.low==0) {
+        const auto& source=state.regions.at(pointer.address.region);
+        if (source.parent) {
+            const auto& parent=state.regions.at(source.parent);
+            const auto* cls=program.find(parent.object_type.class_type);
+            if (structured_array(parent.object_type) && cls && same_object_type(cls->array_element,ins.operand_type)) {
+                if (parent.alive!=Liveness::Live || !range.exact() || range.low<0)
+                    fail(ins.span,"structured array offset requires a live array and a single nonnegative index");
+                const auto found=std::find_if(parent.fields.begin(),parent.fields.end(),[&](const auto& field) {
+                    return field.second==pointer.address.region;
+                });
+                if (found==parent.fields.end() || found->first>=cls->array_count ||
+                    static_cast<u64>(range.low)>=cls->array_count-found->first)
+                    fail(ins.span,"structured array offset is outside the proven array");
+                const auto target=parent.fields.find(found->first+static_cast<usize>(range.low));
+                if (target==parent.fields.end() || state.regions.at(target->second).alive!=Liveness::Live)
+                    fail(ins.span,"structured array offset requires an established live element");
+                Value value=pointer;
+                value.type=ins.type;
+                value.address={AddressKind::Region,target->second,{0,0}};
+                return state.remember(std::move(value));
+            }
+        }
+    }
     auto width = size(ins.operand_type);
     // Preserve a symbolic byte index rather than requiring enumeration of
     // runtime values. The recorded strict comparison proves its bound.
