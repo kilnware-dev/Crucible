@@ -195,6 +195,15 @@ cases = [
         'extern "C" abstract fn _set_new_mode(i32 mode) -> i32 { return _set_new_mode(mode); }\nfn main(')
         .replace('    win32::HINSTANCE instance', '    discard _set_new_mode(1);\n    win32::HINSTANCE instance')
         .replace('BODY', release), 'CRT allocator callback configuration requires a checked interference contract'),
+    ('registered-counted-wchar-tail-fill', registered_strlen.replace('BODY',
+        'mut wchar* storage=(mut wchar*)clib::_aligned_malloc(6,8); if (storage!=nullptr) { '
+        'for (usize i=0; i<3; ++i) { new wchar(void) @ (storage+i); } '
+        'clib::memset(storage,0,6); if (storage[2]!=(wchar)0) { mut i32* bad=nullptr; *bad=1; } '
+        'for (usize i=0; i<3; ++i) { discard $(storage[i]); } clib::_aligned_free(storage); } ' + release), None),
+    ('registered-counted-fill-out-of-bounds-rejected', registered_strlen.replace('BODY',
+        'wchar[1] storage; clib::memset(&storage[0],0,4); ' + release), 'CAT1010'),
+    ('registered-counted-fill-readonly-rejected', registered_strlen.replace('BODY',
+        'clib::memset((mut void*)L"abc",0,2); ' + release), 'CAT1010'),
     ('registered-pure-thread-id-query', base.replace('BODY', 'discard win32::GetCurrentThreadId(); ' + release), None),
     ('registered-pure-last-error-query', base.replace('BODY', 'discard win32::GetLastError(); ' + release), None),
     ('old-unprefixed-window-intrinsic-rejected', old_intrinsic, 'unknown compiler intrinsic'),
@@ -236,6 +245,21 @@ with tempfile.TemporaryDirectory(prefix='crucible-window-class-') as directory:
         assert (result.returncode == 0 if diagnostic is None else
                 result.returncode != 0 and diagnostic in output), (name, output)
 
+
+    # The same C symbol and ordinary native-fill claim do not independently
+    # establish non-dispatch or nonretention authority.
+    common_provider=root/'libs'/'clib'/'common.cb'
+    original=common_provider.read_text(encoding='utf-8')
+    replacement=original.replace('__abstract_require_nonretaining_fill(destination, value, size);','')
+    assert replacement!=original
+    common_provider.write_text(replacement, encoding='utf-8')
+    (root/'app.cb').write_text(registered_strlen.replace('BODY',
+        'wchar[3] storage; clib::memset(&storage[0],0,6); ' + release), encoding='utf-8')
+    result=subprocess.run([compiler,'--batch','check','cinnabar.yaml','app'],cwd=root,capture_output=True,text=True,timeout=60)
+    output=result.stdout+result.stderr
+    print('registered-same-native-fill-without-effect-rejected','exit',result.returncode,flush=True)
+    assert result.returncode!=0 and 'native operation while a window callback is retained' in output,output
+    common_provider.write_text(original,encoding='utf-8')
 
     # Existing aligned-heap allocation/removal claims by themselves do not
     # establish non-dispatch. Removing the explicit trusted default-CRT
@@ -283,6 +307,26 @@ with tempfile.TemporaryDirectory(prefix='crucible-window-class-') as directory:
     output = result.stdout + result.stderr
     print('registered-same-native-strlen-without-effect-rejected', 'exit', result.returncode, flush=True)
     assert result.returncode != 0 and 'native operation while a window callback is retained' in output, output
+
+# The producer must source-defer a wrapper whose native effect exceeds the
+# old ByteContract summary. Its actual imported source is then replayed
+# under the retained class instead of assuming any imported native binding
+# is nondispatching. This is the same shape as std::bytes::zero.
+with tempfile.TemporaryDirectory(prefix='crucible-window-fill-wrapper-') as directory:
+    root=Path(directory)
+    project=manifest.replace('  app:\n','  producer:\n    type: static\n    entry: producer.cb\n  app:\n')
+    (root/'cinnabar.yaml').write_text(project,encoding='utf-8')
+    for lib in ('windows','clib','runtime'):
+        shutil.copytree(repo/'libs'/lib,root/'libs'/lib)
+    (root/'producer.cb').write_text('include <clib>; module producer { include "fill.cb"; import "fill.cb"; }',encoding='utf-8')
+    (root/'fill.cb').write_text('import <clib>; namespace fill_demo { export fn zero(mut void* destination, usize size) { if(size==0){return;} clib::memset(destination,0,size); } }',encoding='utf-8')
+    (root/'app.cb').write_text(registered_strlen.replace('fn main(', 'include <producer>;\nimport <producer>;\nfn main(').replace('BODY',
+        'wchar[3] storage; storage[2]=(wchar)42; fill_demo::zero(&storage[0],6); if(storage[2]!=(wchar)0){mut i32* bad=nullptr;*bad=1;} ' + release),encoding='utf-8')
+    result=subprocess.run([compiler,'--batch','build','cinnabar.yaml','producer'],cwd=root,capture_output=True,text=True,timeout=60)
+    assert result.returncode==0,result.stdout+result.stderr
+    result=subprocess.run([compiler,'--batch','check','cinnabar.yaml','app'],cwd=root,capture_output=True,text=True,timeout=60)
+    print('registered-source-deferred-counted-fill-wrapper','exit',result.returncode,flush=True)
+    assert result.returncode==0,result.stdout+result.stderr
 
 # Materialization receipts preserve a private source-owned global in the
 # final executable even though its declared owner is an imported library.

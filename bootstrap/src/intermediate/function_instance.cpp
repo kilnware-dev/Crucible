@@ -363,7 +363,14 @@ core::Result<void> ast_lowerer::lower_instance(InstanceRequest::ID request, std:
                 }
             } else if (core::abstract_proof_intrinsic(operation)) {
                 valid = result == builtin_type(K::kw_void) && !declaration.c_variadic && declaration.failure_types.empty();
-                if (operation==I::AbstractObserveCopy || operation==I::AbstractObserveFill || operation==I::AbstractObserveCompare) {
+                if (operation==I::AbstractRequireNonretainingFill) {
+                    valid &= parameters.size()==3;
+                    if (valid) {
+                        const auto destination=parameters[0].type;
+                        valid = destination.pointer_depth==1 && !destination.reference_access && destination.mutable_pointee() &&
+                            builtin_kind(destination)==K::kw_void && parameters[1].type==builtin_type(K::kw_i32) && parameters[2].type==builtin_type(K::kw_usize);
+                    }
+                } else if (operation==I::AbstractObserveCopy || operation==I::AbstractObserveFill || operation==I::AbstractObserveCompare) {
                     const bool copy=operation==I::AbstractObserveCopy,fill=operation==I::AbstractObserveFill;
                     const auto writable_void=[&](Type type) {return type.pointer_depth==1 && !type.reference_access && type.mutable_pointee() && builtin_kind(type)==K::kw_void;};
                     valid &= parameters.size()==(copy?5:4);

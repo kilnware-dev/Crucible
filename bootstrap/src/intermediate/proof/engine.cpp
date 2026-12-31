@@ -1185,6 +1185,54 @@ bool Engine::exact_nonretaining_strlen(const Function& fn) const {
 // This explicit native claim is limited to the supported counted UTF-8
 // conversion ABI. No ordinary conversion or read/write marker alone can
 // authorize nonretention/non-dispatch while a WndProc is retained.
+// A trusted counted representation fill must explicitly claim that the
+// exact native operation cannot dispatch callbacks or retain its destination.
+// This effect is not represented by the existing byte-wrapper CBI summary:
+// that classifier deliberately refuses the additional claim, retaining
+// source replay instead of importing insufficient interference authority.
+bool Engine::exact_nonretaining_memset(const Function& fn) const {
+    auto name=identifiers.find(fn.name);
+    if (const auto sep=name.rfind("::");sep!=std::string_view::npos) name.remove_prefix(sep+2);
+    if (name!="memset" || !fn.external || !fn.abstract_contract || fn.function_abi!="\"C\"" || fn.c_variadic || fn.dynamic_import ||
+        (!fn.native_symbol.empty() && fn.native_symbol!=name) || fn.parameters.size()!=3 || fn.blocks.empty()) return false;
+    const auto mutable_void_pointer=[&](Type type) {
+        if (type.pointer_depth!=1 || type.reference_access || !type.mutable_pointee()) return false;
+        type.remove_pointers(); return builtin(type)==K::kw_void;
+    };
+    if (!mutable_void_pointer(fn.return_type) || !mutable_void_pointer(fn.parameters[0].type)) return false;
+    const auto value=fn.parameters[1].type,count=fn.parameters[2].type;
+    if (value.pointer_depth || value.reference_access || builtin(value)!=K::kw_i32 ||
+        count.pointer_depth || count.reference_access || builtin(count)!=K::kw_usize) return false;
+    usize stage=0;
+    std::set<usize> visited;
+    auto current=fn.blocks.front().id;
+    while (current && current.index()<fn.blocks.size() && visited.insert(current.index()).second) {
+        const auto& block=fn.blocks.at(current.index());
+        for (const auto& ins:block.instructions) {
+            if (ins.kind==I::Kind::Call) {
+                if (ins.callee==fn.id) {
+                    if (stage!=1 || !ins.result || ins.arguments.size()!=3) return false;
+                    ++stage;continue;
+                }
+                const auto* helper=program.find(ins.callee);
+                if (!helper || helper->function_abi!=core::intrinsic_binding || !ins.boolean || ins.result) return false;
+                const auto op=core::find_intrinsic(identifiers.find(helper->name));
+                if ((stage==0 && op==core::Intrinsic::AbstractRequireNonretainingFill && ins.arguments.size()==3) ||
+                    (stage==2 && op==core::Intrinsic::AbstractObserveFill && ins.arguments.size()==4)) {++stage;continue;}
+                return false;
+            }
+            switch (ins.kind) {
+                case I::Kind::Parameter: case I::Kind::Allocate: case I::Kind::Load: case I::Kind::Store:
+                case I::Kind::Conversion: case I::Kind::Integer: case I::Kind::Boolean: case I::Kind::ZeroInitialize: break;
+                default:return false;
+            }
+        }
+        if (block.terminator.kind==Term::Kind::Return) return stage==3 && block.terminator.value;
+        if (block.terminator.kind!=Term::Kind::Branch) return false;
+        current=block.terminator.target;
+    }
+    return false;
+}
 bool Engine::exact_nonretaining_utf8_conversion(const Function& fn) const {
     auto name=identifiers.find(fn.name);
     if (const auto sep=name.rfind("::");sep!=std::string_view::npos) name.remove_prefix(sep+2);
@@ -1375,7 +1423,7 @@ std::vector<Outcome> Engine::invoke(const Function& fn, State state, const std::
             }
             scalar_query=safe && observations==1 && thread_identity_claims==(name=="GetCurrentThreadId"?1:0);
         }
-        if (!exact_nonretaining_strlen(fn) && !exact_nonretaining_utf8_conversion(fn) &&
+        if (!exact_nonretaining_strlen(fn) && !exact_nonretaining_memset(fn) && !exact_nonretaining_utf8_conversion(fn) &&
             !exact_default_aligned_crt_effect(fn,false) && !exact_default_aligned_crt_effect(fn,true) &&
             (!fn.abstract_contract || fn.function_abi!="\"system\"" || !(name=="UnregisterClassW" || scalar_query) ||
              (!fn.native_symbol.empty() && fn.native_symbol!=name)))
@@ -5899,6 +5947,16 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                         auto outcomes=apply_primitive(fn,primitive,std::move(state),frame.abstract_native_arguments,frame.id,ins.span);
                         for (auto& outcome:outcomes) completed.push_back(std::move(outcome));
                         goto next_path;
+                    } else if (proof_operation==core::Intrinsic::AbstractRequireNonretainingFill) {
+                        if (!exact_nonretaining_memset(fn) || frame.abstract_observation || frame.abstract_nonretaining_fill_checked || args.size()!=3 ||
+                            frame.abstract_native_arguments.size()!=3)
+                            fail(ins.span,"nonretaining fill requires its exact ordered native observation and closed effect provider");
+                        for (usize index=0;index<args.size();++index) {
+                            const auto& original=frame.abstract_native_arguments[index];
+                            if (args[index].type!=original.type || !compare(state,K::punc_equalequal,args[index],original).value_or(false))
+                                fail(ins.span,"nonretaining fill must designate exact original native arguments");
+                        }
+                        frame.abstract_nonretaining_fill_checked=true;
                     } else if (proof_operation==core::Intrinsic::AbstractObserveCopy || proof_operation==core::Intrinsic::AbstractObserveFill ||
                         proof_operation==core::Intrinsic::AbstractObserveCompare) {
                         const bool copy=proof_operation==core::Intrinsic::AbstractObserveCopy,fill=proof_operation==core::Intrinsic::AbstractObserveFill;
@@ -5920,21 +5978,30 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                         // Reuse the checked representation transition. Its
                         // mathematically derived result restricts, but never
                         // replaces, the actual observed native result identity.
-                        Function effect=*callee;effect.return_type=args.back().type;
-                        const std::vector<Value> operands(args.begin(),args.begin()+3);
-                        guard_native_stack(ins.span);
-                        auto outcomes=apply_primitive(effect,primitive,std::move(state),operands,frame.id,ins.span);
-                        if (outcomes.size()!=1 || outcomes.front().terminated) fail(ins.span,"native representation transition must have a single returning outcome");
-                        auto outcome=std::move(outcomes.front());state=std::move(outcome.state);
+                        Value predicted_result;
+                        if (frame.abstract_nonretaining_fill_checked) {
+                            if (!fill || frame.abstract_nonretaining_fill_observed || !frame.abstract_nonretaining_fill_result)
+                                fail(ins.span,"nonretaining fill must observe its one already checked native write");
+                            predicted_result=*frame.abstract_nonretaining_fill_result;
+                            frame.abstract_nonretaining_fill_observed=true;
+                        } else {
+                            Function effect=*callee;effect.return_type=args.back().type;
+                            const std::vector<Value> operands(args.begin(),args.begin()+3);
+                            guard_native_stack(ins.span);
+                            auto outcomes=apply_primitive(effect,primitive,std::move(state),operands,frame.id,ins.span);
+                            if (outcomes.size()!=1 || outcomes.front().terminated) fail(ins.span,"native representation transition must have a single returning outcome");
+                            auto outcome=std::move(outcomes.front());state=std::move(outcome.state);
+                            predicted_result=std::move(outcome.result);
+                        }
                         const auto observed=*frame.abstract_observation;
                         if (copy || fill) {
                             // The specification guarantees the result is the
                             // original destination address; retain its actual
                             // observation symbol, binding only its provenance.
-                            auto alias=outcome.result;alias.symbol=observed.symbol;
+                            auto alias=predicted_result;alias.symbol=observed.symbol;
                             state.symbols.insert_or_assign(observed.symbol,std::move(alias));
                         } else {
-                            const auto predicted=state.interval(outcome.result);auto actual=state.interval(observed);
+                            const auto predicted=state.interval(predicted_result);auto actual=state.interval(observed);
                             if (predicted.low_known && (!actual.low_known || predicted.low>actual.low)) {actual.low=predicted.low;actual.low_known=true;}
                             if (predicted.high_known && (!actual.high_known || predicted.high<actual.high)) {actual.high=predicted.high;actual.high_known=true;}
                             if (actual.bounded() && actual.low>actual.high) fail(ins.span,"native comparison contradicts its observed outcome");
@@ -6239,8 +6306,26 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                             fail(ins.span,"aligned CRT native operation requires its explicit checked effect before observation");
                         require_default_aligned_crt_effect(state,args,frame.abstract_aligned_crt_release,ins.span);
                     }
+                    const bool nonretaining_fill=exact_nonretaining_memset(fn);
+                    if (nonretaining_fill) {
+                        if (!frame.abstract_nonretaining_fill_checked || frame.abstract_nonretaining_fill_result)
+                            fail(ins.span,"native fill requires its explicit checked effect before observation");
+                        // Perform the existing checked representation write at
+                        // the actual native observation. It proves lifetime,
+                        // writable range, permitted byte representations and
+                        // interference before this effect becomes available.
+                        // The post claim binds only the observed result; it
+                        // must never apply a duplicate write.
+                        Primitive fill_effect;fill_effect.kind=Primitive::Kind::Fill;fill_effect.address_parameter=0;
+                        fill_effect.source_parameter=1;fill_effect.extent_parameter=2;
+                        guard_native_stack(ins.span);
+                        auto outcomes=apply_primitive(fn,fill_effect,std::move(state),args,frame.id,ins.span);
+                        if (outcomes.size()!=1 || outcomes.front().terminated) fail(ins.span,"nonretaining fill must have a single checked returning state");
+                        auto outcome=std::move(outcomes.front());state=std::move(outcome.state);
+                        frame.abstract_nonretaining_fill_result=std::move(outcome.result);
+                    }
                     const bool nonretaining_aligned_crt=(exact_aligned_alloc || exact_aligned_free) && !state.native_window_classes.empty();
-                    if (!spawn_model && !frame.abstract_module_isolated && !nonretaining_strlen && !nonretaining_utf8 && !nonretaining_aligned_crt) expose_native_arguments(state,args);
+                    if (!spawn_model && !frame.abstract_module_isolated && !nonretaining_strlen && !nonretaining_utf8 && !nonretaining_aligned_crt && !nonretaining_fill) expose_native_arguments(state,args);
                     Value observed;
                     observed.type=fn.return_type;
                     observed.range=numeric_type_range(fn.return_type);
@@ -6394,6 +6479,8 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
             if (fn.abstract_contract) {
                 if (!frame.abstract_observation)
                     fail(term.span,"abstract contract returned without observing its native call");
+                if (frame.abstract_nonretaining_fill_checked && !frame.abstract_nonretaining_fill_observed)
+                    fail(term.span,"native fill returned without observing its actual checked write result");
                 if (frame.abstract_aligned_crt_checked) {
                     const auto& pointer=frame.abstract_aligned_crt_release?frame.abstract_native_arguments[0]:*frame.abstract_observation;
                     const bool null=state.observed_address_kind(pointer.address)==AddressKind::Null;

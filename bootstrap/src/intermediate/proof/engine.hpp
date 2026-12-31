@@ -305,6 +305,7 @@ private:
     void check_call_result(const Function&,Outcome&,Id frame_id);
     std::vector<Outcome> imported_scalar_call(const Function&, const ScalarContract&, State, const std::vector<Value>&, SourceSpan);
     bool exact_nonretaining_strlen(const Function&) const;
+    bool exact_nonretaining_memset(const Function&) const;
     bool exact_nonretaining_utf8_conversion(const Function&) const;
     bool exact_default_aligned_crt_effect(const Function&,bool release) const;
     bool unsupported_crt_callback_configuration(const Function&) const;
