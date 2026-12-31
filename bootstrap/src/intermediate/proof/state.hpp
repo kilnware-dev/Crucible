@@ -225,6 +225,9 @@ struct State {
         return nullptr;
     }
     Id child_first_id{}, child_context{};
+    Id current_thread_identity{}; // zero denotes the original program thread
+    std::map<Id,Id> native_thread_observations; // actual u32 result symbol -> logical thread lifetime
+
     Function::ID child_entry; // exact callback role established by spawn
     std::set<Id> child_graph_roots, child_graph_regions;
     std::set<Id> child_shared_mutex_regions;

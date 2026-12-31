@@ -61,7 +61,9 @@ enum class Intrinsic {
     AbstractWaitAddress,
     AbstractNotifyAddress,
     AssociateMutex,
-    AcquirePermission
+    AcquirePermission,
+    AbstractWaitHandle,
+    AbstractCurrentThreadId
 };
 
 inline constexpr std::string_view intrinsic_binding = "\"intrinsic\"";
@@ -125,6 +127,8 @@ inline constexpr Intrinsic find_intrinsic(std::string_view name) {
     if (name == "abstract_notify_address") return Intrinsic::AbstractNotifyAddress;
     if (name == "associate_mutex") return Intrinsic::AssociateMutex;
     if (name == "acquire_permission") return Intrinsic::AcquirePermission;
+    if (name == "abstract_wait_handle") return Intrinsic::AbstractWaitHandle;
+    if (name == "abstract_current_thread_id") return Intrinsic::AbstractCurrentThreadId;
     return Intrinsic::None;
 }
 
@@ -135,7 +139,8 @@ inline constexpr bool source_location_intrinsic(Intrinsic operation) {
 
 inline constexpr bool abstract_thread_intrinsic(Intrinsic operation) {
     return operation == Intrinsic::AbstractThreadSpawn || operation == Intrinsic::AbstractThreadJoin ||
-        operation == Intrinsic::AbstractThreadClose || operation == Intrinsic::AbstractAcquireHandle || operation == Intrinsic::AbstractReleaseHandle;
+        operation == Intrinsic::AbstractThreadClose || operation == Intrinsic::AbstractAcquireHandle || operation == Intrinsic::AbstractReleaseHandle ||
+        operation == Intrinsic::AbstractWaitHandle;
 }
 inline constexpr bool abstract_address_intrinsic(Intrinsic operation) {
     return operation == Intrinsic::AbstractWaitAddress || operation == Intrinsic::AbstractNotifyAddress;
@@ -164,7 +169,8 @@ inline constexpr bool abstract_proof_intrinsic(Intrinsic operation) {
         operation == Intrinsic::AbstractObserveTermination ||
         operation == Intrinsic::AbstractReadTerminatedElements ||
         operation == Intrinsic::AbstractRequireWritableTerminatedElements || operation == Intrinsic::AbstractObserveTerminatedMutation ||
-        abstract_address_intrinsic(operation);
+        abstract_address_intrinsic(operation) ||
+        operation == Intrinsic::AbstractCurrentThreadId;
 }
 
 inline constexpr bool source_location_text(Intrinsic operation) {

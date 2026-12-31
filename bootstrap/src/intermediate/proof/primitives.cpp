@@ -2050,9 +2050,30 @@ std::vector<Outcome> Engine::abstract_thread_call(const Function& helper,State s
             (builtin(observed.type)!=K::kw_void && !state.interval(observed).exact() &&
              !(operation==core::Intrinsic::AbstractReleaseHandle && frame.abstract_thread_guarded)))
             fail(span,"thread join or close requires checked native success and the original native handle");
-        if (operation==core::Intrinsic::AbstractThreadJoin) {
+        if (operation==core::Intrinsic::AbstractThreadJoin || operation==core::Intrinsic::AbstractWaitHandle) {
             effect.kind=Primitive::Kind::Join;effect.thread_pointer_handle=args[0].type.pointer_depth!=0;
             if (effect.thread_pointer_handle) effect.family=opaque_handle_family;
+            if (operation==core::Intrinsic::AbstractWaitHandle) {
+                const auto& address=args[0].address;
+                if (address.kind!=AddressKind::Region || address.sum_member || address.offset_symbol ||
+                    !address.offset.exact() || address.offset.low!=0)
+                    fail(span,"native wait requires an exact live opaque handle");
+                const auto& region=state.regions.at(address.region);
+                const bool owned=region.kind==RegionKind::Resource && region.family==opaque_handle_family;
+                const bool borrowed=region.kind==RegionKind::External && region.family=="native_borrowed_handle";
+                if ((!owned && !borrowed) || region.alive!=Liveness::Live || region.nullness!=Nullness::NonNull ||
+                    (region.object_type.class_type && region.object_type!=args[0].type))
+                    fail(span,"native wait requires an exact live owned or observed borrowed opaque handle");
+                if (std::none_of(state.children.begin(),state.children.end(),[&](const auto& child) {
+                    return child->handle_region==address.region;
+                })) {
+                    // A process/event/other opaque handle's signaled state
+                    // does not mint a local thread or protected capability.
+                    frame.abstract_thread_transition=true;
+                    state.effects.push_back("observe successful wait on an opaque native handle without local permission effect");
+                    return single_outcome({std::move(state),{}});
+                }
+            }
         } else {
             effect.family=opaque_handle_family;
             if (args[0].address.kind!=AddressKind::Region ||
@@ -2436,6 +2457,7 @@ std::vector<Outcome> Engine::apply_primitive(const Function& fn,const Primitive&
         // Failed creation provides no usable handle. Model its output as
         // uninitialized instead of assuming preservation of the old value.
         auto failed=state;
+        const auto child_identity=state.fresh();
         if (output_id) {
             // The native API may modify its output even on failure. Forget
             // all value/initialization evidence on that path; success only
@@ -2445,6 +2467,7 @@ std::vector<Outcome> Engine::apply_primitive(const Function& fn,const Primitive&
             output.initialized_ranges.clear();
             Value id;id.type=output_type;id.range=numeric_type_range(output_type);
             id=state.remember(std::move(id));
+            if (builtin(output_type)==K::kw_u32) state.native_thread_observations.emplace(id.symbol,child_identity);
             store(state,output_address,id,output_type,span);
         }
         Value handle;handle.type=handle_type;handle.range=numeric_type_range(handle_type);
@@ -2483,6 +2506,7 @@ std::vector<Outcome> Engine::apply_primitive(const Function& fn,const Primitive&
         // accessor guards now build independent child-local scalar regions.
         for (auto slot:program.thread_local_slots) child_state.global_slots.erase(slot);
         child_state.child_first_id=state.next_id;
+        child_state.current_thread_identity=child_identity;
         child_state.child_context=context_id;
         child_state.child_entry=entry->id;
         child_state.child_graph_roots=graph_roots;child_state.child_graph_regions=graph_regions;

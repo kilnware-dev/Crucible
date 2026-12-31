@@ -145,6 +145,17 @@ std::optional<bool> Engine::compare(const State& state, K op, const Value& a, co
         return op == K::punc_equalequal ? *equal : !*equal;
     }
     const auto x = state.interval(a), y = state.interval(b);
+    if ((op==K::punc_equalequal || op==K::punc_exclamationequal) && builtin(a.type)==K::kw_u32 && builtin(b.type)==K::kw_u32 &&
+        a.symbol && b.symbol && state.native_thread_observations.contains(a.symbol) && state.native_thread_observations.contains(b.symbol)) {
+        const auto first=state.native_thread_observations.at(a.symbol),second=state.native_thread_observations.at(b.symbol);
+        if (first==second) return op==K::punc_equalequal;
+        // The original program thread is alive throughout child creation
+        // and callback execution. Sibling numeric IDs can be reused after
+        // termination before their handle is joined, so don't claim those
+        // are always distinct.
+        if (!first || !second) return op==K::punc_exclamationequal;
+    }
+
     if (a.symbol && a.symbol==b.symbol && integer_width(builtin(a.type),program.target_layout.pointer_size)) {
         if (op==K::punc_equalequal || op==K::punc_lchevron_equal || op==K::punc_rchevron_equal) return true;
         if (op==K::punc_exclamationequal || op==K::punc_lchevron || op==K::punc_rchevron) return false;
