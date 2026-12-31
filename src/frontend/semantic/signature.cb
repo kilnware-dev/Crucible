@@ -73,6 +73,11 @@ namespace frontend {
                     return state.fail(semantic_error_kind::duplicate_definition, declaration,
                         semantic_type::unknown, semantic_type::unknown, earlier.declaration);
                 }
+                if (state.source_file(earlier.declaration) != state.source_file(declaration)) {
+                    // Cross-file prototype/definition visibility needs a
+                    // declaration-site set, not just the current body node.
+                    return state.omit(unsupported_semantics_kind::prototype, declaration);
+                }
                 // The subset does not decide differing by-value qualifiers
                 // across declarations. Do not silently coalesce them.
                 if (!same_qualifiers) { return state.omit(unsupported_semantics_kind::qualifier, declaration); }

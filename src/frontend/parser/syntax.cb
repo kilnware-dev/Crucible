@@ -130,6 +130,30 @@ namespace frontend {
             -> void | std::allocation_failure | std::overflow {
             return @this.files.push_back(parsed_file(root, first_token, end_token));
         }
+        // A resolver binds file directives only after the registration
+        // closure has been discovered. The original directive remains in
+        // the syntax tree; an import does not introduce another source.
+        fn bind_directive(mut this, syntax_node_id directive, source_file_id target)
+            -> bool | std::allocation_failure | std::overflow {
+            if (!directive.valid() || directive.value() > this.nodes.size()
+                || !target.valid() || target.value() > this.files.size()) { return false; }
+            syntax_node& item = this.nodes.data()[directive.value() - 1];
+            if (item.kind != syntax_kind::source_registration && item.kind != syntax_kind::symbol_import) { return false; }
+            if (!item.first_child.valid()) { return false; }
+            syntax_node& operand = this.nodes.data()[item.first_child.value() - 1];
+            if (operand.kind != syntax_kind::literal || this.tokens.data()[operand.payload - 1].kind != token_kind::string_literal) { return false; }
+            if (directive.value() > this.directive_targets.size()) { @this.directive_targets.resize(directive.value()) ?? void; }
+            source_file_id previous = this.directive_targets.data()[directive.value() - 1];
+            if (previous.valid()) { return previous == target; }
+            @this.directive_targets.data()[directive.value() - 1] = target;
+            return true;
+        }
+
+        fn directive_target(this, syntax_node_id directive) -> source_file_id {
+            if (!directive.valid() || directive.value() > this.directive_targets.size()) { return source_file_id(); }
+            return this.directive_targets.data()[directive.value() - 1];
+        }
+
         fn size(this) -> usize { return this.nodes.size(); }
         fn data(this) -> syntax_node* { return this.nodes.data(); }
 
@@ -197,5 +221,6 @@ namespace frontend {
         token_buffer tokens;
         std::vector<syntax_node> nodes;
         std::vector<parsed_file> files;
+        std::vector<source_file_id> directive_targets;
     }
 }

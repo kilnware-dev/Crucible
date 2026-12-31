@@ -363,3 +363,75 @@ fn source_arena_identity() -> void ! assert_failure {
         && grown_tokens[grown[0].first_token + 1].symbol == grown_tokens[grown[129].first_token + 1].symbol
         && grown_tokens[grown[129].first_token].file.value() == 130);
 }
+
+enum class source_graph_result : u08 {
+    accepted, unknown, ambiguous, missing_registration, unsupported_prototype, unexpected
+}
+
+fn check_graph(std::string_view entry, std::string_view second, std::string_view third) -> source_graph_result {
+    frontend::parsed_source tree;
+    frontend::parse_file(@tree, entry) ?? { case frontend::source_file_id: yield; default: return source_graph_result::unexpected; };
+    frontend::parse_file(@tree, second) ?? { case frontend::source_file_id: yield; default: return source_graph_result::unexpected; };
+    if (!third.empty()) {
+        frontend::parse_file(@tree, third) ?? { case frontend::source_file_id: yield; default: return source_graph_result::unexpected; };
+    }
+    for (usize index = 0; index < tree.file_count(); ++index) {
+        frontend::syntax_node_id root = tree.file_data()[index].root;
+        frontend::syntax_node_id node = tree.data()[root.value() - 1].first_child;
+        while (node.valid()) {
+            frontend::syntax_node& item = tree.data()[node.value() - 1];
+            if (item.kind == frontend::syntax_kind::source_registration || item.kind == frontend::syntax_kind::symbol_import) {
+                frontend::syntax_node& literal = tree.data()[item.first_child.value() - 1];
+                std::string_view path = tree.spelling(tree.token_data()[literal.payload - 1].symbol);
+                frontend::source_file_id target;
+                if (path.equals("\"first.cb\"")) { target = frontend::source_file_id(1); }
+                else if (path.equals("\"second.cb\"")) { target = frontend::source_file_id(2); }
+                else if (path.equals("\"third.cb\"")) { target = frontend::source_file_id(3); }
+                bool bound = @tree.bind_directive(node, target) ?? {
+                    case bool value: yield value;
+                    default: return source_graph_result::unexpected;
+                };
+                if (!bound) { return source_graph_result::unexpected; }
+            }
+            node = item.next_sibling;
+        }
+    }
+    frontend::check_parsed($tree) ?? {
+        case frontend::checked_program: return source_graph_result::accepted;
+        case frontend::semantic_error failure:
+            if (failure.reason == frontend::semantic_error_kind::unknown_name) { return source_graph_result::unknown; }
+            if (failure.reason == frontend::semantic_error_kind::ambiguous_overload) { return source_graph_result::ambiguous; }
+            return source_graph_result::unexpected;
+        case frontend::unsupported_semantics failure:
+            if (failure.reason == frontend::unsupported_semantics_kind::dependency) { return source_graph_result::missing_registration; }
+            if (failure.reason == frontend::unsupported_semantics_kind::prototype) { return source_graph_result::unsupported_prototype; }
+            return source_graph_result::unexpected;
+        default: return source_graph_result::unexpected;
+    };
+}
+
+#[ "test" ]
+fn source_registration_and_visibility() -> void ! assert_failure {
+    exec assert(check_graph("include \"second.cb\"; import \"second.cb\"; fn main(i32 argc, char** argv) -> i32 { return f(1); }",
+        "fn f(i16 value) -> i32 { return 1; } export fn f(i32 value) -> i32 { return 42; }", "") == source_graph_result::accepted);
+    exec assert(check_graph("include \"second.cb\"; fn main(i32 argc, char** argv) -> i32 { return f(1); }",
+        "export fn f(i32 value) -> i32 { return 42; }", "") == source_graph_result::unknown);
+    exec assert(check_graph("import \"second.cb\"; fn main(i32 argc, char** argv) -> i32 { return f(1); }",
+        "export fn f(i32 value) -> i32 { return 42; }", "") == source_graph_result::missing_registration);
+    exec assert(check_graph("include \"second.cb\"; fn main(i32 argc, char** argv) -> i32 { return f(1); } import \"second.cb\";",
+        "export fn f(i32 value) -> i32 { return 42; }", "") == source_graph_result::unknown);
+    exec assert(check_graph("include \"second.cb\"; import \"second.cb\"; fn main(i32 argc, char** argv) -> i32 { return f(1); }",
+        "export fn f(i16 value) -> i32 { return 1; } export fn f(i32 value) -> i32 { return 42; }", "") == source_graph_result::ambiguous);
+    exec assert(check_graph("include \"second.cb\"; import \"second.cb\"; fn main(i32 argc, char** argv) -> i32 { return f(1); }",
+        "include \"third.cb\"; export import \"third.cb\";", "export fn f(i32 value) -> i32 { return 42; }") == source_graph_result::accepted);
+    exec assert(check_graph("include \"second.cb\"; import \"second.cb\"; fn main(i32 argc, char** argv) -> i32 { return f(1); }",
+        "include \"third.cb\"; import \"third.cb\";", "export fn f(i32 value) -> i32 { return 42; }") == source_graph_result::unknown);
+    exec assert(check_graph("include \"second.cb\"; import \"second.cb\"; fn main(i32 argc, char** argv) -> i32 { return f(1); }",
+        "include \"third.cb\"; export import \"third.cb\";", "export import \"second.cb\"; export fn f(i32 value) -> i32 { return 42; }") == source_graph_result::accepted);
+    exec assert(check_graph("include \"second.cb\"; include \"third.cb\"; import \"second.cb\"; import \"third.cb\"; fn main(i32 argc, char** argv) -> i32 { return f(1); }",
+        "export fn f(i32 value) -> i32 { return g(value); }", "export fn g(i32 value) -> i32 { return 42; }") == source_graph_result::unknown);
+    exec assert(check_graph("include \"second.cb\"; include \"third.cb\"; import \"second.cb\"; fn main(i32 argc, char** argv) -> i32 { return f(1); }",
+        "import \"third.cb\"; export fn f(i32 value) -> i32 { return g(value); }", "export fn g(i32 value) -> i32 { return 42; }") == source_graph_result::accepted);
+    exec assert(check_graph("include \"second.cb\"; fn f(i32 value) -> i32; fn main(i32 argc, char** argv) -> i32 { return f(1); }",
+        "export fn f(i32 value) -> i32 { return 42; }", "") == source_graph_result::unsupported_prototype);
+}

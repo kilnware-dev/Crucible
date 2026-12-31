@@ -20,6 +20,77 @@ namespace frontend {
         std::vector<semantic_binding_id> active;
         semantic_namespace_id scope;
 
+        std::vector<usize> visible_files;
+        std::vector<source_file_id> visibility_queue;
+        source_file_id visibility_source;
+        usize visibility_generation;
+        usize visibility_prefix;
+
+        fn source_file(this, syntax_node_id id) -> source_file_id {
+            return this.program->syntax().token_data()[this.node(id).begin].file;
+        }
+
+        fn initialize_visibility(mut this) -> check_status {
+            @this.visible_files.resize(this.program->syntax().file_count()) ?? void;
+        }
+
+        fn prepare_visibility(mut this, syntax_node_id declaration) -> check_status {
+            source_file_id file = this.source_file(declaration);
+            usize offset = this.extent(declaration).offset;
+            usize head = this.program->dependency_head(file, false);
+            // The import set changes only when crossing a top-level
+            // directive. Reuse the closure for all functions in that range.
+            usize prefix = 0;
+            usize edge_index = head;
+            while (edge_index != 0) {
+                source_dependency& edge = this.program->dependency_data()[edge_index - 1];
+                if (edge.offset <= offset) { prefix = edge_index; break; }
+                edge_index = edge.next;
+            }
+            if (this.visibility_generation != 0 && this.visibility_source == file && this.visibility_prefix == prefix) { return; }
+            this.visibility_source = file;
+            this.visibility_prefix = prefix;
+            ++this.visibility_generation;
+            usize generation = this.visibility_generation;
+            while (!this.visibility_queue.empty()) { @this.visibility_queue.pop_back(); }
+            edge_index = prefix;
+            while (edge_index != 0) {
+                source_dependency& edge = this.program->dependency_data()[edge_index - 1];
+                @this.enqueue_visible(edge.target, generation) ?? void;
+                edge_index = edge.next;
+            }
+            for (usize index = 0; index < this.visibility_queue.size(); ++index) {
+                source_file_id imported = this.visibility_queue.data()[index];
+                edge_index = this.program->dependency_head(imported, false);
+                while (edge_index != 0) {
+                    source_dependency& edge = this.program->dependency_data()[edge_index - 1];
+                    if (edge.exported) { @this.enqueue_visible(edge.target, generation) ?? void; }
+                    edge_index = edge.next;
+                }
+            }
+        }
+
+        fn enqueue_visible(mut this, source_file_id file, usize generation) -> check_status {
+            if (this.visible_files.data()[file.value() - 1] == generation) { return; }
+            @this.visible_files.data()[file.value() - 1] = generation;
+            @this.visibility_queue.push_back(file) ?? void;
+        }
+
+        fn function_visible(this, semantic_function_id function) -> bool {
+            function_semantics& candidate = this.program->function_data()[function.value() - 1];
+            source_file_id file = this.source_file(candidate.declaration);
+            return file == this.visibility_source
+                || (candidate.exported && this.visible_files.data()[file.value() - 1] == this.visibility_generation);
+        }
+
+        fn visible_group(this, semantic_namespace_id scope, identifier<usize> name) -> semantic_function_id {
+            semantic_function_id current = this.lookup_function_in(scope, name);
+            while (current.valid() && !this.function_visible(current)) {
+                current = this.program->function_data()[current.value() - 1].next_overload;
+            }
+            return current;
+        }
+
         fn node(this, syntax_node_id id) -> syntax_node& {
             return this.program->syntax().data()[id.value() - 1];
         }
@@ -242,7 +313,7 @@ namespace frontend {
         fn lookup_function(this, identifier<usize> name_symbol) -> semantic_function_id {
             semantic_namespace_id current = this.scope;
             while (current.valid()) {
-                semantic_function_id found = this.lookup_function_in(current, name_symbol);
+                semantic_function_id found = this.visible_group(current, name_symbol);
                 if (found.valid()) { return found; }
                 // A namespace with the same spelling hides an enclosing
                 // function, even though it cannot itself be called.
@@ -251,7 +322,7 @@ namespace frontend {
                 }
                 current = this.enclosing_namespace(current);
             }
-            return this.lookup_function_in(current, name_symbol);
+            return this.visible_group(current, name_symbol);
         }
 
         fn lookup_binding(this, identifier<usize> name_symbol) -> semantic_binding_id {

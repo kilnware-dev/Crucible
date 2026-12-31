@@ -14,6 +14,50 @@ import "frontend/semantic/signature.cb";
 import "frontend/semantic/statement.cb";
 
 namespace frontend {
+    // File identities have already been resolved by the source provider.
+    // Validate the registration closure before any import is used.
+    fn validate_dependencies(mut semantic_checker& state) -> check_status {
+        usize count = state.program->syntax().file_count();
+        for (usize index = 0; index < count; ++index) {
+            syntax_node_id root = state.program->syntax().file_data()[index].root;
+            syntax_node_id current = state.child(root, 0);
+            while (current.valid()) {
+                syntax_kind kind = state.node(current).kind;
+                if (kind == syntax_kind::source_registration || kind == syntax_kind::symbol_import) {
+                    source_file_id target = state.program->syntax().directive_target(current);
+                    if (!target.valid() || target.value() > count) {
+                        return state.omit(unsupported_semantics_kind::dependency, current);
+                    }
+                    @state.program->add_dependency(source_file_id(index + 1), target, state.extent(current).offset,
+                        kind == syntax_kind::source_registration, state.node(current).exported) ?? void;
+                }
+                current = state.next(current);
+            }
+        }
+        // Only include edges register files. Imports never create a file.
+        std::vector<bool> reached;
+        @reached.resize(count) ?? void;
+        std::vector<source_file_id> pending;
+        @pending.push_back(source_file_id(1)) ?? void;
+        @reached.data()[0] = true;
+        for (usize index = 0; index < pending.size(); ++index) {
+            source_file_id file = pending.data()[index];
+            usize edge_index = state.program->dependency_head(file, true);
+            while (edge_index != 0) {
+                source_dependency& edge = state.program->dependency_data()[edge_index - 1];
+                usize target = edge.target.value() - 1;
+                if (!reached.data()[target]) {
+                    @reached.data()[target] = true;
+                    @pending.push_back(edge.target) ?? void;
+                }
+                edge_index = edge.next;
+            }
+        }
+        for (usize index = 0; index < count; ++index) {
+            if (!reached.data()[index]) { return state.omit(unsupported_semantics_kind::dependency, state.program->syntax().file_data()[index].root); }
+        }
+    }
+
     // Register the namespace graph before function signatures so reopening
     // and later declarations share one identity independent of source order.
     fn register_namespaces(mut semantic_checker& state, syntax_node_id parent,
@@ -23,7 +67,9 @@ namespace frontend {
         if (state.node(parent).kind == syntax_kind::namespace_declaration) { current = state.next(current); }
         while (current.valid()) {
             if (state.node(current).kind == syntax_kind::namespace_declaration) {
-                if (state.node(current).exported) { return state.omit(unsupported_semantics_kind::namespace_scope, current); }
+                if (state.node(current).exported || state.program->syntax().file_count() > 1) {
+                    return state.omit(unsupported_semantics_kind::namespace_scope, current);
+                }
                 semantic_namespace_id owner = @state.namespace_path(scope, state.child(current, 0)) ?? semantic_namespace_id;
                 register_namespaces(@state, current, owner, depth + 1) ?? void;
             }
@@ -41,7 +87,9 @@ namespace frontend {
             if (kind == syntax_kind::function) {
                 check_signature(@state, current, scope) ?? void;
             } else if (kind == syntax_kind::source_registration || kind == syntax_kind::symbol_import) {
-                return state.omit(unsupported_semantics_kind::dependency, current);
+                if (depth != 0 || !state.program->syntax().directive_target(current).valid()) {
+                    return state.omit(unsupported_semantics_kind::dependency, current);
+                }
             } else if (kind == syntax_kind::namespace_declaration) {
                 semantic_namespace_id owner = state.declared_namespace(scope, state.child(current, 0));
                 if (!owner.valid()) { return state.omit(unsupported_semantics_kind::namespace_scope, current); }
@@ -58,13 +106,17 @@ namespace frontend {
         if (!root.valid()) {
             return unsupported_semantics(unsupported_semantics_kind::dependency, root, 0, 0, source_file_id());
         }
-        if (state.program->syntax().file_count() > 1) {
-            // Multi-source parsing must not silently skip unbound source files.
-            return state.omit(unsupported_semantics_kind::dependency, root);
-        }
         @state.program->prepare() ?? void;
-        register_namespaces(@state, root, semantic_namespace_id(), 0) ?? void;
-        check_declarations(@state, root, semantic_namespace_id(), 0) ?? void;
+        validate_dependencies(@state) ?? void;
+        @state.initialize_visibility() ?? void;
+        for (usize index = 0; index < state.program->syntax().file_count(); ++index) {
+            syntax_node_id file_root = state.program->syntax().file_data()[index].root;
+            register_namespaces(@state, file_root, semantic_namespace_id(), 0) ?? void;
+        }
+        for (usize index = 0; index < state.program->syntax().file_count(); ++index) {
+            syntax_node_id file_root = state.program->syntax().file_data()[index].root;
+            check_declarations(@state, file_root, semantic_namespace_id(), 0) ?? void;
+        }
         check_entry(state, root) ?? void;
         for (usize index = 0; index < state.program->function_count(); ++index) {
             check_function(@state, semantic_function_id(index + 1)) ?? void;
@@ -79,6 +131,17 @@ namespace frontend {
         | std::allocation_failure
         | std::overflow {
         parsed_source parsed = parse(source) ?? parsed_source;
+        check_parsed($parsed) ?? {
+            case checked_program result: return $result;
+            default failure: return $failure;
+        };
+    }
+
+    export fn check_parsed(parsed_source parsed) -> checked_program
+        | semantic_error
+        | unsupported_semantics
+        | std::allocation_failure
+        | std::overflow {
         checked_program result = checked_program($parsed);
         semantic_checker checker(&result);
         check_run(@checker) ?? void;
