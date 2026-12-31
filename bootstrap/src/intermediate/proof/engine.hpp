@@ -132,6 +132,13 @@ class Engine {
     std::map<usize, Primitive> primitives;
     struct RetryTrace { std::vector<Id> loads, waits; };
     RetryTrace* retry_trace{}; // actual read-only retry observations, scoped to proof replay
+    // Scoped to one speculative ordinary source receiver-call step.
+    // No external call or untracked mutation can participate.
+    struct ReceiverTrace {
+        Id receiver{}, length{}, capacity{}, data{}, backing{}, rank{}, first_new_id{};
+        usize length_writes{}, byte_writes{};
+    };
+    ReceiverTrace* receiver_trace{};
     // Reusable, compiler-verified value transitions remain process-local.
     // Neither external contracts nor caller memory participate in these keys.
     using IntegerBits = std::array<u64,2>;

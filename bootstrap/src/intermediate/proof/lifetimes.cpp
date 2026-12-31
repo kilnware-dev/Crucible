@@ -369,6 +369,7 @@ void Engine::typed_prefix_transition(State& state,const Value& pointer,const Val
 }
 
 void Engine::lifetime_transition(State& state, Frame& frame, const Function::LifetimeTransition& event) {
+    if (receiver_trace) fail(event.span,"receiver induction cannot change an element or backing lifetime");
     std::optional<Value> range_count;
     if (event.count) {
         auto count=lookup(frame,event.count);

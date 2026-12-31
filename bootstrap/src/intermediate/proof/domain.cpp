@@ -788,6 +788,21 @@ void Engine::access(State& state, const Value& designation, Type type, bool writ
 }
 
 Value Engine::load(State& state, const Value& pointer, Type type, SourceSpan span, AccessMode mode) {
+    if (receiver_trace) {
+        const auto& address=pointer.address;
+        const auto& trace=*receiver_trace;
+        const auto found=address.kind==AddressKind::Region?state.regions.find(address.region):state.regions.end();
+        if (found==state.regions.end() || address.sum_member ||
+            (mode!=AccessMode::Ordinary && mode!=AccessMode::Binding))
+            fail(span,"receiver induction has an untracked or nonordinary read designation");
+        const auto& region=found->second;
+        const bool local=address.region>=trace.first_new_id && region.kind==RegionKind::Stack &&
+            !region.parent && !region.backing && !region.placement_object;
+        if (!local && address.region!=trace.length && address.region!=trace.capacity &&
+            address.region!=trace.data && address.region!=trace.backing)
+            fail(span,"receiver induction has an unrelated observable read");
+    }
+
     if (pointer.address.kind==AddressKind::Region) thread_access(state,pointer.address.region,false,span,false,mode);
     if (pointer.address.sum_member) {
         access(state,pointer,type,false,span,mode);
@@ -1005,6 +1020,29 @@ Value Engine::load(State& state, const Value& pointer, Type type, SourceSpan spa
 }
 
 void Engine::store(State& state, const Value& pointer, const Value& value, Type type, SourceSpan span, AccessMode mode) {
+    if (receiver_trace) {
+        const auto& address=pointer.address;
+        auto& trace=*receiver_trace;
+        const auto found=address.kind==AddressKind::Region?state.regions.find(address.region):state.regions.end();
+        if (found==state.regions.end() || address.sum_member || mode!=AccessMode::Ordinary)
+            fail(span,"receiver induction has an untracked or nonordinary write");
+        const auto& region=found->second;
+        const bool local=address.region>=trace.first_new_id && region.kind==RegionKind::Stack &&
+            !region.parent && !region.backing && !region.placement_object && !region.native_exposed;
+        if (!local) {
+            if (address.region==trace.length && !address.offset_symbol &&
+                address.offset.exact() && address.offset.low==0 && same_object_type(type,region.object_type)) {
+                if (++trace.length_writes!=1) fail(span,"receiver induction changes its length more than once");
+            } else if (address.region==trace.backing && !type.pointer_depth && builtin(type)==K::kw_u08 &&
+                region.declared_bytes) {
+                const auto actual=affine_interval(state,address.offset,address.offset_symbol);
+                const auto rank=affine_symbol(state,trace.rank);
+                if (!actual || !rank || !affine_equal(state,*actual,*rank) || ++trace.byte_writes!=1)
+                    fail(span,"receiver induction requires exactly one actual byte initialization at its current length");
+            } else fail(span,"receiver induction has an unrelated observable write");
+        }
+    }
+
     if (pointer.address.kind==AddressKind::Region) {
         thread_access(state,pointer.address.region,true,span,false,mode);
         if (!state.mutexes.empty()) {

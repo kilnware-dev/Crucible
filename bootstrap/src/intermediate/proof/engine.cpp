@@ -2283,6 +2283,11 @@ std::vector<Outcome> Engine::apply_linear_summary(const Function& fn,const Linea
 }
 
 std::vector<Outcome> Engine::call(const Function& fn, State state, const std::vector<Value>& args, Id caller, SourceSpan span) {
+    if (receiver_trace && (fn.external || fn.native_extern || fn.abstract_contract ||
+        !fn.function_abi.empty() || fn.inline_imported || fn.program_lifetime_helper ||
+        primitives.contains(fn.id.index())))
+        fail(span,"receiver induction cannot execute an opaque or native transition");
+
     guard_native_stack(span);
     auto* call_stats=profile?profile->callee(fn.id,identifiers.find(fn.name)):nullptr;
     if (call_stats) ++call_stats->dispatches;
@@ -2298,7 +2303,7 @@ std::vector<Outcome> Engine::call(const Function& fn, State state, const std::ve
         for (usize index=0;index<args.size();++index)
             if (auto witness=index_witness(state,args[index])) entry_indices.emplace_back(index,std::move(*witness));
     try {
-        if (auto reused=reuse_scalar_summary(fn,state,args,span)) {
+        if (!receiver_trace) if (auto reused=reuse_scalar_summary(fn,state,args,span)) {
             if (call_stats) ++call_stats->scalar_summary_returns;
             return std::move(*reused);
         }
@@ -2316,7 +2321,7 @@ std::vector<Outcome> Engine::call(const Function& fn, State state, const std::ve
         // Keep the surrounding caller's invalidation diagnostics. The
         // source-only byte plan is sequential; contexts outside this first
         // slice continue through ordinary interpretation.
-        const auto* bytes=(!state.has_children() && !state.child_first_id && state.mutexes.empty() &&
+        const auto* bytes=(!receiver_trace && !state.has_children() && !state.child_first_id && state.mutexes.empty() &&
             state.held_mutexes.empty() && state.pending_mutex_acquires.empty() &&
             state.borrowed_native_regions.empty() && state.pending_relinquish.empty() &&
             state.loop_read_bounds.empty() && !scalar_partition_probe_depth)
@@ -2776,7 +2781,7 @@ bool Engine::summarize_readonly_retry_loop(const Function& fn,State& state,Frame
 // sleep claim can admit its checked single native observation into induction.
 bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,Function::BasicBlock::ID& block_id,std::vector<LoopExit>& side_exits,bool early,bool recursive_arithmetic,bool allow_uniform_fill,bool* attempted_fill) {
     if (attempted_fill) *attempted_fill=false;
-    if (!state.abstract_fields.empty() || !state.abstract_distinct.empty()) return false;
+    if (receiver_trace || !state.abstract_fields.empty() || !state.abstract_distinct.empty()) return false;
     using Block=Function::BasicBlock::ID;
     if (state.has_children() || state.child_first_id || !state.mutexes.empty()) return false;
     const auto header=block_id;
@@ -3139,6 +3144,8 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
     std::map<const I*,Id> prefix_stores;
     std::set<Id> prefix_writes;
     bool has_nonlocal_call=false;
+    usize nonlocal_calls=0;
+    const I* receiver_call=nullptr;
 
     // A provider can explicitly claim that a void, nonalertable native sleep
     // of one u32 duration performs no callback dispatch and no mutation of
@@ -3338,9 +3345,31 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
                 // Keep the scratch write slice closed to native effects and
                 // to helper-summarized calls other than proven local/read-only
                 // source transitions.
-                if (callee->external || (linear && linear->thread_transition) || (!closed && !read_only)) has_nonlocal_call=true;
+                if (callee->external || (linear && linear->thread_transition) || (!closed && !read_only)) {
+                    has_nonlocal_call=true;++nonlocal_calls;
+                }
                 if (!closed && !read_only && (is_header || (!trusted && !readonly_helper(*callee) &&
-                    !native_sleep_observation(*callee)))) return false;
+                    !native_sleep_observation(*callee)))) {
+                    // A single actual ordinary receiver step can be checked
+                    // against a coupled length/backing invariant below. Its
+                    // potentially allocating branch is not assumed safe:
+                    // the scoped execution trace must prove it unreachable.
+                    if (is_header || receiver_call || callee->external || callee->native_extern ||
+                        callee->abstract_contract || callee->inline_imported || !callee->function_abi.empty() ||
+                        callee->program_lifetime_helper || callee->readonly_receiver ||
+                        callee->parameters.empty() || ins.arguments.size()!=callee->parameters.size() ||
+                        identifiers.find(callee->parameters.front().name)!="this" ||
+                        callee->parameters.front().type.pointer_depth!=1 ||
+                        callee->parameters.front().type.reference_access==3 ||
+                        (builtin(callee->return_type)!=K::kw_bool && builtin(callee->return_type)!=K::kw_void) ||
+                        std::any_of(callee->parameters.begin()+1,callee->parameters.end(),[&](const auto& parameter){
+                            return !integer(parameter.type);
+                        })) return false;
+                    auto receiver=callee->parameters.front().type;
+                    receiver.remove_pointers();receiver.reference_access=0;
+                    if (!record(receiver)) return false;
+                    receiver_call=&ins;
+                }
                 for (const auto& p:callee->parameters) if (!scalar(p.type)) return false;
                 break;
             }
@@ -3362,6 +3391,140 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
         }) || std::any_of(body->begin(),body->end(),[&](Block block){
             return fn.blocks.at(block.index()).terminator.kind!=Term::Kind::Branch;
         }))) return false;
+    struct CoupledReceiver {
+        Id receiver{}, length{}, capacity{}, data{}, backing{}, rank{};
+        Value capacity_value;
+        AffineBound capacity_bound;
+        Interval capacity_range;
+    };
+    std::optional<CoupledReceiver> coupled;
+    if (receiver_call) {
+        if (recursive_arithmetic || nonlocal_calls!=1 || !prefix_writes.empty() || carried.size()!=1 ||
+            !state.pending_relinquish.empty() || !state.native_scalar_resources.empty() ||
+            !state.borrowed_native_regions.empty() || !state.held_mutexes.empty() ||
+            !state.pending_mutex_acquires.empty() || std::any_of(body->begin(),body->end(),[&](Block block){
+                return fn.blocks.at(block.index()).terminator.kind!=Term::Kind::Branch;
+            })) return false;
+        const auto rank=carried.begin()->first;
+        const auto& counter=state.regions.at(rank).cells.at(0).value;
+        const auto index=state.interval(counter);
+        if (!index.exact() || index.low<0 || index.low>4096 ||
+            carried.begin()->second.stores.size()!=1 ||
+            state.regions.at(rank).owner_frame!=frame.id || state.regions.at(rank).storage_frame!=frame.id)
+            return false;
+        const auto candidate=frame.values.find(receiver_call->arguments.front().index());
+        if (candidate==frame.values.end()) return false;
+        const auto& receiver_address=candidate->second.address;
+        if (receiver_address.kind!=AddressKind::Region || receiver_address.sum_member || receiver_address.offset_symbol ||
+            !receiver_address.offset.exact() || receiver_address.offset.low!=0) return false;
+        const auto receiver=receiver_address.region;
+        const auto& root=state.regions.at(receiver);
+        const auto* cls=program.find(root.object_type.class_type);
+        if (!cls || !record(root.object_type) || root.kind!=RegionKind::Stack || root.owner_frame!=frame.id ||
+            root.storage_frame!=frame.id || root.alive!=Liveness::Live || root.nullness!=Nullness::NonNull ||
+            root.read_only || root.native_exposed || root.parent || root.backing || root.placement_object ||
+            root.occupant || root.storage_ended || root.discarded_range || root.has_objects() ||
+            !root.cells.empty() || !root.symbolic_cells.empty() || !root.possible_releases.empty()) return false;
+        std::optional<Id> data,backing;
+        // Discover the actual unique field carrying a reserved byte range.
+        // Names and container/library identities do not participate.
+        for (const auto& [slot,id]:root.fields) {
+            if (slot>=cls->fields.size()) return false;
+            const auto& field=state.regions.at(id);
+            if (field.parent!=receiver || field.owner_frame!=root.owner_frame ||
+                field.alive!=Liveness::Live || field.storage_ended || field.discarded_range ||
+                field.native_exposed || field.read_only || field.backing || field.placement_object ||
+                field.occupant || field.has_objects() || field.cells.size()!=1 || !field.cells.contains(0) ||
+                !same_object_type(cls->fields[slot].type,field.object_type) ||
+                !field.symbolic_cells.empty() || !field.possible_releases.empty()) return false;
+            const auto& base=field.cells.at(0).value;
+            auto pointee=base.type;
+            if (pointee.pointer_depth) pointee.remove_pointers();
+            pointee.reference_access=0;
+            if (base.type.pointer_depth!=1 || builtin(pointee)!=K::kw_u08 ||
+                base.address.kind!=AddressKind::Region || base.address.sum_member || base.address.offset_symbol ||
+                !base.address.offset.exact() || base.address.offset.low!=0) continue;
+            const auto& region=state.regions.at(base.address.region);
+            if (region.kind!=RegionKind::Resource || region.parameter || region.family.empty() || !region.declared_bytes || region.owner_frame!=root.owner_frame ||
+                region.alive!=Liveness::Live || region.nullness!=Nullness::NonNull || region.read_only ||
+                !region.readable || region.native_exposed || region.native_module_lease || region.foreign_consumed ||
+                region.borrowed_value || region.initialization_forgotten || region.storage_ended ||
+                region.discarded_range || region.parent || region.backing || region.placement_object ||
+                region.occupant || region.has_objects() || !region.scalar_lifetimes.empty() ||
+                !region.ended_objects.empty() || !region.object_regions.empty() ||
+                !region.retired_prefixes.empty() || region.retired_typed_prefix ||
+                !region.possible_releases.empty()) continue;
+            if (data) return false;
+            data=id;backing=base.address.region;
+        }
+        if (!data || !backing) return false;
+        const auto& bytes=state.regions.at(*backing);
+        const auto extent=affine_interval(state,state.extent(bytes),bytes.extent_symbol);
+        if (!extent || !bytes.extent_symbol) return false;
+        std::optional<Id> capacity;
+        Value capacity_value;
+        // Prefer the actual extent symbol. A coincidentally equal length
+        // or sibling value cannot stand in for the reserve capacity.
+        for (const auto& [slot,id]:root.fields) {
+            const auto& value=state.regions.at(id).cells.at(0).value;
+            if (same_object_type(value.type,counter.type) && value.symbol==bytes.extent_symbol) {
+                if (capacity) return false;
+                capacity=id;capacity_value=value;
+            }
+        }
+        if (!capacity) {
+            for (const auto& [slot,id]:root.fields) {
+                const auto& value=state.regions.at(id).cells.at(0).value;
+                if (!same_object_type(value.type,counter.type) || !value.symbol) continue;
+                const auto bound=affine_value(state,value);
+                if (bound && affine_equal(state,*bound,*extent)) {
+                    if (capacity) return false;
+                    capacity=id;capacity_value=value;
+                }
+            }
+        }
+        if (!capacity || !capacity_value.symbol) return false;
+        const auto limit=affine_value(state,capacity_value);
+        const auto limit_range=state.interval(capacity_value);
+        const auto current=affine_value(state,counter);
+        if (!limit || !current || !limit_range.bounded() || limit_range.low<0 || limit_range.high>4096 ||
+            !affine_equal(state,*limit,*extent) || !affine_order(state,{},*current) ||
+            !affine_order(state,*current,*limit)) return false;
+        std::optional<Id> length;
+        for (const auto& [slot,id]:root.fields) {
+            if (id==*capacity) continue;
+            const auto& value=state.regions.at(id).cells.at(0).value;
+            if (!same_object_type(value.type,counter.type)) continue;
+            const auto bound=affine_value(state,value);
+            if (bound && affine_equal(state,*bound,*current)) {
+                if (length) return false; // no ambiguous coupled field
+                length=id;
+            }
+        }
+        if (!length) return false;
+        // Base: establish actual initialized bytes [0,i), not merely live
+        // placement storage. The bounded scan checks existing facts, does
+        // not execute the source loop or manufacture any initialized value.
+        for (i64 j=0;j<index.low;++j) {
+            const auto cell=bytes.cells.find(j);
+            const Address address{AddressKind::Region,*backing,{j,j}};
+            if (!bytes.initialized_all && (cell==bytes.cells.end() ||
+                builtin(cell->second.type)!=K::kw_u08 || cell->second.type.pointer_depth) &&
+                !initialized_range(state,bytes,address,1)) return false;
+        }
+        for (const auto& [id,other]:state.regions) if (id!=*backing && other.alive!=Liveness::Dead) {
+            if (other.parent==*backing || other.backing==*backing) return false;
+            if ((other.kind==RegionKind::Parameter || other.kind==RegionKind::External) &&
+                (!other.cells.empty() || !other.symbolic_cells.empty() || other.initialized_all ||
+                    !other.initialized_ranges.empty() || other.has_objects()) &&
+                !state.disjoint.contains(pair(id,*backing))) return false;
+        }
+        const MathRange invariant{math_integer(0),math_integer(limit_range.high)};
+        if (!within_math(invariant,integer_domain(builtin(counter.type),integer_width(builtin(counter.type),pointer_size))))
+            return false;
+        carried.begin()->second.invariant=invariant;
+        coupled=CoupledReceiver{receiver,*length,*capacity,*data,*backing,rank,capacity_value,*limit,limit_range};
+    }
     struct UniformFill {
         Id resource{}, rank{};
         Type type;
@@ -3485,6 +3648,16 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
             induction.regions.at(id).cells.at(0).value=value;
             entry_values.emplace(id,std::move(value));
         }
+        if (coupled) {
+            const auto& rank=entry_values.at(coupled->rank);
+            induction.regions.at(coupled->length).cells.at(0).value=rank;
+            induction.less_equal.emplace(rank.symbol,coupled->capacity_value.symbol);
+            auto& bytes=induction.regions.at(coupled->backing);
+            bytes.cells.clear();bytes.symbolic_cells.clear();
+            bytes.initialized_all=false;bytes.initialized_ranges.clear();
+            bytes.literal_first_nul.reset();bytes.terminated_string.reset();
+            bytes.initialized_ranges.push_back({0,induction.interval(rank),rank.symbol});
+        }
         const auto run_block=[&](const Function::BasicBlock& block,State& current,Frame& values)->bool {
             for (usize index=0;index<=block.instructions.size();++index) {
                 budget(fn.span);
@@ -3508,6 +3681,29 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
                         auto value=lookup(values,arg);
                         if (!scalar(value.type)) return false;
                         args.push_back(std::move(value));
+                    }
+                    if (coupled && &ins==receiver_call) {
+                        if (args.empty() || args.front().address.kind!=AddressKind::Region ||
+                            args.front().address.region!=coupled->receiver || args.front().address.sum_member ||
+                            args.front().address.offset_symbol || !args.front().address.offset.exact() ||
+                            args.front().address.offset.low!=0 || receiver_trace) return false;
+                        ReceiverTrace trace{coupled->receiver,coupled->length,coupled->capacity,coupled->data,
+                            coupled->backing,entry_values.at(coupled->rank).symbol,current.next_id};
+                        receiver_trace=&trace;
+                        struct ResetReceiverTrace {
+                            ReceiverTrace*& pointer;
+                            ~ResetReceiverTrace(){pointer=nullptr;}
+                        } reset{receiver_trace};
+                        auto outcomes=call(*callee,std::move(current),args,frame.id,ins.span);
+                        if (outcomes.size()!=1 || outcomes.front().terminated ||
+                            trace.length_writes!=1 || trace.byte_writes!=1) return false;
+                        if (builtin(callee->return_type)==K::kw_bool) {
+                            const auto success=outcomes.front().state.interval(outcomes.front().result);
+                            if (!success.exact() || success.low!=1) return false;
+                        }
+                        current=std::move(outcomes.front().state);
+                        assign(values,ins.result,std::move(outcomes.front().result));
+                        continue;
                     }
                     if (native_sleep_observation(*callee)) {
                         if (!scheduling_context(current) || args.size()!=1 ||
@@ -3705,6 +3901,84 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
                         !(region.kind==RegionKind::Parameter && region.quantified_read_origin &&
                           !region.owner_frame && !region.has_objects())) return false;
             }
+            if (coupled) {
+                const auto& rank=entry_values.at(coupled->rank);
+                const auto prior=affine_value(induction,rank);
+                const auto next_rank=affine_value(induction,induction.regions.at(coupled->rank).cells.at(0).value);
+                const auto next_length=affine_value(induction,induction.regions.at(coupled->length).cells.at(0).value);
+                const auto successor=prior?affine_add(*prior,AffineBound{{},1}):std::optional<AffineBound>{};
+                if (!next_rank || !next_length || !successor ||
+                    !affine_equal(induction,*next_rank,*successor) || !affine_equal(induction,*next_length,*successor) ||
+                    !affine_order(induction,{},*successor) ||
+                    !affine_order(induction,*successor,coupled->capacity_bound)) return false;
+                const auto exit_rank=affine_value(exiting,rank);
+                if (!can_exit || !exit_rank || !affine_equal(exiting,*exit_rank,coupled->capacity_bound)) return false;
+                // The scoped call step checked precisely one actual write
+                // at i and one length update, rejected every other existing
+                // write/opaque effect, and used no lifetime transition.
+                // Independently verify all incoming identities remain live
+                // with identical ownership and topology; new live storage
+                // is not an allowed effect of this step.
+                if (induction.pending_relinquish!=state.pending_relinquish ||
+                    induction.global_slots!=state.global_slots ||
+                    induction.global_cleanup.size()!=state.global_cleanup.size() ||
+                    !induction.borrowed_native_regions.empty() || !induction.native_scalar_resources.empty() ||
+                    induction.has_children() || induction.child_first_id || !induction.mutexes.empty() ||
+                    !induction.held_mutexes.empty() || !induction.pending_mutex_acquires.empty() ||
+                    !induction.abstract_fields.empty() || !induction.abstract_distinct.empty()) return false;
+                for (const auto& [id,before]:state.regions) {
+                    const auto found=induction.regions.find(id);
+                    if (found==induction.regions.end()) return false;
+                    const auto& after=found->second;
+                    if (before.alive!=after.alive || before.kind!=after.kind ||
+                        before.owner_frame!=after.owner_frame || before.storage_frame!=after.storage_frame ||
+                        before.object_type!=after.object_type || before.nullness!=after.nullness ||
+                        before.parent!=after.parent || before.backing!=after.backing || before.fields!=after.fields ||
+                        before.occupant!=after.occupant || before.placement_object!=after.placement_object ||
+                        before.storage_ended!=after.storage_ended || before.discarded_range!=after.discarded_range ||
+                        before.declared_bytes!=after.declared_bytes || before.native_exposed!=after.native_exposed ||
+                        before.native_module_lease!=after.native_module_lease ||
+                        before.native_synchronous!=after.native_synchronous || before.native_inheritable!=after.native_inheritable ||
+                        before.read_only!=after.read_only || before.readable!=after.readable ||
+                        before.parameter_typed_lifetime!=after.parameter_typed_lifetime ||
+                        before.borrowed_value!=after.borrowed_value || before.initialization_forgotten!=after.initialization_forgotten ||
+                        before.failure_storage!=after.failure_storage || before.failure_released!=after.failure_released ||
+                        before.foreign_consumed!=after.foreign_consumed || before.possible_releases!=after.possible_releases ||
+                        before.extent!=after.extent || before.extent_symbol!=after.extent_symbol ||
+                        before.alignment!=after.alignment || before.alignment_symbol!=after.alignment_symbol ||
+                        before.objects!=after.objects || before.object_regions!=after.object_regions ||
+                        before.scalar_lifetimes!=after.scalar_lifetimes || before.ended_objects!=after.ended_objects ||
+                        before.typed_prefix.has_value()!=after.typed_prefix.has_value() ||
+                        before.retired_typed_prefix!=after.retired_typed_prefix ||
+                        before.retired_prefixes.size()!=after.retired_prefixes.size() ||
+                        before.class_tail.has_value()!=after.class_tail.has_value() ||
+                        before.native_opaque.has_value()!=after.native_opaque.has_value()) return false;
+                    if (before.typed_prefix && (before.typed_prefix->type!=after.typed_prefix->type ||
+                        before.typed_prefix->generation!=after.typed_prefix->generation ||
+                        before.typed_prefix->count!=after.typed_prefix->count ||
+                        before.typed_prefix->initialized!=after.typed_prefix->initialized)) return false;
+                    for (usize index=0;index<before.retired_prefixes.size();++index) {
+                        const auto& original=before.retired_prefixes[index];const auto& preserved=after.retired_prefixes[index];
+                        if (original.first!=preserved.first || original.last!=preserved.last ||
+                            original.generation!=preserved.generation) return false;
+                    }
+                }
+                for (const auto& [id,region]:induction.regions)
+                    if (!state.regions.contains(id) && region.alive!=Liveness::Dead) return false;
+                for (auto field:{coupled->data,coupled->capacity}) {
+                    const auto a=preservation_value(state,state.regions.at(field).cells.at(0).value);
+                    const auto b=preservation_value(induction,induction.regions.at(field).cells.at(0).value);
+                    if (!a || !b || *a!=*b) return false;
+                }
+                auto& bytes=exiting.regions.at(coupled->backing);
+                bytes.initialized_ranges.clear();
+                bytes.initialized_ranges.push_back({0,exiting.interval(coupled->capacity_value),coupled->capacity_value.symbol});
+                // Equality is established by the actual false guard and
+                // invariant. Retain the correlation explicitly for the
+                // next caller operation (including a capacity branch).
+                exiting.less_equal.emplace(rank.symbol,coupled->capacity_value.symbol);
+                exiting.less_equal.emplace(coupled->capacity_value.symbol,rank.symbol);
+            }
             for (const auto& [target,bearer]:field_prefix_transit_owners) {
                 const auto& before=state.regions.at(bearer);
                 const auto& after=induction.regions.at(bearer);
@@ -3770,6 +4044,8 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
                     if (next.low.slt(cell.invariant.low) || next.high.sgt(cell.invariant.high)) return false;
                     continue;
                 }
+                if (coupled && id==coupled->rank) continue; // exact relational successor already checked
+
                 if (next.low.slt(cell.invariant.low)) {cell.invariant.low=domain.low;widen=true;}
                 if (next.high.sgt(cell.invariant.high)) {cell.invariant.high=domain.high;widen=true;}
             }
@@ -3779,7 +4055,7 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
             // changes strictly in the same direction on every backedge.
             // Check the actual arithmetic range, including unsigned wrap,
             // rather than treating a syntactic subtraction as progress.
-            bool progresses=fill.has_value(); // its actual nonwrapping +1 step was proved above
+            bool progresses=fill.has_value() || coupled.has_value(); // actual relational successor checked above
             for (const auto& [id,cell]:carried) {
                 if (cell.stores.size()!=1) continue;
                 auto source=loop_defs.find(cell.stores.front()->arguments.at(1).index());
@@ -3805,7 +4081,7 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
             // The quantified read obligation is part of the function's
             // inferred entry contract even though the body snapshot itself
             // is intentionally discarded when we produce the loop exit.
-            if (!prefix_writes.empty()) for (const auto& requirement:induction.requirements) exiting.require(requirement);
+            if (!prefix_writes.empty() || coupled) for (const auto& requirement:induction.requirements) exiting.require(requirement);
             for (const auto& requirement:induction.requirement_origins)
                 exiting.require(requirement.message,requirement.span);
             for (auto& alternative:candidate_exits) {
@@ -3816,11 +4092,13 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
                     alternative.state.require(requirement.message,requirement.span);
                 alternative.state.effects.push_back("verified side exit of inductive loop");
             }
-            exiting.effects.push_back(fill?
+            exiting.effects.push_back(coupled?
+                "verified coupled receiver length and initialized byte prefix by actual checked source-call induction":
+                (fill?
                 "verified constant scalar prefix by base, actual checked store, successor and normal-exit induction":
                 (prefix_writes.empty()?
                     "verified inductive loop with a strictly progressing finite integer bound and checked read-only memory access":
-                    "verified finite integer loop with checked stores into initialized owned scalar scratch; element values conservatively forgotten"));
+                    "verified finite integer loop with checked stores into initialized owned scalar scratch; element values conservatively forgotten")));
             exiting.quantified_read_ok &= induction.quantified_read_ok;
             // Discard speculative body facts; the continuing state is the
             // widened header filtered by its actual exit condition.
@@ -4181,6 +4459,8 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
             ++independent_object_inference_probe_depth;
             struct EndProbe { usize& depth;~EndProbe(){--depth;} } end_probe{independent_object_inference_probe_depth};
             const auto visits=++frame.visits[block_id.index()];
+            if (receiver_trace && visits>1)
+                fail(fn.span,"receiver induction requires one acyclic actual source-call step");
             // In an inferred function with many possible early returns,
             // attempt a symbolic-bound induction before unrolling all 64
             // iterations. Exact-bound and closed caller states retain the
@@ -4260,6 +4540,8 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
             for (;const auto* endpoint=lifetime_ends.match(end_cursor,block_id,index);++end_cursor) {
                 const auto& event=*endpoint;
                 using End=Function::LifetimeEnd::Kind;
+                if (receiver_trace && event.kind!=End::Scope && event.kind!=End::ConditionalScope)
+                    fail(event.span,"receiver induction cannot change existing object lifetimes");
                 const auto span=event.span.file?event.span:fn.span;
                 if (!event.address || event.kind==End::Unsupported) fail(span,
                     "physical relocation, explicit destruction or placement construction needs an object-lifetime transition proof");
@@ -4685,6 +4967,17 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                 }
             if (index == block.instructions.size()) break;
             const auto& ins = block.instructions[index];
+            if (receiver_trace) {
+                if (ins.kind==I::Kind::IndirectCall)
+                    fail(ins.span,"receiver induction cannot execute an indirect effect");
+                if (ins.kind==I::Kind::Call) {
+                    const auto* callee=program.find(ins.callee);
+                    if (!callee || callee->external || callee->native_extern || callee->abstract_contract ||
+                        !callee->function_abi.empty() || callee->inline_imported || callee->program_lifetime_helper ||
+                        primitives.contains(callee->id.index()))
+                        fail(ins.span,"receiver induction cannot execute opaque or native effects");
+                }
+            }
             point(fn,state,frame,ins);
             if (ins.kind == I::Kind::Call || ins.kind == I::Kind::IndirectCall) {
                 Function::ID target = ins.callee;

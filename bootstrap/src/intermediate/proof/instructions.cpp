@@ -22,6 +22,22 @@ std::optional<i64> integer(std::string_view text) {
 }
 
 void Engine::instruction(const Function& fn, const I& ins, State& state, Frame& frame) {
+    if (receiver_trace) {
+        switch (ins.kind) {
+        case I::Kind::GlobalAddress:case I::Kind::RegisterDestruction:
+        case I::Kind::FunctionAddress:case I::Kind::VirtualFunctionAddress:case I::Kind::IndirectCall:
+        case I::Kind::AbstractMemoryAdd:case I::Kind::AbstractMemoryRemove:
+        case I::Kind::AbstractFieldRead:case I::Kind::AbstractFieldWrite:
+        case I::Kind::FreePayload:case I::Kind::MakeResult:case I::Kind::ResultPayload:
+            fail(ins.span,"receiver induction cannot observe global, opaque or lifetime-changing effects");
+        case I::Kind::Allocate:
+            if (ins.boolean || !scalar(ins.operand_type))
+                fail(ins.span,"receiver induction only admits fresh scalar local storage");
+            break;
+        default:break;
+        }
+    }
+
     const auto arg = [&](usize i){return lookup(frame,ins.arguments.at(i));};
     const auto put = [&](Value v){assign(frame,ins.result,std::move(v));};
     Value out;
