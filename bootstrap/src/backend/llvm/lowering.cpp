@@ -218,6 +218,8 @@ llvm::CallingConv::ID calling_convention(const llvm::Module& module, std::string
 std::string llvm_lowerer::function_name(const intermediate::Function& function) const {
     const std::string source_name{identifiers.find(function.name)};
     if (!function.native_symbol.empty())return function.native_symbol;
+    if (function.source_private_abi_callback && !function.external)
+        return intermediate::private_provider_abi_symbol(program,identifiers,function);
     if (function.external || function.native_extern || !function.function_abi.empty()) {
         const usize separator = source_name.rfind("::");
         return separator == std::string::npos ? source_name : source_name.substr(separator + 2);

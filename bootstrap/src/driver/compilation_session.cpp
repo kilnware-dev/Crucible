@@ -689,14 +689,41 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
             fn.source_defer_candidate=false;
             fn.source_standalone_contracts_allowed=false;
             fn.source_replayed_caller_requirements=false;
+            fn.source_private_abi_callback=false;
             if (!project->state_proofs || !fn.id || fn.blocks.empty() || fn.external ||
                 fn.native_extern || fn.abstract_contract || fn.inline_imported || fn.meta_inline ||
-                fn.program_lifetime_helper || fn.anonymous_lambda || !fn.function_abi.empty() ||
+                fn.program_lifetime_helper || fn.anonymous_lambda ||
                 !fn.native_symbol.empty() || interner.find(fn.name)=="main" || !sources.contains(fn.span.file)) continue;
             const auto& file=sources.get(fn.span.file);
             if (file.interface_only || file.foreign_source || file.private_generated_source) continue;
             const bool executable_body=validation_target==backend::ArtifactKind::executable;
             const bool static_body=validation_target==backend::ArtifactKind::static_library;
+            if (!fn.function_abi.empty()) {
+                // A private ABI callback has no public source/native entry.
+                // Only an actual address/reference edge from a retained root
+                // can make its internal body callable. Rich CBI preserves
+                // this declaration as source, never an externally linked
+                // ABI symbol. Native exports, ordinary ABI definitions with
+                // no source callback address, module-public declarations,
+                // implicit class/virtual references and foreign bindings
+                // are deliberately excluded.
+                using SourceFunction=frontend::ast::decl::Function;
+                const bool private_free_function=fn.declaration.kind==context.declarations.kind<SourceFunction>() &&
+                    [&] {
+                        const auto& declaration=context.declarations.pool<SourceFunction>().at(fn.declaration.index.index());
+                        return declaration.kind==SourceFunction::Kind::Ordinary && !declaration.owner_class;
+                    }();
+                const bool retained_own_source=static_body && source_module && file.library_owner.empty() &&
+                    !file.imported_library_source && address_taken.contains(fn.id.index());
+                const bool replayed_source=(static_body || executable_body) && file.imported_library_source;
+                if (private_free_function && !fn.exported && !frontend::symbol_context(file,fn.span.offset) &&
+                    fn.function_abi!=core::intrinsic_binding && !fn.dynamic_import &&
+                    (retained_own_source || replayed_source)) {
+                    fn.source_private_abi_callback=true;
+                    fn.source_replayed_caller_requirements=true;
+                }
+                continue;
+            }
             if (executable_body || (static_body && (fn.source_replayed_template || file.imported_library_source ||
                     sources.is_source_library(file.library_owner)))) {
                 fn.source_replayed_caller_requirements=true;
@@ -814,6 +841,7 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
             validation_target==backend::ArtifactKind::shared_library;
         if (native_provider_elision)
             omitted_private_functions = intermediate::proof::unreachable_provider_functions(verification_program, sources, interner, test_entry);
+        const auto preliminary_omitted=omitted_private_functions;
         auto proof = intermediate::proof::verify(verification_program, sources, interner, *layouts, request.cancellation, validation_target==backend::ArtifactKind::static_library,test_entry,preserving_tests,harness_boundaries,test_diagnostics,validation_target==backend::ArtifactKind::executable,omitted_private_functions,*immutable_storage,validation_target==backend::ArtifactKind::shared_library);
         if (!proof.cancelled && proof.diagnostics.empty() &&
             std::any_of(program->functions.begin(),program->functions.end(),[](const auto& fn) {return fn.source_defer_candidate;})) {
@@ -834,6 +862,13 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
             }
             if (native_provider_elision)
                 omitted_private_functions=intermediate::proof::unreachable_provider_functions(*program,sources,interner,test_entry);
+            // Restoring an optionally inferred public native contract must
+            // never materialize an ABI callback whose independent proof was
+            // omitted in the preliminary actual-entry graph.
+            for (auto index:preliminary_omitted) if (!omitted_private_functions.contains(index) &&
+                program->functions.at(index).source_private_abi_callback)
+                proof.diagnostics.emplace_back(core::ErrorCode::StateProofFailed,program->functions.at(index).span,
+                    "restored native entry reaches a private ABI callback without an independent retained-context proof");
         }
         if (source_interface && !proof.cancelled && proof.diagnostics.empty())
             proof.report="{\"status\":\"deferred_source_interface\","

@@ -5143,6 +5143,9 @@ std::set<usize> unreachable_provider_functions(const Program& program, const fro
             if ((ins.kind==I::Kind::FunctionAddress || ins.kind==I::Kind::VirtualFunctionAddress) && ins.callee)
                 address_taken.insert(ins.callee.index());
     const auto candidate = [&](const Function& fn) {
+        if (fn.source_private_abi_callback && fn.source_replayed_caller_requirements && fn.id &&
+            !fn.blocks.empty() && !fn.external && !fn.native_extern && !fn.exported &&
+            !fn.function_abi.empty() && fn.native_symbol.empty()) return true;
         if ((fn.source_replayed_atomic_fence || fn.source_replayed_caller_requirements || fn.source_defer_candidate) &&
             fn.id && !fn.blocks.empty() && !fn.external &&
             !fn.native_extern && fn.function_abi.empty() && fn.native_symbol.empty())
@@ -5161,7 +5164,7 @@ std::set<usize> unreachable_provider_functions(const Program& program, const fro
     std::vector<Function::ID> pending_roots;
     for (const auto& fn : program.functions)
         if (fn.id && (!candidate(fn) || (address_taken.contains(fn.id.index()) &&
-            !is_private_provider_abi_definition(program, identifiers, fn))))
+            !fn.source_private_abi_callback && !is_private_provider_abi_definition(program, identifiers, fn))))
             pending_roots.push_back(fn.id);
     for (auto id : program.startup_functions) pending_roots.push_back(id);
     for (const auto& [slot, id] : program.thread_local_accessors) pending_roots.push_back(id);
@@ -5336,7 +5339,7 @@ Verification Engine::run(const std::set<usize>& disconnected_providers,
             !fn.program_lifetime_helper && !fn.anonymous_lambda &&
             fn.source_replayed_template;
         const bool local_contextual=fn.source_replayed_atomic_fence ||
-            (fn.source_replayed_caller_requirements && !disconnected_providers.contains(fn.id.index())) ||
+            (fn.source_replayed_caller_requirements && !fn.source_private_abi_callback && !disconnected_providers.contains(fn.id.index())) ||
             private_tls_accessor || private_mutex_helper || source_template_instance ||
             ((executable || private_provider_method) && !fn.native_extern && fn.function_abi.empty() &&
             fn.native_symbol.empty() && (contextual(fn) ||
