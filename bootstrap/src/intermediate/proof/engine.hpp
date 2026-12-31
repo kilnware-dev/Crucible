@@ -46,6 +46,8 @@ struct Primitive {
     std::vector<ArgumentCondition> conditions;
 };
 
+struct ExecutionProfile;
+
 class Engine {
     const Program& program;
     const frontend::SourceFileTable& sources;
@@ -58,6 +60,7 @@ class Engine {
     Json points = Json::array();
     std::vector<Function::ID> call_stack;
     usize steps{}, paths{};
+    ExecutionProfile* profile{}; // opt-in diagnostics only, scoped to run()
     bool record_points{};
     bool static_contracts{};
     bool executable_target{};

@@ -3,8 +3,14 @@
 #include "intermediate/proof/numeric.hpp"
 #include "core/intrinsic.hpp"
 #include "core/integer_literal.hpp"
+#include "core/native_stack.hpp"
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
 #include <charconv>
 #include <limits>
 #include <stdexcept>
@@ -12,6 +18,95 @@
 #include <magic_enum/magic_enum.hpp>
 
 namespace intermediate::proof {
+
+// Opt-in diagnostics only. Timings and native stack samples are never proof
+// facts, never change the exploration budget, and never enter proof reports.
+struct ExecutionProfile {
+    using Clock=std::chrono::steady_clock;
+    static constexpr std::uintptr_t no_sample=~std::uintptr_t{};
+    bool enabled{}, stack_trace{};
+    unsigned long long session{};
+    std::uintptr_t stack_low{},stack_high{};
+    std::uintptr_t anchor{}, maximum_growth{}, minimum_remaining{no_sample};
+    std::uintptr_t next_growth{};
+    usize root{},budget_calls{},maximum_depth{},next_depth{};
+    std::string_view name;
+    Clock::time_point started;
+    bool active{};
+
+    ExecutionProfile() noexcept {
+        const auto* setting=std::getenv("CRUCIBLE_PROOF_PROFILE");
+        if (!setting) return;
+        const std::string_view value(setting);
+        stack_trace=value=="stack";
+        enabled=stack_trace || value=="1";
+        if (!enabled) return;
+        static std::atomic<unsigned long long> sequence{};
+        session=sequence.fetch_add(1,std::memory_order_relaxed)+1;
+        // This is only a sampled OS allocation range; it is not a
+        // guarantee about the bytes needed by any future C++ frame.
+        const auto bounds=core::current_native_stack();
+        stack_low=bounds.low;stack_high=bounds.high;
+    }
+
+    void begin(usize id,std::string_view label) noexcept {
+        if (!enabled) return;
+        root=id;name=label;active=true;budget_calls=0;maximum_depth=0;
+        maximum_growth=0;minimum_remaining=no_sample;
+        anchor=reinterpret_cast<std::uintptr_t>(&id);
+        next_growth=64*1024;next_depth=4;
+        started=Clock::now();
+        std::fprintf(stderr,"PROOF_PROFILE begin session=%llu root=%zu name=%.*s stack_range=%llu\n",
+            session,root,static_cast<int>(name.size()),name.empty()?"":name.data(),
+            static_cast<unsigned long long>(stack_high>stack_low?stack_high-stack_low:0));
+        std::fflush(stderr);
+    }
+
+    void sample(std::uintptr_t address,usize depth,usize steps,usize paths,usize callee) noexcept {
+        if (!active) return;
+        ++budget_calls;
+        maximum_depth=std::max(maximum_depth,depth);
+        const auto growth=address<anchor?anchor-address:address-anchor;
+        maximum_growth=std::max(maximum_growth,growth);
+        if (stack_low && address>=stack_low && address<stack_high)
+            minimum_remaining=std::min(minimum_remaining,address-stack_low);
+        if (!stack_trace || (growth<next_growth && depth<next_depth)) return;
+        // Don't attempt extra diagnostic I/O near the sampled lower bound.
+        // Earlier flushed milestones remain useful if a later call overflows.
+        if (minimum_remaining!=no_sample && minimum_remaining<96*1024) return;
+        const auto elapsed=std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now()-started).count();
+        std::fprintf(stderr,"PROOF_PROFILE stack session=%llu root=%zu callee=%zu elapsed_ms=%lld steps=%zu paths=%zu depth=%zu growth=%llu min_remaining=%llu\n",
+            session,root,callee,static_cast<long long>(elapsed),steps,paths,depth,
+            static_cast<unsigned long long>(maximum_growth),
+            static_cast<unsigned long long>(minimum_remaining==no_sample?0:minimum_remaining));
+        std::fflush(stderr);
+        next_growth=std::max(next_growth,(growth/(64*1024)+1)*(64*1024));
+        next_depth=std::max(next_depth,(depth/4+1)*4);
+    }
+
+    void finish(usize steps,usize paths,const char* status) noexcept {
+        if (!active) return;
+        const auto elapsed=std::chrono::duration_cast<std::chrono::microseconds>(Clock::now()-started).count();
+        std::fprintf(stderr,"PROOF_PROFILE end session=%llu root=%zu status=%s elapsed_us=%lld steps=%zu paths=%zu budget_calls=%zu max_depth=%zu max_growth=%llu min_remaining=%llu\n",
+            session,root,status,static_cast<long long>(elapsed),steps,paths,budget_calls,maximum_depth,
+            static_cast<unsigned long long>(maximum_growth),
+            static_cast<unsigned long long>(minimum_remaining==no_sample?0:minimum_remaining));
+        std::fflush(stderr);
+        active=false;
+    }
+
+    struct Root {
+        ExecutionProfile* owner;
+        const usize& steps;
+        const usize& paths;
+        const char* status{"interrupted"};
+        Root(ExecutionProfile* profile,usize id,std::string_view name,const usize& performed,const usize& alternatives) noexcept
+            : owner(profile),steps(performed),paths(alternatives) {
+            if (owner) owner->begin(id,name);
+        }
+        ~Root() { if (owner) owner->finish(steps,paths,status); }
+    };
+};
 
 [[noreturn]] void Engine::fail(SourceSpan span, std::string message) const {
     core::Error error{core::ErrorCode::StateProofFailed, span, std::move(message)};
@@ -34,6 +129,8 @@ namespace intermediate::proof {
 }
 
 void Engine::budget(SourceSpan span) {
+    if (profile) profile->sample(reinterpret_cast<std::uintptr_t>(&span),call_stack.size(),steps,paths,
+        call_stack.empty()?0:call_stack.back().index()+1);
     if (stop.stop_requested()) fail(span,"state verification cancelled");
     if (++steps > 200000 || paths > 4096 || call_stack.size() > 64)
         fail(span,"state exploration budget exhausted after "+std::to_string(steps)+" steps, "+
@@ -4298,6 +4395,9 @@ std::set<usize> unreachable_provider_functions(const Program& program, const fro
 
 Verification Engine::run(const std::set<usize>& disconnected_providers,
     const ImmutableNativeStorage& immutable_storage, bool shared_library_target) {
+    ExecutionProfile execution_profile;
+    profile=execution_profile.enabled?&execution_profile:nullptr;
+    struct ResetProfile { ExecutionProfile*& value; ~ResetProfile(){value=nullptr;} } reset_profile{profile};
     // The omission list is evidence derived from the exact program, not a
     // caller-supplied permission to skip an arbitrary source definition.
     if (!disconnected_providers.empty() &&
@@ -4641,6 +4741,7 @@ Verification Engine::run(const std::set<usize>& disconnected_providers,
     std::set<usize> mutable_scalar_slots, mutable_scalar_dependent;
     if (library && !program.startup_functions.empty()) {
         steps=0; paths=0; record_points=true;
+        ExecutionProfile::Root profile_root(profile,0,"library_startup",steps,paths);
         State initial; initial.running_program=true; initial.infer_requirements=false;
         std::set<usize> immutable;
         SourceSpan startup_span{};
@@ -4751,7 +4852,9 @@ Verification Engine::run(const std::set<usize>& disconnected_providers,
                 summaries.push_back({{"function",identifiers.find(startup->name)},{"id",id.index()+1},
                     {"location",location(startup->span)},{"status","checked_library_initialization"},
                     {"normalPaths",live_paths}});
+            profile_root.status="proved";
         } catch (Failure& error) {
+            profile_root.status="unproved";
             pending.push_back(std::move(error));
         }
     }
@@ -4818,12 +4921,14 @@ Verification Engine::run(const std::set<usize>& disconnected_providers,
             summaries.push_back(std::move(entry));
             continue;
         }
+        ExecutionProfile::Root profile_root(profile,fn.id.index()+1,identifiers.find(fn.name),steps,paths);
         try {
             if (!address_taken.contains(fn.id.index()) && !global_dependent.contains(fn.id.index()))
                 if (auto contract=infer_thread_contract(fn)) {
                     output.thread_contracts.emplace(fn.id.index(),std::move(*contract));
                     entry["status"]="verified_parameterized_thread_transition";
                     entry["interfaceState"]="requires exact producer evidence and caller-dischargeable thread graph/handle obligations";
+                    profile_root.status="proved_parameterized";
                     summaries.push_back(std::move(entry));
                     continue;
                 }
@@ -4980,12 +5085,15 @@ Verification Engine::run(const std::set<usize>& disconnected_providers,
                 }
             }
             entry["status"]="proved_under_requirements";
+            profile_root.status="proved";
         } catch (Failure& error) {
-            if (stop.stop_requested()) { output.cancelled=true; break; }
+            if (stop.stop_requested()) { output.cancelled=true; profile_root.status="cancelled"; break; }
+            profile_root.status="unproved";
             entry["status"]="unproved";
             entry["diagnostic"]=error.error.message();
             pending.push_back(std::move(error));
         } catch (const std::exception& error) {
+            profile_root.status="unproved";
             entry["status"]="unproved";
             entry["diagnostic"]="state engine could not establish a proof";
             output.diagnostics.emplace_back(core::ErrorCode::StateProofFailed,fn.span,

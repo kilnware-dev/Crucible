@@ -47,6 +47,7 @@ llvm_map_components_to_libnames(LLVM_COMPONENT_LIBRARIES
 set(CRUCIBLE_COMPILER_SOURCES
     src/core/arena_allocator.cpp
     src/core/resident_budget.cpp
+    src/core/native_stack.cpp
     src/core/diagnostic.cpp
     src/core/identifier_table.cpp
     src/driver/command_line.cpp
