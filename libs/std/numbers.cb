@@ -6,6 +6,12 @@ namespace std {
     export enum class byte : u08 {}
     // Divide a 128-bit magnitude by ten in base 2^32, using only
     // native 64-bit division so the MSVC ABI requires no wide helpers.
+    fn decimal_digit(mut u64& magnitude) -> char {
+        char digit = (char)(magnitude % 10 + (u64)'0');
+        magnitude = magnitude / 10;
+        return digit;
+    }
+
     fn decimal_digit(mut u128& magnitude) -> char {
         u64 base = (u64)1 << 32;
         u64 upper = (u64)(magnitude >> 64);
@@ -25,8 +31,24 @@ namespace std {
     // most 39 digits, plus a possible sign. The view borrows the owner.
     export class decimal_text {
       public:
+        fn decimal_text(u64 value) {
+            @this.assign<u64, 20>(value, false);
+        }
+
+        fn decimal_text(i64 value) {
+            u64 magnitude;
+            if (value < 0) {
+                i64 adjusted = value + 1;
+                i64 positive = ((i64)0) - adjusted;
+                magnitude = (u64)positive + 1;
+            } else {
+                magnitude = (u64)value;
+            }
+            @this.assign<u64, 20>(magnitude, value < 0);
+        }
+
         fn decimal_text(u128 value) {
-            @this.assign(value, false);
+            @this.assign<u128, 39>(value, false);
         }
 
         fn decimal_text(i128 value) {
@@ -40,33 +62,30 @@ namespace std {
             } else {
                 magnitude = (u128)value;
             }
-            @this.assign(magnitude, value < 0);
+            @this.assign<u128, 39>(magnitude, value < 0);
         }
 
         fn view(this) -> string_view {
-            return string_view(&this.units[0], this.count);
+            return string_view(&this.units[40 - this.count], this.count);
         }
 
       private:
-        fn assign(mut this, u128 magnitude, bool negative) {
-            usize start = 0;
-            if (negative) {
-                this.units[0] = '-';
-                start = 1;
-            }
-            usize count = 0;
-            for (usize digit = 0; digit < 39; ++digit) {
-                this.units[start + digit] = decimal_digit(@magnitude);
-                ++count;
+        template<typename magnitude_t, usize limit>
+        fn assign(mut this, magnitude_t magnitude, bool negative) {
+            // Generate digits directly into the tail of the buffer. A
+            // 128-bit magnitude uses at most 39 digits; one slot remains
+            // for the sign. No second reversal pass is needed.
+            usize begin = 40;
+            for (usize digit = 0; digit < limit; ++digit) {
+                --begin;
+                this.units[begin] = decimal_digit(@magnitude);
                 if (magnitude == 0) { break; }
             }
-            for (usize index = 0; index < count / 2; ++index) {
-                char front = this.units[start + index];
-                usize back = start + count - 1 - index;
-                this.units[start + index] = this.units[back];
-                this.units[back] = front;
+            if (negative) {
+                --begin;
+                this.units[begin] = '-';
             }
-            this.count = start + count;
+            this.count = 40 - begin;
         }
 
         char[40] units;
@@ -74,40 +93,40 @@ namespace std {
     }
 
     export fn format(i08 value) -> decimal_text {
-        return decimal_text((i128)value);
+        return decimal_text((i64)value);
     }
     export fn format(i16 value) -> decimal_text {
-        return decimal_text((i128)value);
+        return decimal_text((i64)value);
     }
     export fn format(i32 value) -> decimal_text {
-        return decimal_text((i128)value);
+        return decimal_text((i64)value);
     }
     export fn format(i64 value) -> decimal_text {
-        return decimal_text((i128)value);
+        return decimal_text((i64)value);
     }
     export fn format(i128 value) -> decimal_text {
         return decimal_text(value);
     }
     export fn format(ptrdiff value) -> decimal_text {
-        return decimal_text((i128)value);
+        return decimal_text((i64)value);
     }
     export fn format(u08 value) -> decimal_text {
-        return decimal_text((u128)value);
+        return decimal_text((u64)value);
     }
     export fn format(u16 value) -> decimal_text {
-        return decimal_text((u128)value);
+        return decimal_text((u64)value);
     }
     export fn format(u32 value) -> decimal_text {
-        return decimal_text((u128)value);
+        return decimal_text((u64)value);
     }
     export fn format(u64 value) -> decimal_text {
-        return decimal_text((u128)value);
+        return decimal_text((u64)value);
     }
     export fn format(u128 value) -> decimal_text {
         return decimal_text(value);
     }
     export fn format(usize value) -> decimal_text {
-        return decimal_text((u128)value);
+        return decimal_text((u64)value);
     }
 
     fn decimal_to_owned(decimal_text& text) -> string | allocation_failure | overflow {
