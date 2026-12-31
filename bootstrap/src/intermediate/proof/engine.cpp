@@ -6386,25 +6386,50 @@ Verification Engine::run(const std::set<usize>& disconnected_providers,
     std::set<usize> escaped_spawn_callbacks;
     std::map<usize,std::set<usize>> registered_callback_sites;
     std::set<usize> escaped_registered_callbacks;
+    const auto* registration_trace_filter=std::getenv("CRUCIBLE_PROOF_REGISTRATION_TRACE");
+    const auto trace_registration_ir=[&](const Function& fn) {
+        std::fprintf(stderr,"PROOF_REGISTRATION_TRACE function=%s id=%zu blocks=%zu exported=%d external=%d abstract=%d abi=%s native=%s private_abi=%d replay=%d\n",
+            std::string(identifiers.find(fn.name)).c_str(),fn.id.index(),fn.blocks.size(),fn.exported,fn.external,fn.abstract_contract,
+            fn.function_abi.c_str(),fn.native_symbol.c_str(),fn.source_private_abi_callback,fn.source_replayed_caller_requirements);
+        for (const auto& block:fn.blocks) {
+            for (const auto& ins:block.instructions) {
+                const auto* callee=ins.callee?program.find(ins.callee):nullptr;
+                std::fprintf(stderr,"PROOF_REGISTRATION_TRACE ir block=%zu kind=%u result=%zu field=%zu type=%zu/%u/%u operand=%zu/%u/%u flag=%d callee=%s",
+                    block.id.index(),static_cast<unsigned>(ins.kind),ins.result?ins.result.index()+1:0,ins.field_index,
+                    ins.type.class_type?ins.type.class_type.index()+1:0,ins.type.pointer_depth,static_cast<unsigned>(ins.type.reference_access),
+                    ins.operand_type.class_type?ins.operand_type.class_type.index()+1:0,ins.operand_type.pointer_depth,static_cast<unsigned>(ins.operand_type.reference_access),
+                    ins.boolean,callee?std::string(identifiers.find(callee->name)).c_str():"-");
+                for (auto arg:ins.arguments) std::fprintf(stderr," arg=%zu",arg?arg.index()+1:0);
+                std::fprintf(stderr,"\n");
+            }
+            const auto& term=block.terminator;
+            std::fprintf(stderr,"PROOF_REGISTRATION_TRACE term block=%zu kind=%u value=%zu condition=%zu\n",block.id.index(),static_cast<unsigned>(term.kind),
+                term.value?term.value.index()+1:0,term.condition?term.condition.index()+1:0);
+        }
+    };
     // Registration is an exact native capability, not a proof of arbitrary
     // dispatch. Only its modeled single native observation can consume a
     // local WNDCLASS record containing a private callback address.
+    bool tracing_registration=false;
+    const auto trace_reject=[&](const char* reason) {if (tracing_registration) std::fprintf(stderr,"PROOF_REGISTRATION_TRACE rejected=%s\n",reason);return false;};
     const auto exact_registration=[&](const Function& fn) {
+        if (tracing_registration) trace_registration_ir(fn);
         if (!fn.external || !fn.abstract_contract || fn.function_abi!= "\"system\"" ||
-            fn.parameters.size()!=1 || fn.blocks.size()!=1) return false;
+            fn.parameters.size()!=1 || fn.blocks.size()!=1) return trace_reject("native shape");
         usize requires_registration=0,observes_registration=0,native_calls=0;
         for (const auto& ins:fn.blocks.front().instructions) {
             if (ins.kind==I::Kind::IndirectCall || ins.kind==I::Kind::FunctionAddress ||
-                ins.kind==I::Kind::VirtualFunctionAddress || ins.kind==I::Kind::GlobalAddress) return false;
+                ins.kind==I::Kind::VirtualFunctionAddress || ins.kind==I::Kind::GlobalAddress) return trace_reject("native address use");
             if (ins.kind!=I::Kind::Call) continue;
             if (ins.callee==fn.id) {++native_calls;continue;}
             const auto* op=program.find(ins.callee);
-            if (!op || op->function_abi!=core::intrinsic_binding) return false;
+            if (!op || op->function_abi!=core::intrinsic_binding) return trace_reject("unexpected native helper");
             const auto intrinsic=core::find_intrinsic(identifiers.find(op->name));
             if (intrinsic==core::Intrinsic::AbstractRequireWindowClassRegistration) ++requires_registration;
             else if (intrinsic==core::Intrinsic::AbstractObserveWindowClassRegistration) ++observes_registration;
-            else return false;
+            else return trace_reject("unexpected native intrinsic");
         }
+        if (tracing_registration) std::fprintf(stderr,"PROOF_REGISTRATION_TRACE native counts require=%zu observe=%zu self=%zu\n",requires_registration,observes_registration,native_calls);
         return requires_registration==1 && observes_registration==1 && native_calls==1 &&
             fn.blocks.front().terminator.kind==Function::BasicBlock::Terminator::Kind::Return;
     };
@@ -6456,12 +6481,12 @@ Verification Engine::run(const std::set<usize>& disconnected_providers,
             return nullptr;
         };
         const auto local_registration=[&](const I& store) {
-            if (store.kind!=I::Kind::Store || store.arguments.size()!=2) return false;
+            if (store.kind!=I::Kind::Store || store.arguments.size()!=2) return trace_reject("callback is not stored");
             const auto* field=origin(store.arguments[0]);
-            if (!field || field->kind!=I::Kind::FieldAddress || field->field_index!=1 || field->arguments.size()!=1) return false;
+            if (!field || field->kind!=I::Kind::FieldAddress || field->field_index!=1 || field->arguments.size()!=1) return trace_reject("callback store field origin");
             const auto* allocation=origin(field->arguments.front());
             if (!allocation || allocation->kind!=I::Kind::Allocate || allocation->boolean || !allocation->result ||
-                allocation->operand_type!=field->operand_type) return false;
+                allocation->operand_type!=field->operand_type) return trace_reject("record allocation origin/type");
             // Every use of the local record and each derived field address
             // is classified. A record may be initialized in-place, but may
             // neither be loaded/copied nor passed to any other operation.
@@ -6470,10 +6495,10 @@ Verification Engine::run(const std::set<usize>& disconnected_providers,
             usize registrations=0;
             while (!pending_values.empty()) {
                 const auto [value,is_field]=pending_values.back();pending_values.pop_back();
-                if (!value || !seen.insert(value.index()).second || terminator_uses.contains(value.index())) return false;
+                if (!value || !seen.insert(value.index()).second || terminator_uses.contains(value.index())) return trace_reject("record or field terminator/repeated origin");
                 if (const auto found=instruction_uses.find(value.index());found!=instruction_uses.end()) for (const auto& use:found->second) {
                     const auto& ins=*use.consumer;
-                    if (use.argument!=0) return false;
+                    if (use.argument!=0) return trace_reject("record or field nonzero argument escape");
                     if (qualification(ins)) {pending_values.emplace_back(ins.result,is_field);continue;}
                     if (ins.kind==I::Kind::Store && ins.arguments.size()==2) continue;
                     if (!is_field && ins.kind==I::Kind::FieldAddress && ins.arguments.size()==1 &&
@@ -6481,12 +6506,14 @@ Verification Engine::run(const std::set<usize>& disconnected_providers,
                     if (!is_field && ins.kind==I::Kind::Call && ins.arguments.size()==1) {
                         if (const auto* callee=program.find(ins.callee);callee && exact_registration(*callee)) {++registrations;continue;}
                     }
-                    return false;
+                    if (tracing_registration) std::fprintf(stderr,"PROOF_REGISTRATION_TRACE unexpected record use kind=%u field=%d id=%zu arg=%zu\n",static_cast<unsigned>(ins.kind),is_field,value.index()+1,use.argument);
+                    return trace_reject("unclassified record or field instruction");
                 }
             }
             // Lifetime instructions cannot publish the address. Any native
             // destruction registration is an ordinary instruction above and
             // is therefore rejected, as are all terminator uses.
+            if (tracing_registration) std::fprintf(stderr,"PROOF_REGISTRATION_TRACE registration calls=%zu\n",registrations);
             return registrations==1;
         };
         for (const auto& end:owner.lifetime_ends) use(end.address);
@@ -6494,13 +6521,20 @@ Verification Engine::run(const std::set<usize>& disconnected_providers,
         for (const auto& block:owner.blocks) for (const auto& address:block.instructions) {
             if ((address.kind!=I::Kind::FunctionAddress && address.kind!=I::Kind::VirtualFunctionAddress) || !address.callee || !address.result) continue;
             const auto target=address.callee.index();
+            const auto* target_fn=program.find(address.callee);
+            tracing_registration=registration_trace_filter && *registration_trace_filter && target_fn &&
+                (std::string_view(registration_trace_filter)=="*" || identifiers.find(target_fn->name).find(registration_trace_filter)!=std::string_view::npos);
+            if (tracing_registration) {trace_registration_ir(*target_fn);trace_registration_ir(owner);}
             if (address.kind!=I::Kind::FunctionAddress) {escaped_spawn_callbacks.insert(target);escaped_registered_callbacks.insert(target);continue;}
             auto value=address.result;
             std::set<usize> seen;
             bool modeled=false,registered=false;
             while (value && seen.insert(value.index()).second) {
                 const auto used=uses.find(value.index());
-                if (used==uses.end() || used->second.count!=1 || !used->second.consumer) break;
+                if (used==uses.end() || used->second.count!=1 || !used->second.consumer) {
+                    if (tracing_registration) std::fprintf(stderr,"PROOF_REGISTRATION_TRACE callback use count=%zu id=%zu\n",used==uses.end()?0:used->second.count,value.index()+1);
+                    break;
+                }
                 const auto* consumer=used->second.consumer;
                 const auto argument=used->second.argument;
                 if (consumer->kind==I::Kind::Conversion && consumer->type.pointer_depth==1 && consumer->operand_type.pointer_depth==1) {
@@ -6544,6 +6578,7 @@ Verification Engine::run(const std::set<usize>& disconnected_providers,
             }
             if (modeled) spawn_callback_sites[target].insert(owner.id.index());
             else escaped_spawn_callbacks.insert(target);
+            if (tracing_registration) std::fprintf(stderr,"PROOF_REGISTRATION_TRACE address result registration=%d spawn=%d owner=%zu target=%zu\n",registered,modeled,owner.id.index(),target);
             if (registered) registered_callback_sites[target].insert(owner.id.index());
             else escaped_registered_callbacks.insert(target);
         }
@@ -6661,7 +6696,17 @@ Verification Engine::run(const std::set<usize>& disconnected_providers,
             contextual_spawn_callbacks.insert(fn.id.index());
     }
     std::set<usize> contextual_registered_callbacks;
-    for (const auto& fn:program.functions) if (registered_callback_candidate(fn)) {
+    for (const auto& fn:program.functions) {
+        const bool candidate=registered_callback_candidate(fn);
+        if (fn.id && fn.name && registration_trace_filter && *registration_trace_filter &&
+            (std::string_view(registration_trace_filter)=="*" || identifiers.find(fn.name).find(registration_trace_filter)!=std::string_view::npos)) {
+            std::fprintf(stderr,"PROOF_REGISTRATION_TRACE root name=%s id=%zu eligible=%d private_abi=%d sites=%d escaped=%d disconnected=%d\n",
+                std::string(identifiers.find(fn.name)).c_str(),fn.id.index(),candidate,fn.source_private_abi_callback,
+                registered_callback_sites.contains(fn.id.index()),escaped_registered_callbacks.contains(fn.id.index()),disconnected_providers.contains(fn.id.index()));
+            if (const auto sites=registered_callback_sites.find(fn.id.index());sites!=registered_callback_sites.end()) for (auto owner:sites->second)
+                std::fprintf(stderr,"PROOF_REGISTRATION_TRACE direct owner=%zu reachable=%d\n",owner,direct_reachable.contains(owner));
+        }
+        if (!candidate) continue;
         const auto& sites=registered_callback_sites.at(fn.id.index());
         if (!sites.empty() && std::all_of(sites.begin(),sites.end(),[&](usize owner){return direct_reachable.contains(owner);}))
             contextual_registered_callbacks.insert(fn.id.index());
