@@ -2,7 +2,7 @@ fn main(i32 argc, char** argv) -> i32 {
     for (usize i=0; i<40; ++i) {
         mut usize slot=1;
         while(slot != 0) {
-            if(i==35) { mut i32* bad=nullptr; @*bad=3; }
+            if(i==35) { i32* bad=nullptr; discard *bad; }
             slot=(slot+1)&1;
         }
     }
