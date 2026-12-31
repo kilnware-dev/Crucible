@@ -94,7 +94,52 @@ fn main(i32 argc, char** argv) -> i32 {
     return exercise((usize)argc - 1);
 }
 '''
+tail = source.replace('std::malloc(count,', 'std::malloc(count + 1,').replace(
+    '    char value = first[index];', """    char& retained = first[index];
+    construct(first + count, 1);
+    first[count] = 'B';
+    char value = retained;
+    destroy(first + count, 1);
+    char retained_again = retained;
+    if (retained_again != value) { destroy(first,count); std::free(first); return 1; }""")
+retired = tail.replace('    char value = retained;', '    char& retired = first[count];\n    char value = retained;').replace(
+    '    char retained_again = retained;', '    char retained_again = retired;')
+regrown = retired.replace('    char retained_again = retired;', """    construct(first + count, 1);
+    first[count] = 'B';
+    char retained_again = retired;
+    destroy(first + count, 1);""")
+partial_fill = tail.replace("    first[count] = 'B';", "    clib::memset(first + count, 66, 1);").replace(
+    '    char value = retained;', '    char value = first[count];\n    value = retained;')
+uninitialized_tail = tail.replace("    first[count] = 'B';", '    char invalid = first[count];')
+uninitialized_gap = tail.replace('    clib::memset(first, 65, count);\n','').replace(
+    "    first[count] = 'B';", '    clib::memset(first + count, 66, 1);')
+mixed_copy = tail.replace("    first[count] = 'B';", """    char unit = 'B';
+    clib::memcpy(first + count, &unit, 1);""").replace(
+    '    char value = retained;', '    char value = first[count];\n    value = retained;')
+partial_move = tail.replace("    first[count] = 'B';", "    clib::memmove(first + count, first, 1);").replace(
+    '    char value = retained;', '    char value = first[count];')
+exact_promoted = exact.replace('std::malloc(2,','std::malloc(3,').replace(
+    '    char value = data[0];', """    char& retained = data[0];
+    construct(data + 2, 1);
+    data[2] = 'c';
+    destroy(data + 2, 1);
+    char value = retained;""")
+exact_retired = exact_promoted.replace('    char& retained = data[0];','    char& retained = data[1];').replace(
+    '    destroy(data + 2, 1);', '    destroy(data + 1, 2);').replace(
+    '    destroy(data,2);','    destroy(data,1);')
 cases = [
+    ('mixed_scalar_partial_copy', mixed_copy, None),
+    ('partial_overlapping_allocation_move', partial_move, None),
+    ('promoted_exact_alias_survives', exact_promoted, None),
+    ('promoted_exact_alias_retired', exact_retired, ('invalidated lifetime',)),
+    ('preserve_prefix_across_growth_and_shrink', tail, None),
+    ('retired_suffix_alias', retired, ('invalidated lifetime',)),
+    ('retired_suffix_after_regrowth', regrown, ('invalidated lifetime',)),
+    ('initialize_partial_suffix', partial_fill, None),
+    ('uninitialized_grown_tail', uninitialized_tail, ('initialized','initialization')),
+    ('tail_write_does_not_initialize_gap', uninitialized_gap, ('initialized','initialization')),
+    ('growth_beyond_backing', tail.replace('std::malloc(count + 1,','std::malloc(count,'), ('backing byte range', 'outside the proven region')),
+    ('overlap_existing_prefix', tail.replace('construct(first + count, 1);', 'construct(first, 1);'), ('overlaps an existing live typed object',)),
     ('empty_runtime_prefix', empty_runtime, None),
     ('runtime_count', source, None),
     ('complete_copy', copy, None),

@@ -31,6 +31,15 @@ struct Interval {
     static Interval constant(i64 v) { return {v, v}; }
 };
 
+// Mathematical affine bounds over immutable integer symbols. They describe
+// proof-state intervals, not evaluated machine arithmetic. Non-wrapping
+// source arithmetic may be decomposed into these terms; other values are
+// retained as opaque symbols.
+struct AffineBound {
+    std::map<Id,i64> terms;
+    i64 constant{};
+    bool operator==(const AffineBound&) const = default;
+};
 enum class AddressKind { Unknown, Null, Sentinel, Region };
 struct Address {
     AddressKind kind{AddressKind::Unknown};
@@ -43,6 +52,10 @@ struct Address {
     // object's generation; a raw backing address carries no such witness.
     Id scalar_lifetime{};
     i64 scalar_origin{};
+    // A homogeneous prefix alias captures its origin and the latest
+    // lifetime epoch at formation; later suffix retirements, not growth,
+    // invalidate this designation if they can overlap that origin.
+    std::shared_ptr<const AffineBound> prefix_origin;
 };
 
 struct Value {
@@ -131,15 +144,20 @@ struct Region {
     std::map<i64, Id> scalar_lifetimes; // exact placed scalar object generations
     // A counted trivial placement loop establishes every member of one
     // homogeneous prefix, without allocating a proof object per element.
-    // All members keep this generation until the complete prefix ends.
+    // The accessible range and contiguous initialized prefix are separate.
+    // Retired suffix intervals retain epochs for older aliases.
     struct TypedPrefix {
         Type type;
-        Interval count;
-        Id count_symbol{};
+        AffineBound count;
+        AffineBound initialized;
+        Id generation{}; // current lifetime epoch
+    };
+    struct RetiredPrefix {
+        AffineBound first,last;
         Id generation{};
-        bool initialized{};
     };
     std::optional<TypedPrefix> typed_prefix;
+    std::vector<RetiredPrefix> retired_prefixes;
     bool retired_typed_prefix{};
     bool has_objects() const { return !objects.empty() || typed_prefix.has_value(); }
     // A release of another unclassified parameter may also have invalidated

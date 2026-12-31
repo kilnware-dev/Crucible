@@ -2581,9 +2581,13 @@ Verification Engine::run(const std::set<usize>& disconnected_providers,
             !fn.program_lifetime_helper && !fn.anonymous_lambda && contextual(fn) &&
             sources.contains(fn.span.file) && !sources.get(fn.span.file).imported_library_source &&
             sources.is_source_library(sources.get(fn.span.file).library_owner);
-        const bool local_contextual=(executable || private_provider_method) && !fn.native_extern && fn.function_abi.empty() &&
+        const bool private_tls_accessor=executable && !fn.external && !fn.exported && !fn.native_extern &&
+            std::any_of(program.thread_local_accessors.begin(),program.thread_local_accessors.end(),[&](const auto& entry) {
+                return entry.second==fn.id;
+            });
+        const bool local_contextual=private_tls_accessor || ((executable || private_provider_method) && !fn.native_extern && fn.function_abi.empty() &&
             fn.native_symbol.empty() && (contextual(fn) ||
-                                         (!fn.exported && global_dependent.contains(fn.id.index())));
+                                         (!fn.exported && global_dependent.contains(fn.id.index()))));
         return fn.id != test_entry && (test_contextual || local_contextual) &&
             !address_taken.contains(fn.id.index()) && identifiers.find(fn.name)!="main";
     };

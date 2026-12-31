@@ -138,8 +138,16 @@ void Engine::check_scalar_lifetime(const State& state,const Value& pointer,Sourc
     if (!address.scalar_lifetime) return;
     if (address.kind!=AddressKind::Region) fail(span,"scalar object designation has no backing provenance");
     const auto& region=state.regions.at(address.region);
-    if (region.alive==Liveness::Live && region.typed_prefix && region.typed_prefix->generation==address.scalar_lifetime)
+    if (address.prefix_origin) {
+        if (region.alive!=Liveness::Live || !region.typed_prefix ||
+            !affine_order(state,*address.prefix_origin,region.typed_prefix->count,true))
+            fail(span,"memory access uses an invalidated lifetime of a scalar prefix element");
+        for (const auto& retired:region.retired_prefixes) if (retired.generation>address.scalar_lifetime &&
+            !affine_order(state,*address.prefix_origin,retired.first,true) &&
+            !affine_order(state,retired.last,*address.prefix_origin))
+            fail(span,"memory access uses an invalidated lifetime of a scalar prefix element");
         return;
+    }
     const auto found=region.scalar_lifetimes.find(address.scalar_origin);
     if (region.alive!=Liveness::Live || found==region.scalar_lifetimes.end() || found->second!=address.scalar_lifetime)
         fail(span,"memory access uses an invalidated lifetime of a scalar placement object");
@@ -153,9 +161,11 @@ Value Engine::bind_scalar_lifetime(const State& state,Value pointer,Type type) c
     const auto width=size(type);
     if (region.typed_prefix && width && same_object_type(region.typed_prefix->type,type) &&
         typed_prefix_covers(state,region,address,*width)) {
-        address.scalar_lifetime=region.typed_prefix->generation;
-        address.scalar_origin=address.offset.exact()?address.offset.low:0;
-        return pointer;
+        if (auto origin=typed_prefix_index(state,address,*width)) {
+            address.scalar_lifetime=region.typed_prefix->generation;
+            address.prefix_origin=std::make_shared<const AffineBound>(*origin);
+            return pointer;
+        }
     }
     if (address.offset_symbol || !address.offset.exact()) return pointer;
     const auto last=width?add(address.offset.low,*width):std::optional<i64>{};
@@ -698,8 +708,8 @@ Value Engine::load(State& state, const Value& pointer, Type type, SourceSpan spa
     }
     access(state, pointer, type, false, span);
     auto& region = state.regions.at(pointer.address.region);
-    const bool initialized=region.initialized_all || (region.typed_prefix && region.typed_prefix->initialized &&
-        same_object_type(region.typed_prefix->type,type)) || (byte_type(type) && initialized_range(state,region,pointer.address,1));
+    const bool initialized=region.initialized_all || (region.typed_prefix && same_object_type(region.typed_prefix->type,type) &&
+        typed_prefix_initialized(state,region,pointer.address,*size(type))) || (byte_type(type) && initialized_range(state,region,pointer.address,1));
     if (pointer.address.offset_symbol) {
         if (auto at=region.symbolic_cells.find(pointer.address.offset_symbol);
             at!=region.symbolic_cells.end() && same_object_type(at->second.type,type)) {
@@ -938,6 +948,9 @@ void Engine::store(State& state, const Value& pointer, const Value& value, Type 
         for (auto& [id, other] : state.regions)
             if (id != pointer.address.region && other.kind == RegionKind::Parameter &&
                 !state.disjoint.contains(pair(id, pointer.address.region))) { other.cells.clear(); other.symbolic_cells.clear(); }
+    if (region.typed_prefix) if (auto index=typed_prefix_index(state,pointer.address,*size(type));
+        index && affine_equal(state,*index,region.typed_prefix->initialized))
+        if (auto end=affine_add(*index,AffineBound{{},1})) region.typed_prefix->initialized=*end;
     region.symbolic_cells.clear(); // unknown overlap cannot preserve value facts
     if (const auto written_end = add(pointer.address.offset.high,*size(type));
         pointer.address.offset.bounded() && written_end) {

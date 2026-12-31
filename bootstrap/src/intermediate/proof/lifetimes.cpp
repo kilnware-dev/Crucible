@@ -7,8 +7,13 @@ bool Engine::covered(const State& state, const Region& region, const Address& ad
     // A verified counted prefix is itself evidence of its backing range,
     // including an independently inferred caller obligation.
     if (typed_prefix_covers(state,region,address,width)) return true;
-    if (address.offset_symbol && width == 1 && region.extent_symbol && address.offset.low_known && address.offset.low>=0) {
-        if (state.proves_order(address.offset_symbol,region.extent_symbol,true)) return true;
+    if (address.offset_symbol && region.extent_symbol && address.offset.low_known && address.offset.low>=0 &&
+        (width==0 || width==1) && state.proves_order(address.offset_symbol,region.extent_symbol,width==1)) return true;
+    if (address.offset_symbol && region.extent_symbol && width>=0) {
+        const auto offset=affine_interval(state,address.offset,address.offset_symbol);
+        const auto extent=affine_symbol(state,region.extent_symbol);
+        if (offset && extent) if (const auto end=affine_add(*offset,AffineBound{{},width}))
+            if (affine_order(state,{},*offset) && affine_order(state,*end,*extent)) return true;
     }
     const auto end = add(address.offset.high,width);
     return address.offset.bounded() && address.offset.low >= 0 && end &&
@@ -44,71 +49,66 @@ bool Engine::initialized_range(const State& state,const Region& region,const Add
     return false;
 }
 
-bool Engine::typed_prefix_covers(const State& state,const Region& region,const Address& address,i64 width) const {
-    if (!region.typed_prefix || !address.offset.low_known || address.offset.low<0 || width<0) return false;
-    const auto& prefix=*region.typed_prefix;
-    const auto stride=size(prefix.type);
-    if (!stride || *stride<=0) return false;
-    if (*stride==1 && address.offset_symbol && prefix.count_symbol && width<=1 &&
-        state.proves_order(address.offset_symbol,prefix.count_symbol,width==1)) return true;
-    if (!address.offset.high_known) return false;
-    const auto end=add(address.offset.high,width);
-    if (!end || *end<0) return false;
-    const auto elements=*end / *stride + (*end % *stride != 0);
-    auto count=prefix.count;
-    if (prefix.count_symbol) if (const auto found=state.intervals.find(prefix.count_symbol);found!=state.intervals.end()) count=found->second;
-    return (count.low_known && count.low>=elements) ||
-        (prefix.count_symbol && proven_integer_at_least(state,prefix.count_symbol,elements));
+std::optional<AffineBound> Engine::typed_prefix_index(const State& state,const Address& address,i64 stride) const {
+    if (stride<=0) return {};
+    if (stride==1) return affine_interval(state,address.offset,address.offset_symbol);
+    if (!address.offset_symbol && address.offset.exact() && address.offset.low%stride==0)
+        return AffineBound{{},address.offset.low/stride};
+    return {};
 }
 
-bool Engine::counted_extent_fits(const State& state,const Region& region,const Value& count,i64 stride) const {
-    const auto length=state.interval(count);
-    if (stride<=0 || !length.low_known || length.low<0) return false;
-    if (length.high_known) if (const auto bytes=multiply_nonnegative(length.high,stride);
-        bytes && proven_extent_at_least(state,region,*bytes)) return true;
-    if (!count.symbol || !region.extent_symbol) return false;
-    if (stride==1 && state.proves_order(count.symbol,region.extent_symbol,false)) return true;
-    // Retain the actual product which sized an allocation; a no-wrap
-    // arithmetic certificate is essential before using a dynamic factor.
+bool Engine::typed_prefix_covers(const State& state,const Region& region,const Address& address,i64 width) const {
+    if (!region.typed_prefix || width<0) return false;
+    const auto stride=size(region.typed_prefix->type);
+    if (!stride || *stride<=0) return false;
+    const auto offset=affine_interval(state,address.offset,address.offset_symbol);
+    const auto bytes=affine_scale(region.typed_prefix->count,*stride);
+    if (offset && bytes) if (const auto end=affine_add(*offset,AffineBound{{},width}))
+        if (affine_order(state,{},*offset) && affine_order(state,*end,*bytes)) return true;
+    // A conservative interval fallback also covers nonsymbolic ranges.
+    if (!address.offset.bounded() || address.offset.low<0) return false;
+    const auto end=add(address.offset.high,width);
+    return end && bytes && affine_order(state,AffineBound{{},*end},*bytes);
+}
+
+bool Engine::typed_prefix_initialized(const State& state,const Region& region,const Address& address,i64 width) const {
+    if (!region.typed_prefix) return false;
+    const auto stride=size(region.typed_prefix->type);
+    const auto offset=affine_interval(state,address.offset,address.offset_symbol);
+    const auto bytes=stride?affine_scale(region.typed_prefix->initialized,*stride):std::optional<AffineBound>{};
+    if (offset && bytes) if (const auto end=affine_add(*offset,AffineBound{{},width}))
+        if (affine_order(state,{},*offset) && affine_order(state,*end,*bytes)) return true;
+    if (!address.offset.bounded() || address.offset.low<0) return false;
+    const auto end=add(address.offset.high,width);
+    return end && bytes && affine_order(state,AffineBound{{},*end},*bytes);
+}
+
+bool Engine::counted_extent_fits(const State& state,const Region& region,const AffineBound& count,i64 stride) const {
+    if (stride<=0 || !affine_order(state,{},count)) return false;
+    const auto bytes=affine_scale(count,stride);
+    if (!bytes) return false;
+    if (region.extent_symbol) {
+        const auto extent=affine_symbol(state,region.extent_symbol);
+        if (extent && affine_order(state,*bytes,*extent)) return true;
+    }
+    const auto extent=state.extent(region);
+    if (extent.low_known && affine_order(state,*bytes,AffineBound{{},extent.low})) return true;
+    if (!region.extent_symbol) return false;
+    // A runtime allocation can use a larger element width than the
+    // requested prefix. Keep the original non-wrapping product proof;
+    // a non-affine factor is not silently treated as a constant.
     for (const auto& [id,product]:state.symbols) {
         if (!product.numeric_origin || !product.numeric_origin->no_wrap ||
             product.numeric_origin->operation!=K::punc_star ||
             !state.proves_order(id,region.extent_symbol,false)) continue;
-        const auto& origin=*product.numeric_origin;
         const auto enough=[&](Id elements,Id factor) {
             const auto found=state.intervals.find(factor);
+            const auto bound=affine_symbol(state,elements);
             return found!=state.intervals.end() && found->second.low_known && found->second.low>=stride &&
-                state.proves_order(count.symbol,elements,false);
+                bound && affine_order(state,count,*bound);
         };
-        if (enough(origin.left,origin.right) || enough(origin.right,origin.left)) return true;
-    }
-    return false;
-}
-
-bool Engine::counted_extent_equal(const State& state,const Region::TypedPrefix& prefix,const Value& byte_count) const {
-    const auto stride=size(prefix.type);
-    if (!stride || *stride<=0) return false;
-    auto elements=prefix.count;
-    if (prefix.count_symbol) if (const auto found=state.intervals.find(prefix.count_symbol);found!=state.intervals.end()) elements=found->second;
-    const auto bytes=state.interval(byte_count);
-    if (elements.exact() && bytes.exact()) {
-        const auto expected=multiply_nonnegative(elements.low,*stride);
-        return expected && *expected==bytes.low;
-    }
-    const auto equal=[&](Id left,Id right) {
-        return left && right && state.proves_order(left,right,false) && state.proves_order(right,left,false);
-    };
-    if (*stride==1 && equal(prefix.count_symbol,byte_count.symbol)) return true;
-    for (const auto& [id,product]:state.symbols) {
-        if (!equal(id,byte_count.symbol) || !product.numeric_origin || !product.numeric_origin->no_wrap ||
-            product.numeric_origin->operation!=K::punc_star) continue;
-        const auto& origin=*product.numeric_origin;
-        const auto matches=[&](Id count,Id factor) {
-            const auto found=state.intervals.find(factor);
-            return equal(count,prefix.count_symbol) && found!=state.intervals.end() &&
-                found->second.exact() && found->second.low==*stride;
-        };
-        if (matches(origin.left,origin.right) || matches(origin.right,origin.left)) return true;
+        if (enough(product.numeric_origin->left,product.numeric_origin->right) ||
+            enough(product.numeric_origin->right,product.numeric_origin->left)) return true;
     }
     return false;
 }
@@ -118,40 +118,52 @@ void Engine::typed_prefix_transition(State& state,const Value& pointer,const Val
     auto& region=state.regions.at(address.region);
     const auto length=state.interval(count);
     const auto stride=size(type), alignment=native_alignment(type);
+    const auto start=stride?typed_prefix_index(state,address,*stride):std::optional<AffineBound>{};
+    const auto amount=affine_value(state,count);
+    const auto finish=start && amount?affine_add(*start,*amount):std::optional<AffineBound>{};
     if (!length.low_known || length.low<0 || !stride || *stride<=0 || !alignment || *alignment<=0 ||
-        type.pointer_depth || !pointer.type.mutable_pointee() || address.offset_symbol || !address.offset.exact() || address.offset.low!=0 ||
-        address.scalar_lifetime || region.parent || region.backing || region.read_only || region.discarded_range ||
+        !start || !finish || !affine_order(state,{},*start) ||
+        type.pointer_depth || !pointer.type.mutable_pointee() ||
+        region.parent || region.backing || region.read_only || region.discarded_range ||
         region.foreign_consumed || region.alive==Liveness::Dead || region.nullness==Nullness::Null || region.declared_bytes)
-        fail(span,"typed prefix lifetime requires live writable allocation backing and nonnegative count at its base");
+        fail(span,"typed prefix lifetime requires live writable allocation backing and nonnegative aligned range");
     const bool incoming=region.kind==RegionKind::Parameter && region.parameter && state.infer_requirements &&
         (!region.object_type.class_type || same_object_type(region.object_type,type));
     if (!incoming && region.kind!=RegionKind::Resource)
         fail(span,"typed prefix lifetime requires proved independently owned allocation backing");
     if (length.exact() && length.low==0) return;
-    if (region.typed_prefix) {
-        auto existing=region.typed_prefix->count;
-        if (region.typed_prefix->count_symbol) if (const auto found=state.intervals.find(region.typed_prefix->count_symbol);found!=state.intervals.end()) existing=found->second;
-        if (existing.exact() && existing.low==0) region.typed_prefix.reset();
-    }
-    const auto* cls=program.find(type.class_type);
-    const auto amount=(length.exact()?std::to_string(length.low):"symbol #"+std::to_string(count.symbol))+
-        " elements of '"+(cls?std::string(identifiers.find(cls->name)):std::string("scalar"))+"'";
+    if (region.typed_prefix && affine_equal(state,region.typed_prefix->count,{})) region.typed_prefix.reset();
+    const auto label=(length.exact()?std::to_string(length.low):"symbol #"+std::to_string(count.symbol))+
+        " scalar elements";
     for (const auto killed:region.possible_releases) if (!state.disjoint.contains(pair(address.region,killed))) {
         if (!incoming) fail(span,"typed prefix may designate an invalidated allocation lifetime");
         state.require("distinct allocation identities: "+describe_region(state,address.region)+" and "+
             describe_region(state,killed),span);state.disjoint.insert(pair(address.region,killed));
     }
     if (begin) {
-        if (region.has_objects()) fail(span,"typed prefix placement overlaps an existing live typed object");
-        if (incoming) {
-            for (const auto killed:region.possible_releases) if (!state.disjoint.contains(pair(address.region,killed))) {
-                state.require("distinct allocation identities: "+describe_region(state,address.region)+" and "+
-                    describe_region(state,killed),span);state.disjoint.insert(pair(address.region,killed));
+        if (region.typed_prefix && (!same_object_type(region.typed_prefix->type,type) ||
+            !affine_equal(state,*start,region.typed_prefix->count)))
+            fail(span,"typed prefix placement overlaps an existing live typed object or leaves a gap");
+        // Convert a complete existing exact scalar prefix into a counted
+        // prefix only when every slot is independently established. Keep
+        // exact generation witnesses for already formed aliases.
+        if (!region.typed_prefix && !region.objects.empty()) {
+            i64 elements=0,initialized=0;
+            for (const auto& [offset,object]:region.objects) {
+                if (offset!=elements**stride || !same_object_type(object,type) ||
+                    region.object_regions.contains(offset) || !region.scalar_lifetimes.contains(offset))
+                    fail(span,"typed prefix placement overlaps an existing live typed object or leaves a gap");
+                if (initialized==elements && region.cells.contains(offset)) ++initialized;
+                ++elements;
             }
-            state.require(describe_region(state,address.region)+" requires live writable aligned vacant backing for a prefix of "+amount,span);
-            // Two unresolved incoming parameters cannot establish overlapping
-            // independent occupancies. Actual callers still prove aliasing
-            // against concrete backing; inferred paths require distinction.
+            if (!affine_equal(state,*start,AffineBound{{},elements}))
+                fail(span,"typed prefix placement overlaps an existing live typed object or leaves a gap");
+            region.typed_prefix=Region::TypedPrefix{type,AffineBound{{},elements},AffineBound{{},initialized},state.fresh()};
+        }
+        if (!region.typed_prefix && !affine_equal(state,*start,{}))
+            fail(span,"typed prefix placement requires contiguous live elements from the allocation base");
+        if (incoming) {
+            state.require(describe_region(state,address.region)+" requires live writable aligned vacant backing through the end of "+label,span);
             for (const auto& [other_id,other]:state.regions)
                 if (other_id!=address.region && other.kind==RegionKind::Parameter && other.has_objects() &&
                     !state.disjoint.contains(pair(other_id,address.region))) {
@@ -162,71 +174,79 @@ void Engine::typed_prefix_transition(State& state,const Value& pointer,const Val
             if (!region.alignment || *region.alignment<*alignment) region.alignment=*alignment;
         } else {
             if (region.alive!=Liveness::Live || region.nullness!=Nullness::NonNull ||
-                !counted_extent_fits(state,region,count,*stride))
+                !counted_extent_fits(state,region,*finish,*stride))
                 fail(span,"typed prefix placement exceeds its proved backing byte range");
             const auto known=proved_alignment(state,region);
             if (!known || *known<*alignment) fail(span,"typed prefix placement lacks proved backing alignment");
         }
-        region.initialized_all=false;region.initialized_ranges.clear();region.cells.clear();region.symbolic_cells.clear();
-        const bool rebuilding_prefix=region.retired_typed_prefix;
-        region.retired_typed_prefix=false;
-        // Small exact counts keep the existing independent per-element
-        // representation, so local partial destruction remains supported.
-        if (!incoming && !rebuilding_prefix && count.integer_bits && length.exact() && length.low<=64) {
-            const auto total=multiply_nonnegative(length.low,*stride);
-            if (!total) fail(span,"typed prefix extent overflows");
-            if (incoming && (!region.extent.low_known || region.extent.low<*total)) {
-                region.extent.low=*total;region.extent.low_known=true;
-            }
-            for (i64 index=0;index<length.low;++index) {
-                const auto offset=index * *stride;
-                for (auto retired=region.ended_objects.begin();retired!=region.ended_objects.end();) {
-                    const auto end=add(retired->first,size(retired->second).value_or(0));
-                    if (!end) fail(span,"retired scalar layout is not established");
-                    if (retired->first<offset+*stride && *end>offset) {
-                        if (retired->first<offset || *end>offset+*stride)
-                            fail(span,"counted scalar placement partially overlaps a retired object");
-                        retired=region.ended_objects.erase(retired);
-                    } else ++retired;
+        if (region.typed_prefix) {
+            region.typed_prefix->count=*finish;
+            region.typed_prefix->generation=state.fresh();
+        } else {
+            region.initialized_all=false;region.initialized_ranges.clear();region.cells.clear();region.symbolic_cells.clear();
+            const bool rebuilding=region.retired_typed_prefix;
+            // Small exact counts keep independent per-element lifetimes.
+            if (!incoming && !rebuilding && count.integer_bits && length.exact() && length.low<=64) {
+                const auto total=multiply_nonnegative(length.low,*stride);
+                if (!total) fail(span,"typed prefix extent overflows");
+                for (i64 index=0;index<length.low;++index) {
+                    const auto offset=index**stride;
+                    for (auto retired=region.ended_objects.begin();retired!=region.ended_objects.end();) {
+                        const auto end=add(retired->first,size(retired->second).value_or(0));
+                        if (!end) fail(span,"retired scalar layout is not established");
+                        if (retired->first<offset+*stride && *end>offset) {
+                            if (retired->first<offset || *end>offset+*stride)
+                                fail(span,"counted scalar placement partially overlaps a retired object");
+                            retired=region.ended_objects.erase(retired);
+                        } else ++retired;
+                    }
+                    region.objects.emplace(offset,type);
+                    region.scalar_lifetimes.emplace(offset,state.fresh());
                 }
-                region.objects.emplace(offset,type);
-                region.scalar_lifetimes.emplace(offset,state.fresh());
-            }
-        } else region.typed_prefix=Region::TypedPrefix{type,length,count.symbol,state.fresh(),false};
-        state.effects.push_back("construct live uninitialized contiguous scalar prefix");
+            } else region.typed_prefix=Region::TypedPrefix{type,*finish,{},state.fresh()};
+        }
+        region.retired_typed_prefix=false;
+        state.effects.push_back("construct live uninitialized contiguous scalar prefix suffix");
         return;
     }
     if (region.typed_prefix) {
-        const auto prefix=*region.typed_prefix;
-        auto existing=prefix.count;
-        if (prefix.count_symbol) if (const auto found=state.intervals.find(prefix.count_symbol);found!=state.intervals.end()) existing=found->second;
-        const bool same=(count.symbol && prefix.count_symbol && state.proves_order(count.symbol,prefix.count_symbol,false) &&
-            state.proves_order(prefix.count_symbol,count.symbol,false)) ||
-            (length.exact() && existing.exact() && length.low==existing.low);
-        if (!same || !same_object_type(prefix.type,type)) fail(span,"discard must consume the complete live typed prefix");
-        region.typed_prefix.reset();region.retired_typed_prefix=true;
-    } else if (length.exact() && length.low<=4096 && !region.objects.empty()) {
-        // A canonical counted discard may also consume scalar objects
-        // constructed individually by the original unrolled path.
+        auto& prefix=*region.typed_prefix;
+        if (!same_object_type(prefix.type,type) || !affine_equal(state,*finish,prefix.count))
+            fail(span,"discard must consume the complete live typed prefix or a proved suffix");
+        region.retired_prefixes.push_back({*start,prefix.count,state.fresh()});
+        // Exact aliases formed before promotion retain their original
+        // witnesses only when their original element provably survives.
+        for (auto at=region.objects.begin();at!=region.objects.end();) {
+            if (affine_order(state,AffineBound{{},at->first / *stride},*start,true)) {++at;continue;}
+            region.scalar_lifetimes.erase(at->first);
+            region.ended_objects.insert_or_assign(at->first,at->second);
+            at=region.objects.erase(at);
+        }
+        if (affine_order(state,*start,prefix.initialized)) prefix.initialized=*start;
+        else if (!affine_order(state,prefix.initialized,*start)) prefix.initialized={};
+        prefix.count=*start;prefix.generation=state.fresh();
+        if (affine_equal(state,*start,{})) {region.typed_prefix.reset();region.retired_typed_prefix=true;}
+        // Preserve only explicitly tracked values whose location survives.
+        for (auto it=region.cells.begin();it!=region.cells.end();)
+            if (affine_order(state,AffineBound{{},it->first / *stride},*start,true)) ++it;
+            else it=region.cells.erase(it);
+    } else if (length.exact() && length.low<=4096 && start->terms.empty() && !region.objects.empty()) {
         for (i64 i=0;i<length.low;++i) {
             budget(span);
-            const auto offset=multiply_nonnegative(i,*stride);
+            auto element=add(start->constant,i);
+            const auto offset=element?multiply_nonnegative(*element,*stride):std::optional<i64>{};
             if (!offset) fail(span,"typed prefix discard extent overflows");
             const auto object=region.objects.find(*offset);
             if (object==region.objects.end() || region.object_regions.contains(*offset) || !same_object_type(object->second,type))
                 fail(span,"typed prefix discard requires every matching live independent scalar object");
         }
         for (i64 i=0;i<length.low;++i) {
-            const auto offset=i * *stride;
+            const auto offset=(start->constant+i)**stride;
             region.ended_objects.insert_or_assign(offset,type);region.objects.erase(offset);region.scalar_lifetimes.erase(offset);
             region.cells.erase(offset);
         }
-    } else if (incoming && !region.has_objects() && !region.retired_typed_prefix && region.ended_objects.empty()) {
-        for (const auto killed:region.possible_releases) if (!state.disjoint.contains(pair(address.region,killed))) {
-            state.require("distinct allocation identities: "+describe_region(state,address.region)+" and "+describe_region(state,killed),span);
-            state.disjoint.insert(pair(address.region,killed));
-        }
-        state.require(describe_region(state,address.region)+" requires the complete live independent scalar prefix of "+amount+" and release authority",span);
+    } else if (incoming && !region.has_objects() && !region.retired_typed_prefix && region.ended_objects.empty() && affine_equal(state,*start,{})) {
+        state.require(describe_region(state,address.region)+" requires the complete live independent scalar prefix of "+label+" and release authority",span);
         region.alive=Liveness::Live;region.nullness=Nullness::NonNull;region.retired_typed_prefix=true;
     } else fail(span,"discard requires a matching live typed prefix");
     region.initialized_all=false;region.initialized_ranges.clear();region.symbolic_cells.clear();
@@ -235,7 +255,7 @@ void Engine::typed_prefix_transition(State& state,const Value& pointer,const Val
         if (other_id!=address.region && other.kind==RegionKind::Parameter && !state.disjoint.contains(pair(other_id,address.region))) {
             other.possible_releases.insert(address.region);other.cells.clear();other.symbolic_cells.clear();
         }
-    state.effects.push_back("end counted scalar prefix lifetimes");
+    state.effects.push_back("end counted scalar prefix suffix lifetimes");
 }
 
 void Engine::lifetime_transition(State& state, Frame& frame, const Function::LifetimeTransition& event) {
@@ -263,8 +283,17 @@ void Engine::lifetime_transition(State& state, Frame& frame, const Function::Lif
         fail(event.span,"changing the lifetime of an inferred typed input element requires verified backing storage");
     thread_access(state,id,true,event.span,true);
     auto& region = state.regions.at(id);
-    if (!event.count && (region.typed_prefix || region.retired_typed_prefix))
-        fail(event.span,"individual placement requires splitting the counted scalar prefix");
+    if (!event.count && (region.typed_prefix || region.retired_typed_prefix)) {
+        if (!scalar(event.type) || event.type.pointer_depth || builtin(event.type)==K::kw_u08)
+            fail(event.span,"individual placement requires splitting the counted scalar prefix");
+        Value one;one.range=Interval::constant(1);
+        typed_prefix_transition(state,pointer,one,event.type,event.begin,event.span);
+        if (event.begin) {
+            pointer.address.scalar_lifetime=0;pointer.address.prefix_origin.reset();
+            assign(frame,event.address,state.remember(bind_scalar_lifetime(state,pointer,event.type)));
+        }
+        return;
+    }
     if (event.begin && region.kind==RegionKind::External && region.requires_explicit_backing)
         fail(event.span,"placement requires explicitly established backing storage for a modeled native result");
     const auto* event_class=program.find(event.type.class_type);
