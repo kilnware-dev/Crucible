@@ -285,6 +285,11 @@ core::Result<void> ast_lowerer::lower_instance(InstanceRequest::ID request, std:
             if (core::source_location_intrinsic(operation)) {
                 valid = parameters.empty() && !declaration.c_variadic &&
                     result == (core::source_location_text(operation) ? builtin_type(K::kw_char,1) : builtin_type(K::kw_usize));
+            } else if (core::abstract_address_intrinsic(operation)) {
+                const bool wait=operation==I::AbstractWaitAddress;
+                valid = result==builtin_type(K::kw_void) && !declaration.c_variadic && declaration.failure_types.empty() &&
+                    parameters.size()==(wait?3:1) && parameters[0].type==builtin_type(K::kw_void,1);
+                if (valid && wait) valid = parameters[1].type==builtin_type(K::kw_void,1) && parameters[2].type==builtin_type(K::kw_usize);
             } else if (core::abstract_thread_intrinsic(operation)) {
                 valid = result==builtin_type(K::kw_void) && !declaration.c_variadic && declaration.failure_types.empty() &&
                     !parameters.empty() && !parameters[0].type.reference_access;

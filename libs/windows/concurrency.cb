@@ -6,9 +6,23 @@ export namespace win32 {
     meta const u32 WAIT_FAILED = 0xffffffff;
     meta const u16 ALL_PROCESSOR_GROUPS = 0xffff;
 
-    extern "system" fn WaitOnAddress(void* address, void* compare_address, usize size, u32 milliseconds) -> BOOL;
-    extern "system" fn WakeByAddressSingle(void* address);
-    extern "system" fn WakeByAddressAll(void* address);
+    extern "intrinsic" {
+        fn abstract_wait_address(void* address, void* expected, usize size);
+        fn abstract_notify_address(void* address);
+    }
+    extern "system" abstract fn WaitOnAddress(void* address, void* compare_address, usize size, u32 milliseconds) -> BOOL {
+        abstract_wait_address(address, compare_address, size);
+        BOOL result = WaitOnAddress(address, compare_address, size, milliseconds);
+        return result;
+    }
+    extern "system" abstract fn WakeByAddressSingle(void* address) {
+        abstract_notify_address(address);
+        WakeByAddressSingle(address);
+    }
+    extern "system" abstract fn WakeByAddressAll(void* address) {
+        abstract_notify_address(address);
+        WakeByAddressAll(address);
+    }
     #["state": {"operation": "output", "destination": "result", "failure": BOOL::FALSE}]
     extern "system" fn QueryPerformanceCounter(mut i64* result) -> BOOL;
     #["state": {"operation": "output", "destination": "result", "failure": BOOL::FALSE}]
