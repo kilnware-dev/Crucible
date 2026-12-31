@@ -2785,6 +2785,18 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
     using Block=Function::BasicBlock::ID;
     if (state.has_children() || state.child_first_id || !state.mutexes.empty()) return false;
     const auto header=block_id;
+    // Opt-in diagnostic only: a function-name filter allows one focused
+    // reproduction to report why its mathematical induction was inadmissible.
+    const auto* prefix_trace_filter=std::getenv("CRUCIBLE_PROOF_PREFIX_TRACE");
+    const auto prefix_trace_name=identifiers.find(fn.name);
+    const bool prefix_trace=prefix_trace_filter && *prefix_trace_filter &&
+        prefix_trace_name.find(prefix_trace_filter)!=std::string_view::npos;
+    const auto prefix_note=[&](const char* slice,int line) {
+        if (prefix_trace) std::fprintf(stderr,
+            "PROOF_PREFIX_TRACE function=%.*s header=%zu slice=%s line=%d\n",
+            static_cast<int>(prefix_trace_name.size()),prefix_trace_name.data(),header.index(),slice,line);
+    };
+
     const auto& test=fn.blocks.at(header.index());
     if (test.terminator.kind!=Term::Kind::ConditionalBranch) return false;
     // Classify edges by whether they can eventually reach the header. The
@@ -2971,14 +2983,14 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
                 slot.read_only || slot.native_exposed || slot.storage_ended || slot.discarded_range ||
                 slot.backing || slot.placement_object || slot.occupant || slot.has_objects() ||
                 !slot.symbolic_cells.empty() || !slot.initialized_ranges.empty() || !slot.possible_releases.empty())
-                return {};
+                return (prefix_note("field_owner",__LINE__),std::nullopt);
             std::set<Id> visited{id};
             auto child=id;
             for (;;) {
                 const auto& member=state.regions.at(child);
                 if (!member.parent) break;
                 const auto parent=member.parent;
-                if (!visited.insert(parent).second || visited.size()>64 || !state.regions.contains(parent)) return {};
+                if (!visited.insert(parent).second || visited.size()>64 || !state.regions.contains(parent)) return (prefix_note("field_owner",__LINE__),std::nullopt);
                 const auto& owner=state.regions.at(parent);
                 const auto* cls=program.find(owner.object_type.class_type);
                 if (!record(owner.object_type) || !cls || owner.alive!=Liveness::Live ||
@@ -2988,21 +3000,24 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
                     owner.has_objects() || owner.declared_bytes || !owner.cells.empty() ||
                     !owner.symbolic_cells.empty() || !owner.initialized_ranges.empty() ||
                     !owner.object_regions.empty() || !owner.possible_releases.empty())
-                    return {};
+                    return (prefix_note("field_owner",__LINE__),std::nullopt);
                 usize slots=0;
                 for (const auto& [index,field]:owner.fields) if (field==child) {
                     if (index>=cls->fields.size() || !same_object_type(cls->fields[index].type,member.object_type))
-                        return {};
+                        return (prefix_note("field_owner",__LINE__),std::nullopt);
                     ++slots;
                 }
-                if (slots!=1) return {};
+                if (slots!=1) return (prefix_note("field_owner",__LINE__),std::nullopt);
                 child=parent;
             }
             const auto& root=state.regions.at(child);
+            if (prefix_trace) std::fprintf(stderr,
+                "PROOF_PREFIX_TRACE field=%zu root=%zu resource=%zu root_owner=%zu resource_owner=%zu helper=%zu\n",
+                id,child,target,root.owner_frame,resource.owner_frame,frame.id);
             const bool global=root.kind==RegionKind::Global && state.running_program &&
                 !state.independent_library_globals &&
                 std::any_of(state.global_slots.begin(),state.global_slots.end(),[&](const auto& entry){return entry.second==child;});
-            if (root.kind!=RegionKind::Stack && !global) return {};
+            if (root.kind!=RegionKind::Stack && !global) return (prefix_note("field_owner",__LINE__),std::nullopt);
             if (resource.owner_frame!=frame.id && resource.owner_frame!=root.owner_frame) {
                 // A constructor can still carry its actual allocation debt
                 // while storing the base in its caller's semantic field and
@@ -3011,7 +3026,7 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
                 // Require a live exact owner-frame slot carrying the same
                 // resource; the checked loop must preserve both designations
                 // and the resource's original responsibility token.
-                if (!resource.owner_frame) return {};
+                if (!resource.owner_frame) return (prefix_note("field_owner",__LINE__),std::nullopt);
                 std::optional<Id> bearer;
                 for (const auto& [candidate,region]:state.regions) {
                     if (region.kind!=RegionKind::Stack || region.alive!=Liveness::Live ||
@@ -3024,10 +3039,10 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
                         base.address.region==target && !base.address.sum_member && !base.address.offset_symbol &&
                         base.address.offset.exact() && base.address.offset.low==0) {bearer=candidate;break;}
                 }
-                if (!bearer) return {};
+                if (!bearer) return (prefix_note("field_owner",__LINE__),std::nullopt);
                 field_prefix_transit_owners.emplace(target,*bearer);
             }
-            if (result) return {}; // no ambiguous second semantic owner field
+            if (result) return (prefix_note("field_owner",__LINE__),std::nullopt); // no ambiguous second semantic owner field
             result=id;
         }
         // Incoming/foreign storage with an unresolved physical alias must
@@ -3037,7 +3052,8 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
                 (other.kind==RegionKind::Parameter || other.kind==RegionKind::External) &&
                 (!other.cells.empty() || !other.symbolic_cells.empty() || other.has_objects() ||
                     other.initialized_all || !other.initialized_ranges.empty()) &&
-                !state.disjoint.contains(pair(id,target))) return {};
+                !state.disjoint.contains(pair(id,target))) return (prefix_note("field_owner",__LINE__),std::nullopt);
+        if (!result) prefix_note("field_owner.no_candidate",__LINE__);
         return result;
     };
 
@@ -3053,32 +3069,32 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
         const auto stride=size(type),alignment=native_alignment(type);
         if (!stride || *stride<=0 || !alignment || *alignment<=0 ||
             region.objects.empty() || region.objects.size()>4096 ||
-            region.objects.size()!=region.scalar_lifetimes.size()) return {};
+            region.objects.size()!=region.scalar_lifetimes.size()) return (prefix_note("explicit_prefix",__LINE__),std::nullopt);
         const auto known=proved_alignment(state,region);
-        if (!known || *known<*alignment) return {};
+        if (!known || *known<*alignment) return (prefix_note("explicit_prefix",__LINE__),std::nullopt);
         i64 elements=0;
         for (const auto& [offset,object]:region.objects) {
             const auto generation=region.scalar_lifetimes.find(offset);
             if (generation==region.scalar_lifetimes.end() || !generation->second || !same_object_type(object,type) ||
-                offset<0 || offset%*stride) return {};
+                offset<0 || offset%*stride) return (prefix_note("explicit_prefix",__LINE__),std::nullopt);
             if (region.typed_prefix) {
                 // Older independent witnesses can occupy a proper subset
                 // of a previously promoted prefix. They must still lie
                 // within its established count and have the same type.
                 const auto end=add(offset / *stride,1);
-                if (!end || !affine_order(state,AffineBound{{},*end},region.typed_prefix->count)) return {};
+                if (!end || !affine_order(state,AffineBound{{},*end},region.typed_prefix->count)) return (prefix_note("explicit_prefix",__LINE__),std::nullopt);
             } else {
                 const auto expected=affine_product(elements,*stride);
-                if (!expected || offset!=*expected) return {};
+                if (!expected || offset!=*expected) return (prefix_note("explicit_prefix",__LINE__),std::nullopt);
                 const auto cell=region.cells.find(offset);
                 if (!region.initialized_all &&
-                    (cell==region.cells.end() || !same_object_type(cell->second.type,type))) return {};
+                    (cell==region.cells.end() || !same_object_type(cell->second.type,type))) return (prefix_note("explicit_prefix",__LINE__),std::nullopt);
             }
             ++elements;
         }
         if (region.typed_prefix) return region.typed_prefix;
         const AffineBound count{{},elements};
-        if (!counted_extent_fits(state,region,count,*stride)) return {};
+        if (!counted_extent_fits(state,region,count,*stride)) return (prefix_note("explicit_prefix",__LINE__),std::nullopt);
         // generation zero denotes an uncommitted representation witness,
         // never a value used to validate an existing pointer.
         return Region::TypedPrefix{type,count,count,0};
@@ -3092,12 +3108,12 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
     // independently owned element graph participates in this proof.
     const auto prefix_cell=[&](intermediate::Value::ID address,Type type)->std::optional<Id> {
         if (!address || !integer(type) || builtin(type)==K::kw_bool ||
-            !state.borrowed_native_regions.empty() || !state.native_scalar_resources.empty()) return {};
+            !state.borrowed_native_regions.empty() || !state.native_scalar_resources.empty()) return (prefix_note("prefix_cell",__LINE__),std::nullopt);
         const auto definition=loop_defs.find(address.index());
-        if (definition==loop_defs.end()) return {};
+        if (definition==loop_defs.end()) return (prefix_note("prefix_cell",__LINE__),std::nullopt);
         const auto& offset=*definition->second;
         if (offset.kind!=I::Kind::PointerOffset || offset.operation==K::punc_minus || offset.arguments.size()!=2 ||
-            !same_object_type(offset.operand_type,type)) return {};
+            !same_object_type(offset.operand_type,type)) return (prefix_note("prefix_cell",__LINE__),std::nullopt);
         auto base=stable_address(stable_address,offset.arguments.front(),0);
         const bool candidate_only=!base;
         if (!base) {
@@ -3105,16 +3121,21 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
             // The widened iteration reevaluates the actual pointer-producing
             // field/read-only accessor and independently checks its target.
             const auto found=frame.values.find(offset.arguments.front().index());
-            if (found==frame.values.end()) return {};
+            if (found==frame.values.end()) return (prefix_note("prefix_cell",__LINE__),std::nullopt);
             base=found->second;
         }
         if (!base || base->address.kind!=AddressKind::Region || base->address.offset_symbol ||
             base->address.sum_member || !base->address.offset.exact() || base->address.offset.low!=0)
-            return {};
+            return (prefix_note("prefix_cell",__LINE__),std::nullopt);
         const auto id=base->address.region;
         const auto at=state.regions.find(id);
-        if (at==state.regions.end()) return {};
+        if (at==state.regions.end()) return (prefix_note("prefix_cell",__LINE__),std::nullopt);
         const auto& region=at->second;
+        if (prefix_trace) std::fprintf(stderr,
+            "PROOF_PREFIX_TRACE resource=%zu owner=%zu objects=%zu scalar_lifetimes=%zu cells=%zu typed_prefix=%d declared_bytes=%d retired=%d\n",
+            id,region.owner_frame,region.objects.size(),region.scalar_lifetimes.size(),region.cells.size(),
+            static_cast<int>(region.typed_prefix.has_value()),static_cast<int>(region.declared_bytes),
+            static_cast<int>(region.retired_typed_prefix));
         if (region.kind!=RegionKind::Resource || !frame.id || region.parameter ||
             region.family.empty() || region.alive!=Liveness::Live || region.nullness!=Nullness::NonNull ||
             region.read_only || !region.readable || region.native_exposed || region.storage_ended ||
@@ -3125,17 +3146,17 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
             !region.object_regions.empty() || !region.fields.empty() ||
             !region.ended_objects.empty() || !region.retired_prefixes.empty() ||
             !region.possible_releases.empty() || state.pending_relinquish.contains(id))
-            return {};
+            return (prefix_note("prefix_cell",__LINE__),std::nullopt);
         const bool explicit_lifetimes=!region.objects.empty() || !region.scalar_lifetimes.empty();
         auto prefix=region.typed_prefix;
         if (explicit_lifetimes) prefix=explicit_prefix(region,type);
         if (!prefix || !same_object_type(prefix->type,type) ||
-            !affine_equal(state,prefix->initialized,prefix->count)) return {};
+            !affine_equal(state,prefix->initialized,prefix->count)) return (prefix_note("prefix_cell",__LINE__),std::nullopt);
         for (const auto& [other_id,other]:state.regions)
-            if (other_id!=id && (other.parent==id || other.backing==id)) return {};
+            if (other_id!=id && (other.parent==id || other.backing==id)) return (prefix_note("prefix_cell",__LINE__),std::nullopt);
         if (candidate_only || region.owner_frame!=frame.id || explicit_lifetimes) {
             const auto owner=field_owner(id,type);
-            if (!owner) return {};
+            if (!owner) return (prefix_note("prefix_cell",__LINE__),std::nullopt);
             field_prefix_owners.emplace(id,*owner);
         }
         prefix_models.emplace(id,*prefix);
@@ -3322,26 +3343,26 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
     const auto check_block=[&](const Function::BasicBlock& block,bool is_header)->bool {
         for (const auto& ins:block.instructions) {
             for (auto arg:ins.arguments)
-                if (!arg || (loop_defs.contains(arg.index()) && !seen.contains(arg.index()))) return false;
+                if (!arg || (loop_defs.contains(arg.index()) && !seen.contains(arg.index()))) return (prefix_note("check_block",__LINE__),false);
             switch (ins.kind) {
             case I::Kind::Integer:case I::Kind::Boolean:case I::Kind::ZeroInitialize:case I::Kind::NullPointer:
-                if (!scalar(ins.type)) return false;
+                if (!scalar(ins.type)) return (prefix_note("check_block",__LINE__),false);
                 break;
             case I::Kind::Conversion:case I::Kind::Binary:
-                if (!scalar(ins.type) || !scalar(ins.operand_type)) return false;
+                if (!scalar(ins.type) || !scalar(ins.operand_type)) return (prefix_note("check_block",__LINE__),false);
                 break;
             case I::Kind::FieldAddress:case I::Kind::PointerOffset:
-                if (!ins.type.pointer_depth) return false;
+                if (!ins.type.pointer_depth) return (prefix_note("check_block",__LINE__),false);
                 break;
             case I::Kind::Allocate:
-                if (is_header || !ins.result || ins.boolean || !scalar(ins.operand_type)) return false;
+                if (is_header || !ins.result || ins.boolean || !scalar(ins.operand_type)) return (prefix_note("check_block",__LINE__),false);
                 break;
             case I::Kind::Load:case I::Kind::Store: {
                 const bool write=ins.kind==I::Kind::Store;
-                if ((is_header && write) || !scalar(ins.type) || ins.arguments.size()!=(write?2:1)) return false;
+                if ((is_header && write) || !scalar(ins.type) || ins.arguments.size()!=(write?2:1)) return (prefix_note("check_block",__LINE__),false);
                 const auto address=ins.arguments.front();
                 if (temporaries.contains(address.index())) {
-                    if (is_header || !same_object_type(local_allocations.at(address.index())->operand_type,ins.type)) return false;
+                    if (is_header || !same_object_type(local_allocations.at(address.index())->operand_type,ins.type)) return (prefix_note("check_block",__LINE__),false);
                 } else if (write) {
                     // A carried stack cell retains its mathematical range.
                     // A freshly owned initialized prefix instead loses
@@ -3358,15 +3379,15 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
                         // A single actual byte load/store pair can establish
                         // a fresh destination initialized prefix, including
                         // the copy into enlarged reserved storage.
-                        if (byte_copy_store || !integer(ins.type) || builtin(ins.type)!=K::kw_u08) return false;
+                        if (byte_copy_store || !integer(ins.type) || builtin(ins.type)!=K::kw_u08) return (prefix_note("check_block",__LINE__),false);
                         const auto source=loop_defs.find(ins.arguments.back().index());
                         if (source==loop_defs.end() || source->second->kind!=I::Kind::Load ||
-                            source->second->arguments.size()!=1 || !same_object_type(source->second->type,ins.type)) return false;
+                            source->second->arguments.size()!=1 || !same_object_type(source->second->type,ins.type)) return (prefix_note("check_block",__LINE__),false);
                         const auto dest=raw_byte_region(address);
                         const auto src=raw_byte_region(source->second->arguments.front());
-                        if (!dest || !src || *dest==*src) return false;
+                        if (!dest || !src || *dest==*src) return (prefix_note("check_block",__LINE__),false);
                         const auto& resource=state.regions.at(*dest);
-                        if (resource.owner_frame!=frame.id || resource.read_only) return false;
+                        if (resource.owner_frame!=frame.id || resource.read_only) return (prefix_note("check_block",__LINE__),false);
                         byte_copy_store=&ins;byte_copy_load=source->second;
                         byte_copy_target=*dest;byte_copy_source=*src;
                     }
@@ -3378,7 +3399,7 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
             case I::Kind::Call: {
                 const auto primitive=primitives.find(ins.callee.index());
                 const auto* callee=program.find(ins.callee);
-                if (!callee || (builtin(ins.type)!=K::kw_void && !scalar(ins.type))) return false;
+                if (!callee || (builtin(ins.type)!=K::kw_void && !scalar(ins.type))) return (prefix_note("check_block",__LINE__),false);
                 const bool closed=closed_scalar_function(*callee);
                 const auto* linear=linear_summary(*callee);
                 const bool read_only=linear && !linear->writes_external;
@@ -3405,25 +3426,25 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
                         (builtin(callee->return_type)!=K::kw_bool && builtin(callee->return_type)!=K::kw_void) ||
                         std::any_of(callee->parameters.begin()+1,callee->parameters.end(),[&](const auto& parameter){
                             return !integer(parameter.type);
-                        })) return false;
+                        })) return (prefix_note("check_block",__LINE__),false);
                     auto receiver=callee->parameters.front().type;
                     receiver.remove_pointers();receiver.reference_access=0;
-                    if (!record(receiver)) return false;
+                    if (!record(receiver)) return (prefix_note("check_block",__LINE__),false);
                     receiver_call=&ins;
                 }
-                for (const auto& p:callee->parameters) if (!scalar(p.type)) return false;
+                for (const auto& p:callee->parameters) if (!scalar(p.type)) return (prefix_note("check_block",__LINE__),false);
                 break;
             }
-            default:return false;
+            default:return (prefix_note("check_block",__LINE__),false);
             }
             if (ins.result) seen.insert(ins.result.index());
         }
         return true;
     };
-    if (!check_block(test,true)) return false;
-    for (auto block:*body) if (!check_block(fn.blocks.at(block.index()),false)) return false;
-    if (carried.empty() || carried.size()>8) return false;
-    for (auto region:stable_address_cells) if (carried.contains(region)) return false;
+    if (!check_block(test,true)) return (prefix_note("check_block",__LINE__),false);
+    for (auto block:*body) if (!check_block(fn.blocks.at(block.index()),false)) return (prefix_note("check_block",__LINE__),false);
+    if (carried.empty() || carried.size()>8) return (prefix_note("check_block",__LINE__),false);
+    for (auto region:stable_address_cells) if (carried.contains(region)) return (prefix_note("check_block",__LINE__),false);
     if (!prefix_writes.empty() && (early || recursive_arithmetic || has_nonlocal_call ||
         !state.pending_relinquish.empty() || !state.held_mutexes.empty() || !state.pending_mutex_acquires.empty() ||
         std::any_of(carried.begin(),carried.end(),[&](const auto& cell){
@@ -3431,7 +3452,7 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
             return region.owner_frame!=frame.id || region.storage_frame!=frame.id;
         }) || std::any_of(body->begin(),body->end(),[&](Block block){
             return fn.blocks.at(block.index()).terminator.kind!=Term::Kind::Branch;
-        }))) return false;
+        }))) return (prefix_note("check_block",__LINE__),false);
     struct CoupledReceiver {
         Id receiver{}, length{}, capacity{}, data{}, backing{}, rank{};
         Value capacity_value;
@@ -3787,12 +3808,12 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
                 budget(fn.span);
                 for (const auto& event:fn.lifetime_ends) if (event.block==block.id && event.before_instruction==index) {
                     const auto a=lookup(values,event.address).address;
-                    if (a.kind!=AddressKind::Region || a.sum_member || a.offset_symbol || !a.offset.exact() || a.offset.low!=0) return false;
+                    if (a.kind!=AddressKind::Region || a.sum_member || a.offset_symbol || !a.offset.exact() || a.offset.low!=0) return (prefix_note("inductive_step",__LINE__),false);
                     auto& r=current.regions.at(a.region);
                     if (r.kind!=RegionKind::Stack || r.owner_frame!=frame.id || r.storage_frame!=frame.id ||
                         r.alive!=Liveness::Live || !scalar(r.object_type) || r.parent || r.backing || r.placement_object ||
                         r.declared_bytes || r.discarded_range || r.occupant || r.has_objects() || !r.object_regions.empty() ||
-                        current.pending_relinquish.contains(a.region)) return false;
+                        current.pending_relinquish.contains(a.region)) return (prefix_note("inductive_step",__LINE__),false);
                     r.storage_ended=true;
                     end_stack(current,a.region,event.span);
                 }
@@ -3803,14 +3824,14 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
                     std::vector<Value> args;
                     for (auto arg:ins.arguments) {
                         auto value=lookup(values,arg);
-                        if (!scalar(value.type)) return false;
+                        if (!scalar(value.type)) return (prefix_note("inductive_step",__LINE__),false);
                         args.push_back(std::move(value));
                     }
                     if (coupled && &ins==receiver_call) {
                         if (args.empty() || args.front().address.kind!=AddressKind::Region ||
                             args.front().address.region!=coupled->receiver || args.front().address.sum_member ||
                             args.front().address.offset_symbol || !args.front().address.offset.exact() ||
-                            args.front().address.offset.low!=0 || receiver_trace) return false;
+                            args.front().address.offset.low!=0 || receiver_trace) return (prefix_note("inductive_step",__LINE__),false);
                         ReceiverTrace trace{coupled->receiver,coupled->length,coupled->capacity,coupled->data,
                             coupled->backing,entry_values.at(coupled->rank).symbol,current.next_id};
                         receiver_trace=&trace;
@@ -3820,10 +3841,10 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
                         } reset{receiver_trace};
                         auto outcomes=call(*callee,std::move(current),args,frame.id,ins.span);
                         if (outcomes.size()!=1 || outcomes.front().terminated ||
-                            trace.length_writes!=1 || trace.byte_writes!=1) return false;
+                            trace.length_writes!=1 || trace.byte_writes!=1) return (prefix_note("inductive_step",__LINE__),false);
                         if (builtin(callee->return_type)==K::kw_bool) {
                             const auto success=outcomes.front().state.interval(outcomes.front().result);
-                            if (!success.exact() || success.low!=1) return false;
+                            if (!success.exact() || success.low!=1) return (prefix_note("inductive_step",__LINE__),false);
                         }
                         current=std::move(outcomes.front().state);
                         assign(values,ins.result,std::move(outcomes.front().result));
@@ -3833,10 +3854,10 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
                         if (!scheduling_context(current) || args.size()!=1 ||
                             args[0].type.pointer_depth || args[0].type.reference_access || builtin(args[0].type)!=K::kw_u32 ||
                             args[0].address.kind!=AddressKind::Unknown || args[0].function || args[0].payload ||
-                            args[0].record_elements || args[0].array_elements) return false;
+                            args[0].record_elements || args[0].array_elements) return (prefix_note("inductive_step",__LINE__),false);
                         auto outcomes=call(*callee,std::move(current),args,frame.id,ins.span);
                         if (outcomes.size()!=1 || outcomes.front().terminated ||
-                            !scheduling_context(outcomes.front().state)) return false;
+                            !scheduling_context(outcomes.front().state)) return (prefix_note("inductive_step",__LINE__),false);
                         current=std::move(outcomes.front().state);
                         assign(values,ins.result,std::move(outcomes.front().result));
                         continue;
@@ -3846,7 +3867,7 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
                     if (branching_readonly) {
                         auto outcomes=call(*callee,current,args,frame.id,ins.span);
                         if (outcomes.empty() || std::any_of(outcomes.begin(),outcomes.end(),[](const auto& result) {return result.terminated;}))
-                            return false;
+                            return (prefix_note("inductive_step",__LINE__),false);
                         if (outcomes.size()==1) {
                             // Preserve exact value identity and relational
                             // conditions for a single deterministic outcome.
@@ -3875,7 +3896,7 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
                         auto outcomes=(closed_scalar_function(*callee) || (linear && !linear->writes_external))
                             ? call(*callee,std::move(current),args,frame.id,ins.span)
                             : primitive_call(*callee,std::move(current),args,frame.id,ins.span);
-                        if (outcomes.size()!=1 || outcomes.front().terminated) return false;
+                        if (outcomes.size()!=1 || outcomes.front().terminated) return (prefix_note("inductive_step",__LINE__),false);
                         current=std::move(outcomes.front().state);
                         assign(values,ins.result,std::move(outcomes.front().result));
                     }
@@ -3886,7 +3907,7 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
                     const bool reading=&ins==byte_copy_load;
                     if (address.kind!=AddressKind::Region || address.sum_member ||
                         address.region!=(reading?byte_copy_source:byte_copy_target) ||
-                        !index || !rank || !affine_equal(current,*index,*rank)) return false;
+                        !index || !rank || !affine_equal(current,*index,*rank)) return (prefix_note("inductive_step",__LINE__),false);
                     // In particular, the ordinary load must establish
                     // initialization of the actual source byte at i.
                     instruction(fn,ins,current,values);
@@ -3899,16 +3920,16 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
                     const auto width=size(ins.type);
                     if (address.kind!=AddressKind::Region || address.region!=at->second || address.sum_member ||
                         !width || *width<=0 || !current.borrowed_native_regions.empty() ||
-                        !current.native_scalar_resources.empty()) return false;
+                        !current.native_scalar_resources.empty()) return (prefix_note("inductive_step",__LINE__),false);
                     const auto& before=current.regions.at(at->second);
                     if (before.alive!=Liveness::Live || before.nullness!=Nullness::NonNull ||
                         before.read_only || before.native_exposed || !before.typed_prefix ||
                         !same_object_type(before.typed_prefix->type,ins.type) ||
                         !typed_prefix_covers(current,before,address,*width) ||
-                        !typed_prefix_initialized(current,before,address,*width)) return false;
+                        !typed_prefix_initialized(current,before,address,*width)) return (prefix_note("inductive_step",__LINE__),false);
                     const auto value=lookup(values,ins.arguments.at(1));
                     if (!same_object_type(value.type,ins.type) || value.address.kind!=AddressKind::Unknown ||
-                        value.function || value.payload || value.array_elements || value.record_elements) return false;
+                        value.function || value.payload || value.array_elements || value.record_elements) return (prefix_note("inductive_step",__LINE__),false);
                     if (fill) {
                         const auto rank=affine_value(current,entry_values.at(fill->rank));
                         const auto actual=typed_prefix_index(current,address,*width);
@@ -3916,7 +3937,7 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
                         const auto expected=llvm::APInt(integer_width(builtin(fill->type),pointer_size),
                             llvm::ArrayRef<u64>(fill->bits.data(),(integer_width(builtin(fill->type),pointer_size)+63)/64));
                         if (at->second!=fill->resource || !rank || !actual ||
-                            !affine_equal(current,*rank,*actual) || !bits || *bits!=expected) return false;
+                            !affine_equal(current,*rank,*actual) || !bits || *bits!=expected) return (prefix_note("inductive_step",__LINE__),false);
                     }
                     // Ordinary checked store evaluates alignment, bounds,
                     // retained-native storage and the exact lifetime
@@ -3935,15 +3956,15 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
                         !same_object_type(after.typed_prefix->type,invariant_prefixes.at(at->second).type) ||
                         after.typed_prefix->count!=invariant_prefixes.at(at->second).count ||
                         after.typed_prefix->initialized!=invariant_prefixes.at(at->second).initialized)
-                        return false;
+                        return (prefix_note("inductive_step",__LINE__),false);
                 } else instruction(fn,ins,current,values);
             }
             return true;
         };
         try {
-            if (!run_block(test,induction,iteration)) return false;
+            if (!run_block(test,induction,iteration)) return (prefix_note("inductive_step",__LINE__),false);
             const auto condition=lookup(iteration,test.terminator.condition);
-            if (condition.type.pointer_depth || builtin(condition.type)!=K::kw_bool) return false;
+            if (condition.type.pointer_depth || builtin(condition.type)!=K::kw_bool) return (prefix_note("inductive_step",__LINE__),false);
             if (early) {
                 // Avoid spending the entire explicit path budget on symbolic
                 // scans with a side exit per element. Do not trade away the
@@ -3953,7 +3974,7 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
                     return induction.loop_read_bounds.contains(symbol) && found!=induction.intervals.end() && !found->second.exact() &&
                         (!found->second.high_known || found->second.high>64);
                 };
-                if (!condition.condition || (!symbolic_bound(condition.condition->left) && !symbolic_bound(condition.condition->right))) return false;
+                if (!condition.condition || (!symbolic_bound(condition.condition->left) && !symbolic_bound(condition.condition->right))) return (prefix_note("inductive_step",__LINE__),false);
             }
             if (byte_copy) {
                 const auto& args=loop_defs.at(test.terminator.condition.index())->arguments;
@@ -3962,30 +3983,30 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
                 const auto rank=affine_value(induction,entry_values.at(byte_copy->rank));
                 if (!actual_rank || !actual_limit || !rank ||
                     !affine_equal(induction,*actual_rank,*rank) ||
-                    !affine_equal(induction,*actual_limit,byte_copy->bound)) return false;
+                    !affine_equal(induction,*actual_limit,byte_copy->bound)) return (prefix_note("inductive_step",__LINE__),false);
             }
             auto exiting=induction;
             const bool can_exit=assume(exiting,condition,!body_if_true,test.terminator.span);
-            if (!assume(induction,condition,body_if_true,test.terminator.span)) return false;
+            if (!assume(induction,condition,body_if_true,test.terminator.span)) return (prefix_note("inductive_step",__LINE__),false);
             auto exit_frame=iteration;
             for (auto block:*body) {
                 const auto& current=fn.blocks.at(block.index());
-                if (!run_block(current,induction,iteration)) return false;
+                if (!run_block(current,induction,iteration)) return (prefix_note("inductive_step",__LINE__),false);
                 const auto& term=current.terminator;
                 if (term.kind!=Term::Kind::ConditionalBranch) continue;
                 const auto condition=lookup(iteration,term.condition);
-                if (condition.type.pointer_depth || builtin(condition.type)!=K::kw_bool) return false;
+                if (condition.type.pointer_depth || builtin(condition.type)!=K::kw_bool) return (prefix_note("inductive_step",__LINE__),false);
                 const bool continues_if_true=can_return(term.target);
                 auto exiting_early=induction;
                 if (assume(exiting_early,condition,!continues_if_true,term.span))
                     candidate_exits.push_back({std::move(exiting_early),iteration,
                         continues_if_true?term.alternate_target:term.target});
-                if (!assume(induction,condition,continues_if_true,term.span)) return false;
+                if (!assume(induction,condition,continues_if_true,term.span)) return (prefix_note("inductive_step",__LINE__),false);
             }
             for (auto temporary:temporaries) {
                 const auto& a=iteration.values.at(temporary).address;
                 if (a.kind!=AddressKind::Region || induction.regions.at(a.region).alive!=Liveness::Dead ||
-                    !induction.regions.at(a.region).storage_ended) return false;
+                    !induction.regions.at(a.region).storage_ended) return (prefix_note("inductive_step",__LINE__),false);
             }
             if (!prefix_writes.empty()) {
                 // All writes were either complete local scalar cells or the
@@ -3996,10 +4017,10 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
                     !induction.borrowed_native_regions.empty() || !induction.native_scalar_resources.empty() ||
                     induction.has_children() || induction.child_first_id ||
                     induction.global_slots!=state.global_slots ||
-                    induction.global_cleanup.size()!=state.global_cleanup.size()) return false;
+                    induction.global_cleanup.size()!=state.global_cleanup.size()) return (prefix_note("inductive_step",__LINE__),false);
                 for (const auto& [id,before]:state.regions) {
                     const auto found=induction.regions.find(id);
-                    if (found==induction.regions.end()) return false;
+                    if (found==induction.regions.end()) return (prefix_note("inductive_step",__LINE__),false);
                     const auto& after=found->second;
                     if ((before.alive==Liveness::Live && after.alive!=Liveness::Live) ||
                         before.owner_frame!=after.owner_frame || before.storage_frame!=after.storage_frame ||
@@ -4018,10 +4039,10 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
                         before.retired_prefixes.size()!=after.retired_prefixes.size() ||
                         (!invariant_prefixes.contains(id) && before.typed_prefix.has_value()!=after.typed_prefix.has_value()) ||
                         before.class_tail.has_value()!=after.class_tail.has_value() ||
-                        before.native_opaque.has_value()!=after.native_opaque.has_value()) return false;
+                        before.native_opaque.has_value()!=after.native_opaque.has_value()) return (prefix_note("inductive_step",__LINE__),false);
                     for (usize index=0;index<before.retired_prefixes.size();++index) {
                         const auto& a=before.retired_prefixes[index];const auto& b=after.retired_prefixes[index];
-                        if (a.first!=b.first || a.last!=b.last || a.generation!=b.generation) return false;
+                        if (a.first!=b.first || a.last!=b.last || a.generation!=b.generation) return (prefix_note("inductive_step",__LINE__),false);
                     }
                     const auto expected=invariant_prefixes.find(id);
                     const auto* prefix=expected==invariant_prefixes.end()?
@@ -4029,21 +4050,21 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
                     if (prefix && (!after.typed_prefix || prefix->generation!=after.typed_prefix->generation ||
                         prefix->type!=after.typed_prefix->type ||
                         prefix->count!=after.typed_prefix->count ||
-                        prefix->initialized!=after.typed_prefix->initialized)) return false;
+                        prefix->initialized!=after.typed_prefix->initialized)) return (prefix_note("inductive_step",__LINE__),false);
                     if (before.class_tail && (before.class_tail->type!=after.class_tail->type ||
                         before.class_tail->first!=after.class_tail->first || before.class_tail->end!=after.class_tail->end ||
                         before.class_tail->end_symbol!=after.class_tail->end_symbol ||
-                        before.class_tail->opaque_input!=after.class_tail->opaque_input)) return false;
+                        before.class_tail->opaque_input!=after.class_tail->opaque_input)) return (prefix_note("inductive_step",__LINE__),false);
                     if (before.native_opaque && (before.native_opaque->domain!=after.native_opaque->domain ||
                         before.native_opaque->generation!=after.native_opaque->generation ||
                         before.native_opaque->retained_storage!=after.native_opaque->retained_storage ||
                         before.native_opaque->retained_handles!=after.native_opaque->retained_handles ||
-                        before.native_opaque->handles_installed!=after.native_opaque->handles_installed)) return false;
+                        before.native_opaque->handles_installed!=after.native_opaque->handles_installed)) return (prefix_note("inductive_step",__LINE__),false);
                 }
                 for (const auto& [id,region]:induction.regions)
                     if (!state.regions.contains(id) && region.alive!=Liveness::Dead &&
                         !(region.kind==RegionKind::Parameter && region.quantified_read_origin &&
-                          !region.owner_frame && !region.has_objects())) return false;
+                          !region.owner_frame && !region.has_objects())) return (prefix_note("inductive_step",__LINE__),false);
             }
             if (byte_copy) {
                 const auto& rank=entry_values.at(byte_copy->rank);
@@ -4053,7 +4074,7 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
                 const auto exit_rank=affine_value(exiting,rank);
                 if (!next || !successor || !affine_equal(induction,*next,*successor) ||
                     !affine_order(induction,{},*next) || !affine_order(induction,*next,byte_copy->bound) ||
-                    !can_exit || !exit_rank || !affine_equal(exiting,*exit_rank,byte_copy->bound)) return false;
+                    !can_exit || !exit_rank || !affine_equal(exiting,*exit_rank,byte_copy->bound)) return (prefix_note("inductive_step",__LINE__),false);
             }
             if (coupled) {
                 const auto& rank=entry_values.at(coupled->rank);
@@ -4064,9 +4085,9 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
                 if (!next_rank || !next_length || !successor ||
                     !affine_equal(induction,*next_rank,*successor) || !affine_equal(induction,*next_length,*successor) ||
                     !affine_order(induction,{},*successor) ||
-                    !affine_order(induction,*successor,coupled->capacity_bound)) return false;
+                    !affine_order(induction,*successor,coupled->capacity_bound)) return (prefix_note("inductive_step",__LINE__),false);
                 const auto exit_rank=affine_value(exiting,rank);
-                if (!can_exit || !exit_rank || !affine_equal(exiting,*exit_rank,coupled->capacity_bound)) return false;
+                if (!can_exit || !exit_rank || !affine_equal(exiting,*exit_rank,coupled->capacity_bound)) return (prefix_note("inductive_step",__LINE__),false);
             }
             if (coupled || byte_copy) {
                 const auto changed_backing=coupled?coupled->backing:byte_copy_target;
@@ -4099,42 +4120,42 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
                     induction.independent_library_globals!=state.independent_library_globals ||
                     induction.inferred_byte_effects.size()!=state.inferred_byte_effects.size() ||
                     induction.inferred_independent_object_ends.size()!=state.inferred_independent_object_ends.size())
-                    return false;
+                    return (prefix_note("inductive_step",__LINE__),false);
                 for (usize index=0;index<state.global_cleanup.size();++index)
                     if (state.global_cleanup[index].function!=induction.global_cleanup[index].function ||
-                        state.global_cleanup[index].slot!=induction.global_cleanup[index].slot) return false;
+                        state.global_cleanup[index].slot!=induction.global_cleanup[index].slot) return (prefix_note("inductive_step",__LINE__),false);
                 const auto same_value=[&](auto&& self,const Value& before,const Value& after)->bool {
                     const auto a=preservation_value(state,before),b=preservation_value(induction,after);
-                    if (!a || !b || *a!=*b) return false;
+                    if (!a || !b || *a!=*b) return (prefix_note("inductive_step",__LINE__),false);
                     if (before.address.prefix_origin || after.address.prefix_origin) {
                         if (!before.address.prefix_origin || !after.address.prefix_origin ||
-                            *before.address.prefix_origin!=*after.address.prefix_origin) return false;
+                            *before.address.prefix_origin!=*after.address.prefix_origin) return (prefix_note("inductive_step",__LINE__),false);
                     }
-                    if (before.payload && (!after.payload || !self(self,*before.payload,*after.payload))) return false;
-                    if (before.record_elements && !after.record_elements) return false;
+                    if (before.payload && (!after.payload || !self(self,*before.payload,*after.payload))) return (prefix_note("inductive_step",__LINE__),false);
+                    if (before.record_elements && !after.record_elements) return (prefix_note("inductive_step",__LINE__),false);
                     if (before.record_elements) for (const auto& [slot,value]:*before.record_elements) {
                         const auto found=after.record_elements->find(slot);
-                        if (found==after.record_elements->end() || !self(self,value,found->second)) return false;
+                        if (found==after.record_elements->end() || !self(self,value,found->second)) return (prefix_note("inductive_step",__LINE__),false);
                     }
-                    if (before.array_elements && !after.array_elements) return false;
+                    if (before.array_elements && !after.array_elements) return (prefix_note("inductive_step",__LINE__),false);
                     if (before.array_elements) for (const auto& [slot,value]:*before.array_elements) {
                         const auto found=after.array_elements->find(slot);
-                        if (found==after.array_elements->end() || !self(self,value,found->second)) return false;
+                        if (found==after.array_elements->end() || !self(self,value,found->second)) return (prefix_note("inductive_step",__LINE__),false);
                     }
                     return true;
                 };
                 const auto same_cells=[&](const auto& before,const auto& after) {
-                    if (before.size()!=after.size()) return false;
+                    if (before.size()!=after.size()) return (prefix_note("inductive_step",__LINE__),false);
                     for (const auto& [offset,cell]:before) {
                         const auto match=after.find(offset);
                         if (match==after.end() || match->second.type!=cell.type ||
-                            !same_value(same_value,cell.value,match->second.value)) return false;
+                            !same_value(same_value,cell.value,match->second.value)) return (prefix_note("inductive_step",__LINE__),false);
                     }
                     return true;
                 };
                 for (const auto& [id,before]:state.regions) {
                     const auto found=induction.regions.find(id);
-                    if (found==induction.regions.end()) return false;
+                    if (found==induction.regions.end()) return (prefix_note("inductive_step",__LINE__),false);
                     const auto& after=found->second;
                     if (before.alive!=after.alive || before.kind!=after.kind ||
                         before.owner_frame!=after.owner_frame || before.storage_frame!=after.storage_frame ||
@@ -4165,15 +4186,15 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
                         before.retired_typed_prefix!=after.retired_typed_prefix ||
                         before.retired_prefixes.size()!=after.retired_prefixes.size() ||
                         before.class_tail.has_value()!=after.class_tail.has_value() ||
-                        before.native_opaque.has_value()!=after.native_opaque.has_value()) return false;
+                        before.native_opaque.has_value()!=after.native_opaque.has_value()) return (prefix_note("inductive_step",__LINE__),false);
                     if (before.typed_prefix && (before.typed_prefix->type!=after.typed_prefix->type ||
                         before.typed_prefix->generation!=after.typed_prefix->generation ||
                         before.typed_prefix->count!=after.typed_prefix->count ||
-                        before.typed_prefix->initialized!=after.typed_prefix->initialized)) return false;
+                        before.typed_prefix->initialized!=after.typed_prefix->initialized)) return (prefix_note("inductive_step",__LINE__),false);
                     for (usize index=0;index<before.retired_prefixes.size();++index) {
                         const auto& original=before.retired_prefixes[index];const auto& preserved=after.retired_prefixes[index];
                         if (original.first!=preserved.first || original.last!=preserved.last ||
-                            original.generation!=preserved.generation) return false;
+                            original.generation!=preserved.generation) return (prefix_note("inductive_step",__LINE__),false);
                     }
                     if (before.class_tail) {
                         const auto& x=*before.class_tail;const auto& y=*after.class_tail;
@@ -4181,40 +4202,40 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
                             x.opaque_input!=y.opaque_input ||
                             ((!x.opaque_input || x.prototype.type.class_type || y.prototype.type.class_type ||
                                 x.prototype.symbol || y.prototype.symbol) &&
-                                !same_value(same_value,x.prototype,y.prototype))) return false;
+                                !same_value(same_value,x.prototype,y.prototype))) return (prefix_note("inductive_step",__LINE__),false);
                     }
                     if (before.native_opaque) {
                         const auto& x=*before.native_opaque;const auto& y=*after.native_opaque;
                         if (x.domain!=y.domain || x.generation!=y.generation ||
                             x.retained_storage!=y.retained_storage || x.retained_handles!=y.retained_handles ||
-                            x.handles_installed!=y.handles_installed) return false;
+                            x.handles_installed!=y.handles_installed) return (prefix_note("inductive_step",__LINE__),false);
                     }
                     if (id!=changed_backing) {
                         if (before.initialized_all!=after.initialized_all ||
                             before.initialized_ranges.size()!=after.initialized_ranges.size() ||
                             before.literal_first_nul!=after.literal_first_nul ||
-                            before.terminated_string.has_value()!=after.terminated_string.has_value()) return false;
+                            before.terminated_string.has_value()!=after.terminated_string.has_value()) return (prefix_note("inductive_step",__LINE__),false);
                         for (usize index=0;index<before.initialized_ranges.size();++index) {
                             const auto& x=before.initialized_ranges[index];const auto& y=after.initialized_ranges[index];
-                            if (x.offset!=y.offset || x.count!=y.count || x.count_symbol!=y.count_symbol) return false;
+                            if (x.offset!=y.offset || x.count!=y.count || x.count_symbol!=y.count_symbol) return (prefix_note("inductive_step",__LINE__),false);
                         }
                         if (before.terminated_string) {
                             const auto& x=*before.terminated_string;const auto& y=*after.terminated_string;
                             if (x.length!=y.length || x.first!=y.first || x.preserve_frame!=y.preserve_frame ||
-                                x.suffixes.size()!=y.suffixes.size()) return false;
+                                x.suffixes.size()!=y.suffixes.size()) return (prefix_note("inductive_step",__LINE__),false);
                             for (const auto& [offset,suffix]:x.suffixes) {
                                 const auto match=y.suffixes.find(offset);
                                 if (match==y.suffixes.end() || suffix.length!=match->second.length ||
-                                    suffix.terminator!=match->second.terminator) return false;
+                                    suffix.terminator!=match->second.terminator) return (prefix_note("inductive_step",__LINE__),false);
                             }
                         }
                         if (id!=changed_rank && id!=changed_length && before.alive!=Liveness::Dead &&
                             (!same_cells(before.cells,after.cells) || !same_cells(before.symbolic_cells,after.symbolic_cells)))
-                            return false;
+                            return (prefix_note("inductive_step",__LINE__),false);
                     }
                 }
                 for (const auto& [id,region]:induction.regions)
-                    if (!state.regions.contains(id) && region.alive!=Liveness::Dead) return false;
+                    if (!state.regions.contains(id) && region.alive!=Liveness::Dead) return (prefix_note("inductive_step",__LINE__),false);
                 if (byte_copy) {
                     auto& target=exiting.regions.at(byte_copy_target);
                     target.initialized_ranges.clear();
@@ -4226,7 +4247,7 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
                 for (auto field:{coupled->data,coupled->capacity}) {
                     const auto a=preservation_value(state,state.regions.at(field).cells.at(0).value);
                     const auto b=preservation_value(induction,induction.regions.at(field).cells.at(0).value);
-                    if (!a || !b || *a!=*b) return false;
+                    if (!a || !b || *a!=*b) return (prefix_note("inductive_step",__LINE__),false);
                 }
                 auto& bytes=exiting.regions.at(coupled->backing);
                 bytes.initialized_ranges.clear();
@@ -4242,19 +4263,19 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
                 const auto& after=induction.regions.at(bearer);
                 if (after.alive!=Liveness::Live || !after.cells.contains(0) ||
                     before.owner_frame!=after.owner_frame || before.storage_frame!=after.storage_frame ||
-                    induction.regions.at(target).owner_frame!=state.regions.at(target).owner_frame) return false;
+                    induction.regions.at(target).owner_frame!=state.regions.at(target).owner_frame) return (prefix_note("inductive_step",__LINE__),false);
                 const auto a=preservation_value(state,before.cells.at(0).value);
                 const auto b=preservation_value(induction,after.cells.at(0).value);
-                if (!a || !b || *a!=*b) return false;
+                if (!a || !b || *a!=*b) return (prefix_note("inductive_step",__LINE__),false);
             }
             for (const auto& [target,slot]:field_prefix_owners) {
                 const auto& before=state.regions.at(slot);
                 const auto& after=induction.regions.at(slot);
                 if (after.alive!=Liveness::Live || !after.cells.contains(0) ||
-                    after.object_type!=before.object_type || after.fields!=before.fields) return false;
+                    after.object_type!=before.object_type || after.fields!=before.fields) return (prefix_note("inductive_step",__LINE__),false);
                 const auto a=preservation_value(state,before.cells.at(0).value);
                 const auto b=preservation_value(induction,after.cells.at(0).value);
-                if (!a || !b || *a!=*b) return false;
+                if (!a || !b || *a!=*b) return (prefix_note("inductive_step",__LINE__),false);
                 for (auto ancestor=slot;ancestor;ancestor=state.regions.at(ancestor).parent) {
                     const auto& original=state.regions.at(ancestor);
                     const auto& preserved=induction.regions.at(ancestor);
@@ -4262,7 +4283,7 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
                         original.fields!=preserved.fields || original.read_only!=preserved.read_only ||
                         original.nullness!=preserved.nullness || original.native_exposed!=preserved.native_exposed ||
                         original.symbolic_cells.size()!=preserved.symbolic_cells.size() ||
-                        original.cells.size()!=preserved.cells.size()) return false;
+                        original.cells.size()!=preserved.cells.size()) return (prefix_note("inductive_step",__LINE__),false);
                 }
             }
             if (fill) {
@@ -4272,11 +4293,11 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
                 const auto successor=prior?affine_add(*prior,AffineBound{{},1}):std::optional<AffineBound>{};
                 const AffineBound count{{},fill->count};
                 if (!after || !successor || !affine_equal(induction,*after,*successor) ||
-                    !affine_order(induction,{},*after) || !affine_order(induction,*after,count)) return false;
+                    !affine_order(induction,{},*after) || !affine_order(induction,*after,count)) return (prefix_note("inductive_step",__LINE__),false);
                 // The normal exit is the actual false loop guard, not a
                 // fabricated termination. It must prove the whole prefix.
                 const auto exit_index=affine_value(exiting,entry_values.at(fill->rank));
-                if (!can_exit || !exit_index || !affine_equal(exiting,*exit_index,count)) return false;
+                if (!can_exit || !exit_index || !affine_equal(exiting,*exit_index,count)) return (prefix_note("inductive_step",__LINE__),false);
                 auto& region=exiting.regions.at(fill->resource);
                 Value constant;constant.type=fill->type;constant.range=numeric_type_range(fill->type);
                 const auto kind=builtin(fill->type);
@@ -4286,20 +4307,20 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
                 constant=exiting.remember(std::move(constant));
                 for (i64 j=0;j<fill->count;++j) {
                     const auto location=affine_product(j,fill->stride);
-                    if (!location) return false;
+                    if (!location) return (prefix_note("inductive_step",__LINE__),false);
                     region.cells.insert_or_assign(*location,Cell{fill->type,constant});
                 }
             }
             bool widen=false;
             for (auto& [id,cell]:carried) {
                 const auto& r=induction.regions.at(id);
-                if (r.alive!=Liveness::Live || !r.cells.contains(0)) return false;
+                if (r.alive!=Liveness::Live || !r.cells.contains(0)) return (prefix_note("inductive_step",__LINE__),false);
                 const auto kind=builtin(cell.type);
                 const auto width=integer_width(kind,pointer_size);
                 const auto next=mathematical_range(induction,r.cells.at(0).value,kind,pointer_size);
                 const auto domain=integer_domain(kind,width);
                 if (fill && id==fill->rank) {
-                    if (next.low.slt(cell.invariant.low) || next.high.sgt(cell.invariant.high)) return false;
+                    if (next.low.slt(cell.invariant.low) || next.high.sgt(cell.invariant.high)) return (prefix_note("inductive_step",__LINE__),false);
                     continue;
                 }
                 if ((coupled && id==coupled->rank) || (byte_copy && id==byte_copy->rank)) continue; // exact relational successor already checked
@@ -4366,7 +4387,10 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
             state=std::move(exiting);frame=std::move(exit_frame);block_id=exit;
             side_exits=std::move(candidate_exits);
             return true;
-        } catch (const Failure&) {return false;}
+        } catch (const Failure& failure) {
+            if (prefix_trace) std::fprintf(stderr,"PROOF_PREFIX_TRACE checked_failure=%s\n",failure.error.message().c_str());
+            return false;
+        }
     }
     return false;
 }
