@@ -1,0 +1,14 @@
+extern "C" abstract fn retain_slot(mut void* slot) { retain_slot(slot); }
+extern "C" abstract fn observe_retained() { observe_retained(); }
+fn publish_and_clear(i32 mut** slot) {
+    i32 local=7;
+    *slot=&local;
+    *slot=nullptr;
+}
+fn main(i32 argc,char** argv)->i32 {
+    i32* slot=nullptr;
+    retain_slot(&slot);
+    publish_and_clear(&slot);
+    observe_retained();
+    return 0;
+}

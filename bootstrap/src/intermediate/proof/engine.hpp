@@ -123,6 +123,12 @@ class Engine {
     usize state_trace_next_step{}; // opt-in, reset on each proof root
     void project_closed_call(Outcome&,Id,const std::vector<Value>&);
     usize projected_regions{},projected_symbols{};
+    // Proof-root monotone history, independent of optional native-borrow
+    // tracking and of any path/snapshot/summary merge. IDs shared by sibling
+    // paths can only conservatively retain extra state, never grant access.
+    std::set<Id> projection_exposed_regions,projection_mutable_exposures;
+    bool projection_ambiguous_observer{};
+    void note_projection_exposure(const State&,const std::vector<Value>&);
     std::uintptr_t native_stack_low{},native_stack_high{};
     bool record_points{};
     bool static_contracts{};

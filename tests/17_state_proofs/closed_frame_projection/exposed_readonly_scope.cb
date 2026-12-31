@@ -1,0 +1,10 @@
+extern "C" abstract fn retain_readonly(void* source) { retain_readonly(source); }
+fn scope() -> i32 {
+    const i32 local=7;
+    retain_readonly((void*)&local);
+    return local;
+}
+fn main(i32 argc,char** argv)->i32 {
+    for (usize i=0;i<4;++i) { discard scope(); }
+    return 0;
+}

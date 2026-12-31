@@ -2750,7 +2750,9 @@ std::vector<Outcome> Engine::apply_linear_summary(const Function& fn,const Linea
 // states, changes a retained interval, or invents a source call summary.
 void Engine::project_closed_call(Outcome& outcome,Id first_fresh,const std::vector<Value>& args) {
     auto& state=outcome.state;
-    if (outcome.terminated || outcome.abstract_helper_context || !state.running_program || state.infer_requirements ||
+    if (projection_ambiguous_observer && std::getenv("CRUCIBLE_PROOF_FRAME_PROJECTION_TRACE"))
+        std::fprintf(stderr,"PROOF_FRAME_PROJECTION hold ambiguous-native-observer\n");
+    if (projection_ambiguous_observer || outcome.terminated || outcome.abstract_helper_context || !state.running_program || state.infer_requirements ||
         state.independent_library_globals || state.infer_independent_object_end || state.normal_termination ||
         !state.loop_read_bounds.empty() || !state.inferred_byte_effects.empty() || !state.inferred_independent_object_ends.empty() ||
         state.has_children() || state.child_first_id || state.child_context || state.current_thread_identity || state.child_entry ||
@@ -2762,6 +2764,15 @@ void Engine::project_closed_call(Outcome& outcome,Id first_fresh,const std::vect
         state.native_window_class_effect || !state.native_window_class_encodings.empty() || receiver_trace || retry_trace ||
         progress_probe_depth || scalar_partition_probe_depth || independent_object_inference_probe_depth ||
         state.next_id<=first_fresh+1) return;
+    // A native-held mutable local created during the call can be used as an
+    // indirect publication container after its first observation. Even if
+    // its source-level cell was cleared or ended, retain this call's history.
+    // Earlier live mutable containers are checked at actual call entry.
+    if (projection_mutable_exposures.lower_bound(first_fresh)!=projection_mutable_exposures.end()) {
+        if (std::getenv("CRUCIBLE_PROOF_FRAME_PROJECTION_TRACE"))
+            std::fprintf(stderr,"PROOF_FRAME_PROJECTION hold newly-exposed-mutable-container\n");
+        return;
+    }
     // Tiny value-only calls need no full old-state traversal. Their few
     // symbols will be collected with the next enclosing nontrivial call.
     // Any fresh local storage still warrants projection, even for a tiny call.
@@ -2823,7 +2834,7 @@ void Engine::project_closed_call(Outcome& outcome,Id first_fresh,const std::vect
         // Never erase a native/foreign/resource identity, a still-live or
         // unresolved object, a debt, a potentially escaped local, or a new
         // semantic child with backing/ownership in the older caller frame.
-        return id>=first_fresh && region.kind==RegionKind::Stack && region.alive==Liveness::Dead &&
+        return id>=first_fresh && !projection_exposed_regions.contains(id) && region.kind==RegionKind::Stack && region.alive==Liveness::Dead &&
             region.owner_frame>=first_fresh && (!region.storage_frame || region.storage_frame>=first_fresh) &&
             !region.native_exposed && !region.native_global_publication && !region.native_global_publication_blocked &&
             !region.compact_array_blocked && !region.native_module_lease && !region.borrowed_value && !region.foreign_consumed &&
@@ -2884,10 +2895,14 @@ void Engine::project_closed_call(Outcome& outcome,Id first_fresh,const std::vect
     };
     prune_order(state.less_equal);prune_order(state.strict_less);
     projected_regions+=prior_regions-state.regions.size();projected_symbols+=prior_symbols-state.symbols.size();
-    if ((prior_regions!=state.regions.size() || prior_symbols!=state.symbols.size()) &&
-        std::getenv("CRUCIBLE_PROOF_FRAME_PROJECTION_TRACE"))
-        std::fprintf(stderr,"PROOF_FRAME_PROJECTION fresh=%llu regions=%zu->%zu symbols=%zu->%zu\n",
-            static_cast<unsigned long long>(first_fresh),prior_regions,state.regions.size(),prior_symbols,state.symbols.size());
+    if (std::getenv("CRUCIBLE_PROOF_FRAME_PROJECTION_TRACE")) {
+        usize retained_exposed_dead=0;
+        for (auto at=state.regions.lower_bound(first_fresh);at!=state.regions.end();++at)
+            if (at->second.alive==Liveness::Dead && projection_exposed_regions.contains(at->first)) ++retained_exposed_dead;
+        if (prior_regions!=state.regions.size() || prior_symbols!=state.symbols.size() || retained_exposed_dead)
+            std::fprintf(stderr,"PROOF_FRAME_PROJECTION fresh=%llu regions=%zu->%zu symbols=%zu->%zu retained_exposed_dead=%zu\n",
+                static_cast<unsigned long long>(first_fresh),prior_regions,state.regions.size(),prior_symbols,state.symbols.size(),retained_exposed_dead);
+    }
 }
 
 std::vector<Outcome> Engine::call(const Function& fn, State state, const std::vector<Value>& args, Id caller, SourceSpan span) {
@@ -2895,8 +2910,17 @@ std::vector<Outcome> Engine::call(const Function& fn, State state, const std::ve
     // Opt-out for an exact same-executable differential measurement. This
     // only retains more historical state; all existing safety checks remain.
     static const bool projection_disabled=std::getenv("CRUCIBLE_DISABLE_CLOSED_FRAME_PROJECTION")!=nullptr;
-    const bool project=!projection_disabled && caller && !fn.external && !fn.abstract_contract && !fn.native_extern && !fn.inline_imported &&
-        fn.function_abi.empty() && !fn.program_lifetime_helper && state.running_program && !state.infer_requirements;
+    const bool candidate=!projection_disabled && caller && !fn.external && !fn.abstract_contract && !fn.native_extern &&
+        !fn.inline_imported && fn.function_abi.empty() && !fn.program_lifetime_helper && state.running_program && !state.infer_requirements;
+    // A preexisting native-held mutable slot may retain a newly stored
+    // pointer even if the source overwrites that slot again before return.
+    const bool prior_mutable=candidate && std::any_of(projection_mutable_exposures.begin(),projection_mutable_exposures.end(),[&](Id id) {
+        const auto found=state.regions.find(id);
+        return found!=state.regions.end() && found->second.alive!=Liveness::Dead;
+    });
+    const bool project=candidate && !projection_ambiguous_observer && !prior_mutable;
+    if (candidate && !project && std::getenv("CRUCIBLE_PROOF_FRAME_PROJECTION_TRACE"))
+        std::fprintf(stderr,"PROOF_FRAME_PROJECTION hold %s\n",projection_ambiguous_observer?"ambiguous-native-observer":"prior-exposed-mutable-container");
     const auto finish=[&](std::vector<Outcome> outcomes) {
         if (project) for (auto& outcome:outcomes) project_closed_call(outcome,first_fresh,args);
         return outcomes;
@@ -8115,6 +8139,7 @@ Verification Engine::run(const std::set<usize>& disconnected_providers,
     std::set<usize> mutable_scalar_slots, mutable_scalar_dependent;
     if (library && !program.startup_functions.empty()) {
         steps=0; paths=0; record_points=true;
+        projection_exposed_regions.clear();projection_mutable_exposures.clear();projection_ambiguous_observer=false;
         ExecutionProfile::Root profile_root(profile,0,"library_startup",steps,paths);
         State initial; initial.running_program=true; initial.infer_requirements=false;
         std::set<usize> immutable;
@@ -8270,6 +8295,7 @@ Verification Engine::run(const std::set<usize>& disconnected_providers,
         if (library && fn.program_lifetime_helper) continue;
         if (stop.stop_requested()) { output.cancelled=true; break; }
         steps=0; paths=0; record_points=true;
+        projection_exposed_regions.clear();projection_mutable_exposures.clear();projection_ambiguous_observer=false;
         Json entry{{"function",identifiers.find(fn.name)},{"id",fn.id.index()+1},{"location",location(fn.span)}};
         std::set<std::string> dependencies;
         for (const auto& block : fn.blocks) for (const auto& ins : block.instructions)

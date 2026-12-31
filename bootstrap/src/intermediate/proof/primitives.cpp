@@ -217,8 +217,60 @@ void Engine::expire_native_borrows(State& state,Id preserve_frame,Id preserve_re
     }
 }
 
+// Collection must not depend on the optional native-borrow domain. Both
+// actual argument exposure and loss of pointer bits enter this function.
+// This extra witness grants no native permission. Its only effect is to keep
+// any possibly retained state from disappearing during closed-call projection.
+void Engine::note_projection_exposure(const State& state,const std::vector<Value>& args) {
+    if (!state.running_program || state.infer_requirements || state.independent_library_globals || projection_ambiguous_observer) return;
+    static const bool disabled=std::getenv("CRUCIBLE_DISABLE_CLOSED_FRAME_PROJECTION")!=nullptr;
+    if (disabled) return;
+    std::set<Id> visited;
+    std::vector<Id> regions;
+    std::vector<const Value*> values;
+    for (const auto& value:args) values.push_back(&value);
+    const auto add=[&](Id id) {if (id && visited.insert(id).second) regions.push_back(id);};
+    const auto drain_values=[&] {
+        while (!values.empty()) {
+            const auto* value=values.back();values.pop_back();
+            if (value->function || (value->type.pointer_depth && value->address.kind==AddressKind::Unknown))
+                projection_ambiguous_observer=true;
+            if (value->address.kind==AddressKind::Region) add(value->address.region);
+            if (value->payload) values.push_back(value->payload.get());
+            if (value->record_elements) for (const auto& [slot,member]:*value->record_elements) values.push_back(&member);
+            if (value->array_elements) for (const auto& [slot,member]:*value->array_elements) values.push_back(&member);
+        }
+    };
+    drain_values();
+    for (usize index=0;index<regions.size() && !projection_ambiguous_observer;++index) {
+        const auto id=regions[index];
+        const auto found=state.regions.find(id);
+        if (found==state.regions.end()) {projection_ambiguous_observer=true;break;}
+        const auto& region=found->second;
+        projection_exposed_regions.insert(id);
+        if (!region.read_only) projection_mutable_exposures.insert(id);
+        if (region.kind==RegionKind::Parameter || region.kind==RegionKind::External) {
+            // An unknown physical alias can denote storage outside this graph.
+            // Do not infer a disjoint or nonretaining witness from its type.
+            projection_ambiguous_observer=true;break;
+        }
+        add(region.parent);add(region.backing);add(region.occupant);
+        for (const auto& [slot,field]:region.fields) add(field);
+        for (const auto& [offset,object]:region.object_regions) add(object);
+        for (const auto& [offset,cell]:region.cells) values.push_back(&cell.value);
+        for (const auto& [offset,cell]:region.symbolic_cells) values.push_back(&cell.value);
+        if (region.class_tail) values.push_back(&region.class_tail->prototype);
+        if (region.native_opaque) {
+            for (auto retained:region.native_opaque->retained_storage) add(retained);
+            for (auto retained:region.native_opaque->retained_handles) add(retained);
+        }
+        drain_values();
+    }
+}
+
 void Engine::expose_native_arguments(State& state,const std::vector<Value>& args,Id source_global_publication,
     bool block_publication_only) {
+    note_projection_exposure(state,args);
     // Abort isolation needs a separate monotone observer record even if
     // borrowed-native-value tracking was not instantiated. Its conservative
     // bit does not manufacture ordinary borrow/publication exposure facts.
