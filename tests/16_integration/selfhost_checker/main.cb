@@ -80,12 +80,12 @@ fn reusable_typed_owner() -> void ! assert_failure {
     exec assert(program.entry().value() == 1 && program.function_count() == 2
         && program.parameter_count() == 3 && program.binding_count() == 7);
     frontend::binding_semantics* bindings = program.binding_data();
-    exec assert(bindings[1].type == frontend::semantic_type::argument_vector
+    exec assert(bindings[1].type == frontend::semantic_type(frontend::semantic_type_kind::argument_vector)
         && bindings[2].default_initialization
-        && bindings[2].type == frontend::semantic_type::signed_32
-        && bindings[3].type == frontend::semantic_type::signed_32
+        && bindings[2].type == frontend::semantic_type(frontend::semantic_type_kind::signed_32)
+        && bindings[3].type == frontend::semantic_type(frontend::semantic_type_kind::signed_32)
         && bindings[4].scope.value() != bindings[3].scope.value()
-        && bindings[5].type == frontend::semantic_type::unsigned_8
+        && bindings[5].type == frontend::semantic_type(frontend::semantic_type_kind::unsigned_8)
         && bindings[6].parameter == 1);
     usize forward_calls = 0;
     usize recursive_calls = 0;
@@ -95,7 +95,7 @@ fn reusable_typed_owner() -> void ! assert_failure {
         frontend::syntax_node& node = program.syntax().data()[index];
         frontend::node_semantics& info = program.annotation_data()[index];
         if (node.kind == frontend::syntax_kind::call) {
-            exec assert(info.callee.value() == 2 && info.type == frontend::semantic_type::signed_32);
+            exec assert(info.callee.value() == 2 && info.type == frontend::semantic_type(frontend::semantic_type_kind::signed_32));
             if (node.begin < program.syntax().data()[program.function_data()[1].declaration.value() - 1].begin) {
                 ++forward_calls;
             } else {
@@ -107,7 +107,7 @@ fn reusable_typed_owner() -> void ! assert_failure {
             ++shadow_reads;
         }
         if (info.role == frontend::semantic_role::folded
-            && info.type == frontend::semantic_type::unsigned_8 && info.constant == 200) {
+            && info.type == frontend::semantic_type(frontend::semantic_type_kind::unsigned_8) && info.constant == 200) {
             folded = true;
         }
     }
@@ -142,8 +142,8 @@ fn fixture_type_mismatch() -> bool {
     frontend::check_executable(view) ?? {
         case frontend::semantic_error error:
             return error.reason == frontend::semantic_error_kind::type_mismatch
-                && error.expected == frontend::semantic_type::signed_32
-                && error.actual == frontend::semantic_type::signed_16
+                && error.expected == frontend::semantic_type(frontend::semantic_type_kind::signed_32)
+                && error.actual == frontend::semantic_type(frontend::semantic_type_kind::signed_16)
                 && error.extent.offset == marker + 7 && error.extent.length == 5;
         default: return false;
     };
@@ -496,6 +496,16 @@ fn composed_caller_contracts() -> void ! assert_failure {
     exec assert(accepted("extern \"C\" abstract fn f(i32 value) -> i32 { if (value < 0) { raise \"negative argument\"; } return f(value); } fn main(i32 argc, char** argv) -> i32 { if (argc < 0) { return 0; } return f(argc); }"));
     exec assert(accepted("extern \"C\" abstract fn f(i32 value) -> i32 { if (value < 0) { raise \"negative argument\"; } return f(value); } extern \"C\" abstract fn g(i32 value) -> i32 { return g(value); } fn main(i32 argc, char** argv) -> i32 { i32 result = g(argc); if (result < 0) { return 0; } return f(result); }"));
     exec assert(rejected("extern \"C\" abstract fn f(i32 value) -> i32 { if (value < 0) { raise \"negative argument\"; } return f(value); } extern \"C\" abstract fn g(i32 value) -> i32 { return g(value); } fn main(i32 argc, char** argv) -> i32 { i32 result = g(argc); return f(result); }", frontend::semantic_error_kind::invalid_contract_context));
+}
+
+#[ "test" ]
+fn abstract_handle_contracts() -> void ! assert_failure {
+    std::string source = read_source("fixtures/abstract_handle.cb") ?? {
+        case std::string value: yield $value;
+        default: raise assert_failure();
+    };
+    exec assert(accepted(source));
+    exec assert(rejected("class First_T; using First = First_T*; class Second_T; using Second = Second_T*; extern \"C\" abstract fn first(First value) { first(value); } extern \"C\" abstract fn second() -> Second { return second(); } fn main(i32 argc, char** argv) -> i32 { Second value = second(); first(value); return 0; }", frontend::semantic_error_kind::type_mismatch));
 }
 
 #[ "test" ]

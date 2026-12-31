@@ -9,11 +9,26 @@ namespace frontend {
     // The width and signedness are semantic identity, not promotion ranks.
     // The only pointer admitted by this closed executable slice is char**
     // in the entry signature; its value cannot be used by checked code.
-    export enum class semantic_type : u08 {
+    export enum class semantic_type_kind : u08 {
         unknown, void_value, boolean,
         signed_8, signed_16, signed_32, signed_64, signed_128,
         unsigned_8, unsigned_16, unsigned_32, unsigned_64, unsigned_128,
-        argument_vector, abstract_void_pointer, abstract_mutable_void_pointer, abstract_null_pointer, abstract_size
+        argument_vector, abstract_void_pointer, abstract_mutable_void_pointer, abstract_null_pointer, abstract_size,
+        opaque_handle
+    }
+
+    // Builtin representation and nominal identity are distinct. Opaque native
+    // pointer aliases must not collapse just because their ABI is a pointer.
+    export class semantic_type {
+        semantic_type_kind kind;
+        usize nominal;
+
+        fn semantic_type() : this.kind = semantic_type_kind::unknown {}
+        implicit fn semantic_type(semantic_type_kind kind) : this.kind = kind {}
+        fn semantic_type(semantic_type_kind kind, usize nominal) : this.kind = kind, this.nominal = nominal {}
+        implicit fn semantic_type(semantic_type& other) : this.kind = other.kind, this.nominal = other.nominal {}
+        fn operator==(this, semantic_type other) -> bool { return this.kind == other.kind && this.nominal == other.nominal; }
+        fn operator!=(this, semantic_type other) -> bool { return this.kind != other.kind || this.nominal != other.nominal; }
     }
 
     export enum class semantic_role : u08 {
@@ -57,9 +72,10 @@ namespace frontend {
         semantic_function_id callee;
         bool completes;
         usize abstract_effect;
+        usize abstract_field;
 
         fn node_semantics()
-            : this.type = semantic_type::unknown, this.role = semantic_role::unset {}
+            : this.type = semantic_type(semantic_type_kind::unknown), this.role = semantic_role::unset {}
 
         fn node_semantics(
             semantic_type type,
@@ -169,6 +185,7 @@ namespace frontend {
         syntax_node_id related;
         source_extent extent;
         source_extent related_extent;
+        bool related_is_state;
         semantic_type expected;
         semantic_type actual;
 
@@ -181,10 +198,11 @@ namespace frontend {
             semantic_type expected,
             semantic_type actual,
             source_file_id file,
-            source_extent related_extent
+            source_extent related_extent,
+            bool related_is_state
         ) : this.reason = reason, this.node = node,
             this.related = related, this.extent = source_extent(offset, length, file),
-            this.expected = expected, this.actual = actual, this.related_extent = related_extent {}
+            this.expected = expected, this.actual = actual, this.related_extent = related_extent, this.related_is_state = related_is_state {}
     }
 
     export class unsupported_semantics {
@@ -223,6 +241,23 @@ namespace frontend {
             syntax_node_id pointer, syntax_node_id extent)
             : this.space = space, this.statement = statement,
               this.pointer = pointer, this.extent = extent {}
+    }
+
+    export class opaque_type_semantics {
+        identifier<usize> name;
+        usize nominal;
+        syntax_node_id declaration;
+        fn opaque_type_semantics(identifier<usize> name, usize nominal, syntax_node_id declaration)
+            : this.name = name, this.nominal = nominal, this.declaration = declaration {}
+    }
+
+    export class abstract_field_semantics {
+        usize owner;
+        identifier<usize> name;
+        semantic_type type;
+        syntax_node_id declaration;
+        fn abstract_field_semantics(usize owner, identifier<usize> name, semantic_type type, syntax_node_id declaration)
+            : this.owner = owner, this.name = name, this.type = type, this.declaration = declaration {}
     }
 
     export class source_dependency {
@@ -295,6 +330,49 @@ namespace frontend {
         }
 
         fn abstract_effect_data(this) -> abstract_memory_effect* { return this.abstract_effects.data(); }
+
+        fn lookup_opaque_type(this, identifier<usize> name) -> usize {
+            for (usize index = 0; index < this.opaque_types.size(); ++index) {
+                if (this.opaque_types.data()[index].name == name) { return index + 1; }
+            }
+            return 0;
+        }
+
+        fn opaque_type_data(this) -> opaque_type_semantics* { return this.opaque_types.data(); }
+        fn opaque_type_count(this) -> usize { return this.opaque_types.size(); }
+
+        fn add_opaque_type(mut this, opaque_type_semantics value) -> void | std::allocation_failure | std::overflow {
+            return @this.opaque_types.push_back(value);
+        }
+
+        fn lookup_abstract_field(this, usize owner, identifier<usize> name) -> usize {
+            for (usize index = 0; index < this.abstract_fields.size(); ++index) {
+                abstract_field_semantics& field = this.abstract_fields.data()[index];
+                if (field.owner == owner && field.name == name) { return index + 1; }
+            }
+            return 0;
+        }
+
+        fn has_abstract_class(this, usize owner) -> bool {
+            for (usize index = 0; index < this.abstract_classes.size(); ++index) {
+                if (this.abstract_classes.data()[index] == owner) { return true; }
+            }
+            return false;
+        }
+
+        fn add_abstract_class(mut this, usize owner) -> void | std::allocation_failure | std::overflow {
+            return @this.abstract_classes.push_back(owner);
+        }
+
+        fn add_abstract_field(mut this, abstract_field_semantics field) -> void | std::allocation_failure | std::overflow {
+            return @this.abstract_fields.push_back(field);
+        }
+
+        fn abstract_field_data(this) -> abstract_field_semantics* { return this.abstract_fields.data(); }
+        fn abstract_class_count(this) -> usize { return this.abstract_classes.size(); }
+        fn mark_abstract_field(mut this, syntax_node_id node, usize index) {
+            @this.annotations.data()[node.value() - 1].abstract_field = index;
+        }
 
         fn dependency_head(this, source_file_id file, bool registration) -> usize {
             if (registration) { return this.registration_heads.data()[file.value() - 1]; }
@@ -392,6 +470,9 @@ namespace frontend {
 
       private:
         std::vector<abstract_space> abstract_spaces;
+        std::vector<opaque_type_semantics> opaque_types;
+        std::vector<usize> abstract_classes;
+        std::vector<abstract_field_semantics> abstract_fields;
         std::vector<abstract_memory_effect> abstract_effects;
         std::vector<usize> registration_heads;
         std::vector<usize> import_heads;

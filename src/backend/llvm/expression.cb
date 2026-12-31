@@ -89,7 +89,7 @@ export fn emit_logical(mut llvm_emitter& state, frontend::syntax_node_id id) -> 
     // Nested logical operands may themselves form blocks. The actual
     // final operand block, rather than the reserved RHS entry, is the
     // incoming predecessor.
-    llvm_operand value = @state.value(frontend::semantic_type::boolean);
+    llvm_operand value = @state.value(frontend::semantic_type(frontend::semantic_type_kind::boolean));
     @state.text("  ") ?? void;
     @state.reg(value.register) ?? void;
     @state.text(" = phi i1 [ ") ?? void;
@@ -124,7 +124,7 @@ export fn emit_call(mut llvm_emitter& state, frontend::syntax_node_id id) -> llv
     if (argument.valid()) { return state.problem(llvm_emission_error_kind::internal_state, id); }
     llvm_register_id register;
     @state.text("  ") ?? void;
-    if (function.result != frontend::semantic_type::void_value) {
+    if (function.result != frontend::semantic_type(frontend::semantic_type_kind::void_value)) {
         llvm_operand allocated = @state.value(function.result);
         register = allocated.register;
         @state.reg(register) ?? void;

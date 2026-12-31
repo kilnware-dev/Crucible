@@ -1,0 +1,40 @@
+class File_T;
+using File = File_T*;
+
+abstract class File {
+    bool open;
+    bool recording;
+}
+
+extern "C" abstract fn tmpfile() -> File {
+    File file = tmpfile();
+    if (file == nullptr) {
+        return file;
+    }
+    file.open = true;
+    file.recording = false;
+    return file;
+}
+
+extern "C" abstract fn fclose(File file) -> i32 {
+    if (file.open == false) {
+        raise "File is not open";
+    }
+    i32 result = fclose(file);
+    if (result == 0) {
+        file.open = false;
+    }
+    return result;
+}
+
+fn main(i32 argc, char** argv) -> i32 {
+    File file = tmpfile();
+    if (file == nullptr) {
+        return 0;
+    }
+    i32 result = fclose(file);
+    if (result != 0) {
+        return 0;
+    }
+    return 42;
+}

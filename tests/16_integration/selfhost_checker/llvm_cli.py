@@ -74,6 +74,20 @@ with tempfile.TemporaryDirectory() as directory:
     assert double_free.returncode == 1 and not double_free.stdout and b"invalid abstract memory transition" in double_free.stderr
     assert b"abstract memory state established here" in double_free.stderr, double_free
 
+    (root / "handle.cb").write_bytes((fixtures / "abstract_handle.cb").read_bytes())
+    handle = invoke("handle.cb", "--emit-llvm", cwd=root)
+    assert handle.returncode == 0 and not handle.stderr, handle
+    assert b"declare ptr @tmpfile()" in handle.stdout and b"declare i32 @fclose(ptr)" in handle.stdout
+    assert b"define ptr @tmpfile" not in handle.stdout and b"define i32 @fclose" not in handle.stdout
+    assert b"getelementptr" not in handle.stdout and b"alloca i1" not in handle.stdout
+    (root / "handle.ll").write_bytes(handle.stdout)
+    subprocess.run(["llvm-as", "handle.ll", "-o", "handle.bc"], cwd=root, check=True, timeout=30)
+    subprocess.run(["opt", "-passes=verify", "-disable-output", "handle.bc"], cwd=root, check=True, timeout=30)
+    subprocess.run(["llc", "-filetype=obj", "-relocation-model=pic", "handle.bc", "-o", "handle.o"], cwd=root, check=True, timeout=30)
+    subprocess.run([os.environ.get("CC", "cc"), "handle.o", "-o", "handle"], cwd=root, check=True, timeout=30)
+    outcome = subprocess.run([root / "handle"], cwd=root, capture_output=True, timeout=10)
+    assert (outcome.returncode, outcome.stdout, outcome.stderr) == (42, b"", b""), outcome
+
     # Reopened namespace blocks and out-of-line qualified definitions share
     # stable function IDs; LLVM receives one real definition for each body.
     (root / "namespaces.cb").write_bytes((fixtures / "namespaces.cb").read_bytes())

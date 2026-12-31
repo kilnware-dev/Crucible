@@ -160,7 +160,7 @@ export class llvm_emitter {
             if (value.constant == 0) { return @this.text("null"); }
             return this.problem(llvm_emission_error_kind::internal_state, this.current_node);
         }
-        if (value.type == frontend::semantic_type::argument_vector) {
+        if (value.type == frontend::semantic_type(frontend::semantic_type_kind::argument_vector)) {
             return this.problem(llvm_emission_error_kind::internal_state, this.current_node);
         }
         std::decimal_text formatted = std::format(value.constant);
@@ -220,7 +220,7 @@ export class llvm_emitter {
         if (!this.open) { return this.problem(llvm_emission_error_kind::internal_state, this.current_node); }
         @this.text("  ret ") ?? void;
         @this.type(value.type) ?? void;
-        if (value.type != frontend::semantic_type::void_value) {
+        if (value.type != frontend::semantic_type(frontend::semantic_type_kind::void_value)) {
             @this.text(" ") ?? void;
             @this.operand(value) ?? void;
         }

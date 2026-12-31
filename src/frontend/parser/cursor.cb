@@ -230,7 +230,7 @@ namespace frontend {
                 syntax_node_id part = @this.leaf(syntax_kind::type_part) ?? syntax_node_id;
                 @this.adopt(id, part);
             }
-            if (!builtin_type(this.peek()) && !(this.abstract_context && this.peek() == token_kind::identifier)) {
+            if (!builtin_type(this.peek()) && this.peek() != token_kind::identifier) {
                 if (this.peek() == token_kind::identifier || this.peek() == token_kind::kw_auto
                     || this.peek() == token_kind::kw_class || this.peek() == token_kind::kw_fn
                     || this.peek() == token_kind::kw_extern || this.peek() == token_kind::kw_initializer_list
@@ -240,7 +240,7 @@ namespace frontend {
                 return this.unexpected();
             }
             syntax_node_id atom;
-            if (this.abstract_context && this.peek() == token_kind::identifier) {
+            if (this.peek() == token_kind::identifier) {
                 atom = @this.name(false) ?? syntax_node_id;
             } else {
                 atom = @this.leaf(syntax_kind::type_part) ?? syntax_node_id;

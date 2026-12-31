@@ -33,8 +33,8 @@ namespace frontend {
             @state.establish(function, body, declaration, name_symbol, type, readonly, index + 1, false) ?? void;
         }
         check_block(@state, body, function, result, 0, true) ?? void;
-        if (result != semantic_type::void_value && state.info(body).completes) {
-            return state.fail(semantic_error_kind::reachable_end, body, result, semantic_type::void_value);
+        if (result != semantic_type(semantic_type_kind::void_value) && state.info(body).completes) {
+            return state.fail(semantic_error_kind::reachable_end, body, result, semantic_type(semantic_type_kind::void_value));
         }
         @state.active.clear();
         @state.program->set_binding_range(function, first_binding, state.program->binding_count() - first_binding);
@@ -49,7 +49,7 @@ namespace frontend {
         syntax_node_id initializer = state.child(id, 2);
         identifier<usize> name_symbol = state.symbol(name);
         bool inferred = state.node(type_node).payload != 0 && state.op(type_node) == token_kind::kw_var;
-        semantic_type type = semantic_type::unknown;
+        semantic_type type = semantic_type(semantic_type_kind::unknown);
         bool readonly = false;
         if (!inferred) {
             resolved_type declared = state.resolve_type(type_node, type_context::variable, false) ?? resolved_type;
@@ -66,7 +66,7 @@ namespace frontend {
                     return state.fail(semantic_error_kind::untyped_initializer, initializer);
                 }
                 type = state.info(initializer).type;
-                if (type == semantic_type::void_value) {
+                if (type == semantic_type(semantic_type_kind::void_value)) {
                     return state.fail(semantic_error_kind::invalid_type, initializer);
                 }
             } else {
@@ -105,6 +105,18 @@ namespace frontend {
     }
     export fn check_effect(mut semantic_checker& state, syntax_node_id id, usize depth) -> check_status {
         syntax_node_id left = state.child(id, 0);
+        if (state.node(left).kind == syntax_kind::member_access && state.in_abstract_contract()) {
+            if (state.op(id) != token_kind::punc_equal) {
+                return state.omit(unsupported_semantics_kind::abstract_contract, id);
+            }
+            check_abstract_member(@state, left, depth + 1) ?? void;
+            syntax_node_id right = state.child(id, 1);
+            check_expression(@state, right, depth + 1) ?? void;
+            @state.require_type(right, state.info(left).type) ?? void;
+            @state.record(id, state.info(left).type, semantic_role::discarded_effect);
+            @state.program->mark_abstract_field(id, state.info(left).abstract_field);
+            return;
+        }
         if (state.node(left).kind == syntax_kind::qualified_name && state.simple_name(left)) {
             identifier<usize> name = state.symbol(state.child(left, 0));
             if (!state.lookup_binding(name).valid()) {
@@ -134,16 +146,16 @@ namespace frontend {
                             return state.fail(semantic_error_kind::type_mismatch, right);
                         }
                         check_expression(@state, extent, depth + 1) ?? void;
-                        @state.require_type(extent, semantic_type::abstract_size) ?? void;
+                        @state.require_type(extent, semantic_type(semantic_type_kind::abstract_size)) ?? void;
                     } else if (operation != token_kind::punc_minusequal) {
                         return state.fail(semantic_error_kind::type_mismatch, id);
                     }
                     check_expression(@state, pointer, depth + 1) ?? void;
                     semantic_type type = state.info(pointer).type;
-                    if (type != semantic_type::abstract_void_pointer && type != semantic_type::abstract_mutable_void_pointer) {
+                    if (type != semantic_type(semantic_type_kind::abstract_void_pointer) && type != semantic_type(semantic_type_kind::abstract_mutable_void_pointer)) {
                         return state.fail(semantic_error_kind::type_mismatch, pointer);
                     }
-                    @state.record(id, semantic_type::void_value, semantic_role::discarded_effect);
+                    @state.record(id, semantic_type(semantic_type_kind::void_value), semantic_role::discarded_effect);
                     @state.program->add_abstract_effect(abstract_memory_effect(space, id, pointer, extent)) ?? void;
                     return;
                 }
@@ -161,7 +173,7 @@ namespace frontend {
         }
         token_kind operation = state.op(id);
         if (operation != token_kind::punc_equal && !integer_type(type)) {
-            return state.fail(semantic_error_kind::type_mismatch, left, semantic_type::unknown, type);
+            return state.fail(semantic_error_kind::type_mismatch, left, semantic_type(semantic_type_kind::unknown), type);
         }
         if (!increment(operation)) {
             syntax_node_id right = state.child(id, 1);
@@ -188,8 +200,8 @@ namespace frontend {
             return state.omit(unsupported_semantics_kind::meta_numeric_form, expression);
         }
         semantic_type type = state.info(expression).type;
-        if (!discarded && type != semantic_type::void_value) {
-            return state.fail(semantic_error_kind::unused_value, expression, semantic_type::void_value, type);
+        if (!discarded && type != semantic_type(semantic_type_kind::void_value)) {
+            return state.fail(semantic_error_kind::unused_value, expression, semantic_type(semantic_type_kind::void_value), type);
         }
     }
     export fn check_block(mut semantic_checker& state, syntax_node_id id,
@@ -242,11 +254,11 @@ namespace frontend {
         if (kind == syntax_kind::return_statement) {
             syntax_node_id expression = state.child(id, 0);
             if (!expression.valid()) {
-                if (result != semantic_type::void_value) {
-                    return state.fail(semantic_error_kind::missing_return_operand, id, result, semantic_type::void_value);
+                if (result != semantic_type(semantic_type_kind::void_value)) {
+                    return state.fail(semantic_error_kind::missing_return_operand, id, result, semantic_type(semantic_type_kind::void_value));
                 }
             } else {
-                if (result == semantic_type::void_value) {
+                if (result == semantic_type(semantic_type_kind::void_value)) {
                     // This operand form is not covered yet; bootstrap and
                     // the specification differ for a void-valued operand.
                     return state.omit(unsupported_semantics_kind::expression_form, id);
@@ -262,7 +274,7 @@ namespace frontend {
             syntax_node_id then_body = state.child(id, 1);
             syntax_node_id else_body = state.child(id, 2);
             check_expression(@state, condition, depth + 1) ?? void;
-            @state.require_type(condition, semantic_type::boolean, semantic_error_kind::invalid_condition) ?? void;
+            @state.require_type(condition, semantic_type(semantic_type_kind::boolean), semantic_error_kind::invalid_condition) ?? void;
             // Both branches are always checked; reachability is separate.
             check_statement(@state, then_body, function, scope, result, depth + 1) ?? void;
             bool else_completes = true;
@@ -282,7 +294,7 @@ namespace frontend {
             syntax_node_id condition = state.child(id, 0);
             syntax_node_id body = state.child(id, 1);
             check_expression(@state, condition, depth + 1) ?? void;
-            @state.require_type(condition, semantic_type::boolean, semantic_error_kind::invalid_condition) ?? void;
+            @state.require_type(condition, semantic_type(semantic_type_kind::boolean), semantic_error_kind::invalid_condition) ?? void;
             check_block(@state, body, function, result, depth + 1, false) ?? void;
             // Break is outside the parser/checker slice. Known true while
             // therefore cannot complete normally, regardless of its body.

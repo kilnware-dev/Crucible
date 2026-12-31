@@ -170,6 +170,33 @@ namespace frontend {
             && state.at(state.cursor + 2) == token_kind::kw_abstract) {
             return parse_abstract_function(@state, begin, exported, depth + 1);
         }
+        if (current == token_kind::kw_class && state.at(state.cursor + 1) == token_kind::identifier
+            && state.at(state.cursor + 2) == token_kind::punc_semicolon) {
+            syntax_node_id id = @state.start(syntax_kind::opaque_type_declaration, begin, state.cursor + 1, exported) ?? syntax_node_id;
+            @state.advance();
+            syntax_node_id name = @state.name_leaf() ?? syntax_node_id;
+            @state.adopt(id, name);
+            @state.expect(token_kind::punc_semicolon) ?? void;
+            @state.complete(id);
+            return $id;
+        }
+        if (current == token_kind::kw_using && state.at(state.cursor + 1) == token_kind::identifier
+            && state.at(state.cursor + 2) == token_kind::punc_equal
+            && state.at(state.cursor + 3) == token_kind::identifier
+            && state.at(state.cursor + 4) == token_kind::punc_star
+            && state.at(state.cursor + 5) == token_kind::punc_semicolon) {
+            syntax_node_id id = @state.start(syntax_kind::opaque_type_alias, begin, state.cursor + 1, exported) ?? syntax_node_id;
+            @state.advance();
+            syntax_node_id name = @state.name_leaf() ?? syntax_node_id;
+            @state.adopt(id, name);
+            @state.expect(token_kind::punc_equal) ?? void;
+            syntax_node_id target = @state.name_leaf() ?? syntax_node_id;
+            @state.adopt(id, target);
+            @state.expect(token_kind::punc_star) ?? void;
+            @state.expect(token_kind::punc_semicolon) ?? void;
+            @state.complete(id);
+            return $id;
+        }
         if (current == token_kind::kw_fn) {
             return parse_function(@state, begin, exported, depth + 1);
         }

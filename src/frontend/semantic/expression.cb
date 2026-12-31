@@ -16,12 +16,12 @@ namespace frontend {
         if (!meta_magnitude_representable(value)) {
             return state.omit(unsupported_semantics_kind::meta_range, id);
         }
-        @state.record(id, semantic_type::unknown, semantic_role::meta_integer, value);
+        @state.record(id, semantic_type(semantic_type_kind::unknown), semantic_role::meta_integer, value);
     }
     export fn check_boolean_constant(mut semantic_checker& state, syntax_node_id id, bool value) {
         i128 number = 0;
         if (value) { number = 1; }
-        @state.record(id, semantic_type::boolean, semantic_role::folded, number);
+        @state.record(id, semantic_type(semantic_type_kind::boolean), semantic_role::folded, number);
     }
     export fn check_integer_literal(mut semantic_checker& state, syntax_node_id id) -> check_status {
         std::string_view text = state.program->syntax().spelling(state.payload(id).symbol);
@@ -61,8 +61,8 @@ namespace frontend {
             check_boolean_constant(@state, id, kind == token_kind::kw_true);
             return;
         }
-        if (kind == token_kind::kw_nullptr && (state.in_abstract_contract() || state.program->abstract_space_count() != 0)) {
-            @state.record(id, semantic_type::abstract_null_pointer, semantic_role::folded, 0);
+        if (kind == token_kind::kw_nullptr && (state.in_abstract_contract() || state.program->abstract_space_count() != 0 || state.program->abstract_class_count() != 0)) {
+            @state.record(id, semantic_type(semantic_type_kind::abstract_null_pointer), semantic_role::folded, 0);
             return;
         }
         if (kind == token_kind::number_literal) {
@@ -84,7 +84,7 @@ namespace frontend {
             return state.fail(semantic_error_kind::unknown_name, id);
         }
         semantic_type type = state.program->binding_data()[binding.value() - 1].type;
-        if (type == semantic_type::argument_vector) {
+        if (type == semantic_type(semantic_type_kind::argument_vector)) {
             return state.omit(unsupported_semantics_kind::pointer_use, id);
         }
         @state.record(part, type, semantic_role::designation, 0, binding);
@@ -102,7 +102,7 @@ namespace frontend {
         semantic_binding_id binding = state.lookup_binding(state.symbol(first_part));
         if (binding.valid()) {
             if (!simple) { return state.omit(unsupported_semantics_kind::qualified_name, callee); }
-            if (state.program->binding_data()[binding.value() - 1].type == semantic_type::argument_vector) {
+            if (state.program->binding_data()[binding.value() - 1].type == semantic_type(semantic_type_kind::argument_vector)) {
                 return state.omit(unsupported_semantics_kind::pointer_use, callee);
             }
             return state.fail(semantic_error_kind::not_callable, callee);
@@ -162,7 +162,7 @@ namespace frontend {
                                 viable = false;
                                 break;
                             }
-                        } else if (state.info(argument).type != expected || expected == semantic_type::argument_vector) {
+                        } else if (state.info(argument).type != expected || expected == semantic_type(semantic_type_kind::argument_vector)) {
                             viable = false;
                             break;
                         }
@@ -190,7 +190,7 @@ namespace frontend {
         argument = state.next(callee);
         for (usize index = 0; index < argument_count; ++index) {
             semantic_type expected = state.program->parameter_data()[first + index].type;
-            if (expected == semantic_type::argument_vector) {
+            if (expected == semantic_type(semantic_type_kind::argument_vector)) {
                 return state.omit(unsupported_semantics_kind::pointer_use, argument);
             }
             @state.require_type(argument, expected) ?? void;
@@ -215,8 +215,8 @@ namespace frontend {
         syntax_node_id operand = state.child(id, 0);
         check_expression(@state, operand, depth + 1) ?? void;
         if (operation == token_kind::punc_exclamation) {
-            @state.require_type(operand, semantic_type::boolean) ?? void;
-            @state.record(id, semantic_type::boolean, semantic_role::value);
+            @state.require_type(operand, semantic_type(semantic_type_kind::boolean)) ?? void;
+            @state.record(id, semantic_type(semantic_type_kind::boolean), semantic_role::value);
             return;
         }
         if (state.info(operand).role == semantic_role::meta_integer) {
@@ -281,9 +281,9 @@ namespace frontend {
         syntax_node_id right
     ) -> check_status {
         if (logical(operation)) {
-            @state.require_type(left, semantic_type::boolean) ?? void;
-            @state.require_type(right, semantic_type::boolean) ?? void;
-            @state.record(id, semantic_type::boolean, semantic_role::value);
+            @state.require_type(left, semantic_type(semantic_type_kind::boolean)) ?? void;
+            @state.require_type(right, semantic_type(semantic_type_kind::boolean)) ?? void;
+            @state.record(id, semantic_type(semantic_type_kind::boolean), semantic_role::value);
             return;
         }
         bool left_meta = state.info(left).role == semantic_role::meta_integer;
@@ -314,18 +314,18 @@ namespace frontend {
         semantic_type type = state.info(left).type;
         semantic_type right_type = state.info(right).type;
         if (equality(operation) && opaque_pointer_type(type) && opaque_pointer_type(right_type)) {
-            if (type == semantic_type::abstract_null_pointer) {
+            if (type == semantic_type(semantic_type_kind::abstract_null_pointer)) {
                 @state.require_type(left, right_type) ?? void;
-            } else if (right_type == semantic_type::abstract_null_pointer) {
+            } else if (right_type == semantic_type(semantic_type_kind::abstract_null_pointer)) {
                 @state.require_type(right, type) ?? void;
             } else if (type != right_type) {
                 return state.fail(semantic_error_kind::type_mismatch, id, type, right_type);
             }
-            @state.record(id, semantic_type::boolean, semantic_role::value);
+            @state.record(id, semantic_type(semantic_type_kind::boolean), semantic_role::value);
             return;
         }
         @state.require_type(right, type) ?? void;
-        if (type == semantic_type::boolean) {
+        if (type == semantic_type(semantic_type_kind::boolean)) {
             if (equality(operation)) {
                 @state.record(id, type, semantic_role::value);
                 return;
@@ -339,7 +339,7 @@ namespace frontend {
             return state.fail(semantic_error_kind::type_mismatch, id);
         }
         if (comparison(operation)) {
-            @state.record(id, semantic_type::boolean, semantic_role::value);
+            @state.record(id, semantic_type(semantic_type_kind::boolean), semantic_role::value);
             return;
         }
         if (arithmetic(operation) || bitwise(operation)) {
@@ -381,10 +381,10 @@ namespace frontend {
                 // Explicit unsigned conversion of a mathematical integer
                 // is modulo the destination width. A negative stored i128
                 // for u128 describes the same full-width integer bits.
-                if (type == semantic_type::unsigned_8) { value = (i128)(u08)value; }
-                else if (type == semantic_type::unsigned_16) { value = (i128)(u16)value; }
-                else if (type == semantic_type::unsigned_32) { value = (i128)(u32)value; }
-                else if (type == semantic_type::unsigned_64) { value = (i128)(u64)value; }
+                if (type == semantic_type(semantic_type_kind::unsigned_8)) { value = (i128)(u08)value; }
+                else if (type == semantic_type(semantic_type_kind::unsigned_16)) { value = (i128)(u16)value; }
+                else if (type == semantic_type(semantic_type_kind::unsigned_32)) { value = (i128)(u32)value; }
+                else if (type == semantic_type(semantic_type_kind::unsigned_64)) { value = (i128)(u64)value; }
             }
             @state.record(id, type, semantic_role::folded, value);
             return;
@@ -395,11 +395,34 @@ namespace frontend {
         @state.record(id, type, semantic_role::value);
     }
 
+    export fn check_abstract_member(mut semantic_checker& state, syntax_node_id id, usize depth) -> check_status {
+        syntax_node_id receiver = state.child(id, 0);
+        check_expression(@state, receiver, depth + 1) ?? void;
+        semantic_type type = state.info(receiver).type;
+        if (!state.in_abstract_contract()) {
+            if (type.kind == semantic_type_kind::opaque_handle) {
+                return state.omit(unsupported_semantics_kind::abstract_contract, id);
+            }
+            return state.omit(unsupported_semantics_kind::expression_form, id);
+        }
+        if (state.op(id) != token_kind::punc_dot) {
+            return state.omit(unsupported_semantics_kind::abstract_contract, id);
+        }
+        if (type.kind != semantic_type_kind::opaque_handle || type.nominal == 0) {
+            return state.fail(semantic_error_kind::invalid_type, receiver);
+        }
+        usize field = state.program->lookup_abstract_field(type.nominal, state.symbol(state.child(id, 1)));
+        if (field == 0) { return state.fail(semantic_error_kind::unknown_name, id); }
+        @state.record(id, state.program->abstract_field_data()[field - 1].type, semantic_role::value);
+        @state.program->mark_abstract_field(id, field);
+    }
+
     export fn check_expression(mut semantic_checker& state, syntax_node_id id, usize depth) -> check_status {
         state.depth_check(id, depth) ?? void;
         syntax_kind kind = state.node(id).kind;
         if (kind == syntax_kind::literal) { return check_literal(@state, id); }
         if (kind == syntax_kind::cast) { return check_cast(@state, id, depth); }
+        if (kind == syntax_kind::member_access) { return check_abstract_member(@state, id, depth); }
         if (kind == syntax_kind::qualified_name) { return check_name_value(@state, id); }
         if (kind == syntax_kind::call) { return check_call(@state, id, depth); }
         if (kind == syntax_kind::prefix) { return check_prefix(@state, id, depth); }

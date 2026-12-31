@@ -78,7 +78,7 @@ export fn emit_statement(mut llvm_emitter& state, frontend::syntax_node_id id) -
     if (kind == frontend::syntax_kind::return_statement) {
         frontend::syntax_node_id operand = state.child(id, 0);
         if (!operand.valid()) {
-            llvm_operand value(frontend::semantic_type::void_value, llvm_register_id(), 0);
+            llvm_operand value(frontend::semantic_type(frontend::semantic_type_kind::void_value), llvm_register_id(), 0);
             return @state.returned(value);
         }
         llvm_operand value = emit_expression(@state, operand) ?? llvm_operand;
