@@ -155,6 +155,22 @@ cases = [
     ('registered-explicit-string-effect-wrong-native-role', base.replace('fn main(',
         foreign_strlen_model.replace('abstract_read_cstring', '__abstract_require_nonretaining_cstring_read') + '\nfn main(')
         .replace('BODY', 'discard unrelated_strlen("abc"); ' + release), 'CAT1010'),
+    ('registered-counted-utf8-actual-query', base.replace('BODY',
+        'char[3] text; text[0]=(char)65; text[1]=(char)66; text[2]=(char)67; discard win32::MultiByteToWideChar(65001,8,&text[0],3,nullptr,0); ' + release), None),
+    ('registered-counted-utf8-output', base.replace('BODY',
+        'wchar[3] output; i32 count=win32::MultiByteToWideChar(65001,8,"abc",3,&output[0],3); if (count==3) { discard output[2]; } ' + release), None),
+    ('registered-counted-utf8-null-source-rejected', base.replace('BODY',
+        'discard win32::MultiByteToWideChar(65001,8,nullptr,3,nullptr,0); ' + release), 'CAT1010'),
+    ('registered-counted-utf8-uninitialized-source-rejected', base.replace('BODY',
+        'char[3] text; discard win32::MultiByteToWideChar(65001,8,&text[0],3,nullptr,0); ' + release), 'CAT1010'),
+    ('registered-counted-utf8-size-query-nonnull-rejected', base.replace('BODY',
+        'wchar[1] output; discard win32::MultiByteToWideChar(65001,8,"abc",3,&output[0],0); ' + release), 'CAT1010'),
+    ('registered-counted-utf8-invalid-flags-rejected', base.replace('BODY',
+        'discard win32::MultiByteToWideChar(65001,1,"abc",3,nullptr,0); ' + release), 'CAT1010'),
+    ('registered-counted-utf8-small-destination-rejected', base.replace('BODY',
+        'wchar[1] output; discard win32::MultiByteToWideChar(65001,8,"abc",3,&output[0],3); ' + release), 'CAT1010'),
+    ('registered-counted-utf8-overlapping-destination-rejected', base.replace('BODY',
+        'wchar[3] output; output[0]=(wchar)65; discard win32::MultiByteToWideChar(65001,8,(char*)&output[0],1,&output[0],3); ' + release), 'CAT1010'),
     ('registered-pure-thread-id-query', base.replace('BODY', 'discard win32::GetCurrentThreadId(); ' + release), None),
     ('registered-pure-last-error-query', base.replace('BODY', 'discard win32::GetLastError(); ' + release), None),
     ('old-unprefixed-window-intrinsic-rejected', old_intrinsic, 'unknown compiler intrinsic'),
@@ -196,6 +212,22 @@ with tempfile.TemporaryDirectory(prefix='crucible-window-class-') as directory:
         assert (result.returncode == 0 if diagnostic is None else
                 result.returncode != 0 and diagnostic in output), (name, output)
 
+
+    # The same exact conversion symbol and ordinary counted read/write
+    # guarantees without its explicit native effect remain disallowed.
+    types_source = root / 'libs' / 'windows' / 'types.cb'
+    original = types_source.read_text(encoding='utf-8')
+    replacement = original.replace('__abstract_require_nonretaining_utf8_conversion(code_page, flags, source, source_count, destination, destination_count);',
+        'abstract_read_elements<char, i32>(source, source_count); abstract_require_writable_elements<wchar, i32>(destination, destination_count);')
+    assert replacement != original
+    types_source.write_text(replacement, encoding='utf-8')
+    (root / 'app.cb').write_text(base.replace('BODY', 'discard win32::MultiByteToWideChar(65001,8,"abc",3,nullptr,0); ' + release), encoding='utf-8')
+    result = subprocess.run([compiler, '--batch', 'check', 'cinnabar.yaml', 'app'], cwd=root,
+                            capture_output=True, text=True, timeout=60)
+    output = result.stdout + result.stderr
+    print('registered-same-native-utf8-without-effect-rejected', 'exit', result.returncode, flush=True)
+    assert result.returncode != 0 and 'native operation while a window callback is retained' in output, output
+    types_source.write_text(original, encoding='utf-8')
 
     # Keep the actual C symbol, exact ABI and original read/length claims,
     # but omit the explicit trusted nonretention/non-dispatch effect. The

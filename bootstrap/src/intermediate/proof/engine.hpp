@@ -302,6 +302,8 @@ private:
     void check_call_result(const Function&,Outcome&,Id frame_id);
     std::vector<Outcome> imported_scalar_call(const Function&, const ScalarContract&, State, const std::vector<Value>&, SourceSpan);
     bool exact_nonretaining_strlen(const Function&) const;
+    bool exact_nonretaining_utf8_conversion(const Function&) const;
+    void require_nonretaining_utf8_conversion(State&,const std::vector<Value>&,SourceSpan);
     std::vector<Outcome> invoke(const Function&, State, const std::vector<Value>& args,
         Id caller_frame, SourceSpan call_span);
     std::vector<Outcome> run_program(const Function&, State, const std::vector<Value>& args);

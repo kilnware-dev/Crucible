@@ -27,6 +27,7 @@ enum class Intrinsic {
     AbstractObserveCString,
     AbstractReadCString,
     AbstractRequireNonretainingCStringRead,
+    AbstractRequireNonretainingUtf8Conversion,
     AbstractObserveCStringLength,
     AbstractObserveBorrowedValue,
     AbstractAcquireScalarResource,
@@ -114,6 +115,7 @@ inline constexpr Intrinsic find_intrinsic(std::string_view name) {
     if (name == "abstract_observe_cstring") return Intrinsic::AbstractObserveCString;
     if (name == "abstract_read_cstring") return Intrinsic::AbstractReadCString;
     if (name == "__abstract_require_nonretaining_cstring_read") return Intrinsic::AbstractRequireNonretainingCStringRead;
+    if (name == "__abstract_require_nonretaining_utf8_conversion") return Intrinsic::AbstractRequireNonretainingUtf8Conversion;
     if (name == "abstract_observe_cstring_length") return Intrinsic::AbstractObserveCStringLength;
     if (name == "abstract_observe_borrowed_value") return Intrinsic::AbstractObserveBorrowedValue;
     if (name == "abstract_acquire_scalar_resource") return Intrinsic::AbstractAcquireScalarResource;
@@ -205,7 +207,7 @@ inline constexpr bool abstract_proof_intrinsic(Intrinsic operation) {
     return operation == Intrinsic::AbstractReadBytes || operation == Intrinsic::AbstractObserveOutput ||
         operation == Intrinsic::AbstractRequireOutput ||
         operation == Intrinsic::AbstractObserveCString || operation == Intrinsic::AbstractReadCString ||
-        operation == Intrinsic::AbstractRequireNonretainingCStringRead ||
+        operation == Intrinsic::AbstractRequireNonretainingCStringRead || operation == Intrinsic::AbstractRequireNonretainingUtf8Conversion ||
         operation == Intrinsic::AbstractObserveCStringLength || operation == Intrinsic::AbstractObserveBorrowedValue ||
         operation == Intrinsic::AbstractAcquireScalarResource || operation == Intrinsic::AbstractRequireScalarResource ||
         operation == Intrinsic::AbstractReleaseScalarResource || operation == Intrinsic::AbstractAccessScalarResource ||

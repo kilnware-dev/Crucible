@@ -1182,6 +1182,71 @@ bool Engine::exact_nonretaining_strlen(const Function& fn) const {
     return false;
 }
 
+// This explicit native claim is limited to the supported counted UTF-8
+// conversion ABI. No ordinary conversion or read/write marker alone can
+// authorize nonretention/non-dispatch while a WndProc is retained.
+bool Engine::exact_nonretaining_utf8_conversion(const Function& fn) const {
+    auto name=identifiers.find(fn.name);
+    if (const auto sep=name.rfind("::");sep!=std::string_view::npos) name.remove_prefix(sep+2);
+    if (name!="MultiByteToWideChar" || !fn.external || !fn.abstract_contract || fn.function_abi!="\"system\"" ||
+        fn.c_variadic || (!fn.native_symbol.empty() && fn.native_symbol!=name) || fn.parameters.size()!=6 || fn.blocks.empty() ||
+        fn.return_type.pointer_depth || fn.return_type.reference_access || builtin(fn.return_type)!=K::kw_i32)
+        return false;
+    const auto exact_value=[&](usize index,K kind){const auto t=fn.parameters[index].type;return !t.pointer_depth && !t.reference_access && builtin(t)==kind;};
+    const auto exact_pointer=[&](usize index,K kind,bool writable) {
+        const auto t=fn.parameters[index].type;
+        return t.pointer_depth==1 && !t.reference_access && t.mutable_pointee()==writable && builtin(t)==kind;
+    };
+    if (!exact_value(0,K::kw_u32) || !exact_value(1,K::kw_u32) || !exact_pointer(2,K::kw_char,false) ||
+        !exact_value(3,K::kw_i32) || !exact_pointer(4,K::kw_wchar,true) || !exact_value(5,K::kw_i32) ||
+        (program.target_layout.pointer_size!=4 && program.target_layout.pointer_size!=8)) return false;
+    auto narrow=fn.parameters[2].type,wide=fn.parameters[4].type;narrow.remove_pointers();wide.remove_pointers();
+    if (native_size(narrow)!=1 || native_size(wide)!=2) return false;
+    usize requirements=0,observations=0,outputs=0;
+    for (const auto& block:fn.blocks) {
+        for (const auto& ins:block.instructions) {
+            if (ins.kind==I::Kind::Call) {
+                if (ins.callee==fn.id) {if (!ins.result || ins.arguments.size()!=6) return false;++observations;continue;}
+                const auto* helper=program.find(ins.callee);
+                if (!helper || helper->function_abi!=core::intrinsic_binding || !ins.boolean || ins.result) return false;
+                switch (core::find_intrinsic(identifiers.find(helper->name))) {
+                    case core::Intrinsic::AbstractRequireNonretainingUtf8Conversion: if (ins.arguments.size()!=6) return false;++requirements;break;
+                    case core::Intrinsic::AbstractObserveElementOutput: if (ins.arguments.size()!=4) return false;++outputs;break;
+                    default:return false;
+                }
+            } else switch (ins.kind) {
+                case I::Kind::Parameter: case I::Kind::Allocate: case I::Kind::Load: case I::Kind::Store:
+                case I::Kind::Integer: case I::Kind::Boolean: case I::Kind::ZeroInitialize: case I::Kind::Conversion:
+                case I::Kind::Binary: case I::Kind::NullPointer: break;
+                default:return false;
+            }
+        }
+        switch (block.terminator.kind) {
+            case Term::Kind::Return: case Term::Kind::Branch: case Term::Kind::ConditionalBranch: break;
+            default:return false;
+        }
+    }
+    return requirements==1 && observations==1 && outputs>=1;
+}
+
+void Engine::require_nonretaining_utf8_conversion(State& state,const std::vector<Value>& args,SourceSpan span) {
+    if (args.size()!=6) fail(span,"counted UTF-8 conversion requires all original arguments");
+    const auto code=state.interval(args[0]),flags=state.interval(args[1]);
+    const auto input=state.interval(args[3]),output=state.interval(args[5]);
+    if (!code.exact() || code.low!=65001 || !flags.exact() || (flags.low!=0 && flags.low!=8) ||
+        !input.low_known || input.low<=0 || !output.low_known || output.low<0)
+        fail(span,"nonretaining conversion requires counted positive UTF-8 input and supported UTF-8 flags");
+    require_native_elements(state,args[2],args[3],false,span);
+    if (output.exact() && output.low==0) {
+        if (state.observed_address_kind(args[4].address)!=AddressKind::Null)
+            fail(span,"counted UTF-8 size query requires null destination");
+    } else {
+        if (output.low<=0) fail(span,"counted UTF-8 conversion requires a proven positive destination capacity");
+        require_native_elements(state,args[4],args[5],true,span);
+        require_native_disjoint(state,args[2],args[4],span);
+    }
+}
+
 std::vector<Outcome> Engine::invoke(const Function& fn, State state, const std::vector<Value>& args,
     Id caller_frame, SourceSpan call_span) {
     ExecutionProfile::Invocation profiled(profile,fn.id,profile?identifiers.find(fn.name):std::string_view{},
@@ -1220,7 +1285,7 @@ std::vector<Outcome> Engine::invoke(const Function& fn, State state, const std::
             }
             scalar_query=safe && observations==1 && thread_identity_claims==(name=="GetCurrentThreadId"?1:0);
         }
-        if (!exact_nonretaining_strlen(fn) &&
+        if (!exact_nonretaining_strlen(fn) && !exact_nonretaining_utf8_conversion(fn) &&
             (!fn.abstract_contract || fn.function_abi!="\"system\"" || !(name=="UnregisterClassW" || scalar_query) ||
              (!fn.native_symbol.empty() && fn.native_symbol!=name)))
             fail(call_span,"native operation while a window callback is retained requires a concrete callback interference contract");
@@ -5765,6 +5830,19 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                             }
                             (write?frame.abstract_terminated_writes:frame.abstract_terminated_reads).emplace_back(args[0],end);
                         }
+                    } else if (proof_operation==core::Intrinsic::AbstractRequireNonretainingUtf8Conversion) {
+                        if (!exact_nonretaining_utf8_conversion(fn) || frame.abstract_observation || frame.abstract_utf8_conversion_checked ||
+                            args.size()!=frame.abstract_native_arguments.size())
+                            fail(ins.span,"UTF-8 conversion effect requires its supported original native observation");
+                        for (usize index=0;index<args.size();++index) {
+                            const auto& original=frame.abstract_native_arguments[index];
+                            if (args[index].type!=original.type || !compare(state,K::punc_equalequal,args[index],original).value_or(false))
+                                fail(ins.span,"UTF-8 conversion effect must designate the exact original native arguments");
+                        }
+                        require_nonretaining_utf8_conversion(state,args,ins.span);
+                        frame.abstract_element_reads.emplace_back(args[2],args[3]);
+                        frame.abstract_element_writes.emplace_back(args[4],args[5]);
+                        frame.abstract_utf8_conversion_checked=true;
                     } else if (proof_operation==core::Intrinsic::AbstractReadElements ||
                         proof_operation==core::Intrinsic::AbstractRequireWritableElements ||
                         proof_operation==core::Intrinsic::AbstractObserveElementOutput) {
@@ -5783,6 +5861,14 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                             if (!std::any_of(frame.abstract_element_writes.begin(),frame.abstract_element_writes.end(),[&](const auto& range) {
                                 return matches(range.first,args[0]) && matches(range.second,args[1]);
                             })) fail(ins.span,"element output must designate a checked native destination and capacity");
+                            if (frame.abstract_utf8_conversion_checked) {
+                                const auto& original=frame.abstract_native_arguments;
+                                const auto capacity=state.interval(original[5]);
+                                if (frame.abstract_utf8_conversion_observed || !matches(args[0],original[4]) || !matches(args[1],original[5]) ||
+                                    (query.low==1)!=(capacity.exact() && capacity.low==0))
+                                    fail(ins.span,"UTF-8 conversion must observe its exact output and actual query mode once");
+                                frame.abstract_utf8_conversion_observed=true;
+                            }
                             observe_element_output(state,args[0],args[1],args[2],query.low==1,ins.span);
                         } else {
                             if (args.size()!=2 || frame.abstract_observation || !original(args[0]) || !original(args[1]))
@@ -5869,7 +5955,12 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                             fail(ins.span,"native strlen requires its original checked string before observation");
                         (void)read_string(state,args[0],ins.span);
                     }
-                    if (!spawn_model && !frame.abstract_module_isolated && !nonretaining_strlen) expose_native_arguments(state,args);
+                    const bool nonretaining_utf8=exact_nonretaining_utf8_conversion(fn);
+                    if (nonretaining_utf8) {
+                        if (!frame.abstract_utf8_conversion_checked) fail(ins.span,"native UTF-8 conversion requires its explicit checked effect before observation");
+                        require_nonretaining_utf8_conversion(state,args,ins.span);
+                    }
+                    if (!spawn_model && !frame.abstract_module_isolated && !nonretaining_strlen && !nonretaining_utf8) expose_native_arguments(state,args);
                     Value observed;
                     observed.type=fn.return_type;
                     observed.range=numeric_type_range(fn.return_type);
@@ -6023,6 +6114,8 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
             if (fn.abstract_contract) {
                 if (!frame.abstract_observation)
                     fail(term.span,"abstract contract returned without observing its native call");
+                if (frame.abstract_utf8_conversion_checked && !frame.abstract_utf8_conversion_observed)
+                    fail(term.span,"native UTF-8 conversion returned without observing its actual output representation");
                 if (frame.abstract_isolated_queue_seed_checked && !frame.abstract_isolated_queue_seed_observed)
                     fail(term.span,"isolated native queue seed returned without forgetting its actual native output representation");
                 if ((frame.abstract_window_registration || frame.abstract_window_class_token) && !frame.abstract_window_class_transition)
