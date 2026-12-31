@@ -62,7 +62,9 @@ core::Result<Interface> build(std::string name, backend::ArtifactKind kind, cons
                 context.type_syntax.get(context.types.dependent(id).syntax).qualifier == Token::Kind::kw_auto;
         });
     };
-    bool rich = contract;
+    bool rich = contract || std::any_of(program.functions.begin(),program.functions.end(),[&](const auto& fn) {
+        return fn.source_replayed_atomic_fence && sources.contains(fn.span.file) && own_source(sources.get(fn.span.file));
+    });
     for (const auto& literal : context.literal_functions)
         if (own_source(sources.get(literal.span.file))) rich = true;
     for (const auto& global : context.globals)
@@ -169,6 +171,9 @@ core::Result<Interface> build(std::string name, backend::ArtifactKind kind, cons
         std::vector<usize> ordinal; for (const auto& decl:declarations)ordinal.push_back(ordinals[decl.span.file]++);
         const auto& classes = context.declarations.pool<ast::decl::Class>();
         for (auto& fn:program.functions) {
+            // The retained source is the callable interface. Publishing a
+            // native symbol here would suppress consumer body verification.
+            if (fn.source_replayed_atomic_fence) continue;
             if ((contract && fn.native_symbol.empty()) || (fn.external && fn.native_symbol.empty()) || fn.declaration.kind != context.declarations.kind<ast::decl::Function>())continue;
             const auto idx = fn.declaration.index.index(); const auto& decl = declarations.at(idx);
             if (decl.external && !decl.function_abi.empty() && !fn.native_symbol.empty()) {

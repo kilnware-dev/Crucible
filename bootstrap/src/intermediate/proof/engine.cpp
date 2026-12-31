@@ -3353,6 +3353,9 @@ std::set<usize> unreachable_provider_functions(const Program& program, const fro
             if ((ins.kind==I::Kind::FunctionAddress || ins.kind==I::Kind::VirtualFunctionAddress) && ins.callee)
                 address_taken.insert(ins.callee.index());
     const auto candidate = [&](const Function& fn) {
+        if (fn.source_replayed_atomic_fence && fn.id && !fn.blocks.empty() && !fn.external &&
+            !fn.native_extern && fn.function_abi.empty() && fn.native_symbol.empty())
+            return true;
         if (!fn.id || fn.blocks.empty() || fn.external || fn.exported || fn.native_extern ||
             fn.inline_imported || fn.program_lifetime_helper || fn.anonymous_lambda ||
             identifiers.find(fn.name) == "main" || !sources.contains(fn.span.file))
@@ -3516,7 +3519,7 @@ Verification Engine::run(const std::set<usize>& disconnected_providers,
                         core::checked_proof_intrinsic(core::find_intrinsic(identifiers.find(operation->name)));
                 });
             });
-        const bool local_contextual=private_tls_accessor || private_mutex_helper || ((executable || private_provider_method) && !fn.native_extern && fn.function_abi.empty() &&
+        const bool local_contextual=fn.source_replayed_atomic_fence || private_tls_accessor || private_mutex_helper || ((executable || private_provider_method) && !fn.native_extern && fn.function_abi.empty() &&
             fn.native_symbol.empty() && (contextual(fn) ||
                                          (!fn.exported && global_dependent.contains(fn.id.index()))));
         return fn.id != test_entry && (test_contextual || local_contextual) &&

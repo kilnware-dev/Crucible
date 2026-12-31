@@ -174,6 +174,7 @@ struct Function {
     bool anonymous_lambda{};
     bool meta_inline{};
     bool inline_imported{};
+    bool source_replayed_atomic_fence{}; // pure Cinnabar wrapper replayed in each source consumer
 };
 
 } // namespace intermediate
