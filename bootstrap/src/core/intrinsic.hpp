@@ -55,6 +55,12 @@ enum class Intrinsic {
     AbstractRequireHandleUse,
     AbstractRequireOwnedHandleOutput,
     AbstractObserveOwnedHandleOutput,
+    AbstractRequireOpaqueStorage,
+    AbstractObserveOpaqueStorage,
+    AbstractRequireOpaqueLifetime,
+    AbstractObserveOpaqueEnd,
+    AbstractRequireHandleArray,
+    AbstractObserveOpaqueHandleArray,
     AbstractReadTerminatedElements,
     AbstractRequireWritableTerminatedElements,
     AbstractObserveTerminatedMutation,
@@ -120,6 +126,12 @@ inline constexpr Intrinsic find_intrinsic(std::string_view name) {
     if (name == "abstract_require_handle_use") return Intrinsic::AbstractRequireHandleUse;
     if (name == "abstract_require_owned_handle_output") return Intrinsic::AbstractRequireOwnedHandleOutput;
     if (name == "abstract_observe_owned_handle_output") return Intrinsic::AbstractObserveOwnedHandleOutput;
+    if (name == "abstract_require_opaque_storage") return Intrinsic::AbstractRequireOpaqueStorage;
+    if (name == "abstract_observe_opaque_storage") return Intrinsic::AbstractObserveOpaqueStorage;
+    if (name == "abstract_require_opaque_lifetime") return Intrinsic::AbstractRequireOpaqueLifetime;
+    if (name == "abstract_observe_opaque_end") return Intrinsic::AbstractObserveOpaqueEnd;
+    if (name == "abstract_require_handle_array") return Intrinsic::AbstractRequireHandleArray;
+    if (name == "abstract_observe_opaque_handle_array") return Intrinsic::AbstractObserveOpaqueHandleArray;
     if (name == "abstract_read_terminated_elements") return Intrinsic::AbstractReadTerminatedElements;
     if (name == "abstract_require_writable_terminated_elements") return Intrinsic::AbstractRequireWritableTerminatedElements;
     if (name == "abstract_observe_terminated_mutation") return Intrinsic::AbstractObserveTerminatedMutation;
@@ -162,7 +174,10 @@ inline constexpr bool abstract_proof_intrinsic(Intrinsic operation) {
         operation == Intrinsic::AbstractObserveElementOutput ||
         operation == Intrinsic::AbstractObserveBorrowedHandle || operation == Intrinsic::AbstractObservePointerRepresentation ||
         operation == Intrinsic::AbstractRequireHandleUse || operation == Intrinsic::AbstractRequireOwnedHandleOutput ||
-        operation == Intrinsic::AbstractObserveOwnedHandleOutput ||
+        operation == Intrinsic::AbstractObserveOwnedHandleOutput || operation == Intrinsic::AbstractRequireOpaqueStorage ||
+        operation == Intrinsic::AbstractObserveOpaqueStorage || operation == Intrinsic::AbstractRequireOpaqueLifetime ||
+        operation == Intrinsic::AbstractObserveOpaqueEnd || operation == Intrinsic::AbstractRequireHandleArray ||
+        operation == Intrinsic::AbstractObserveOpaqueHandleArray ||
         abstract_thread_intrinsic(operation) ||
         operation == Intrinsic::AbstractObserveCopy ||
         operation == Intrinsic::AbstractObserveFill || operation == Intrinsic::AbstractObserveCompare ||

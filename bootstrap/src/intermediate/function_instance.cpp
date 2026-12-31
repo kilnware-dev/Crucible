@@ -350,11 +350,31 @@ core::Result<void> ast_lowerer::lower_instance(InstanceRequest::ID request, std:
                     const bool borrowed=operation==I::AbstractObserveBorrowedHandle;
                     valid &= parameters.size()==(borrowed?1:2) && parameters[0].type.pointer_depth==1 && !parameters[0].type.reference_access;
                     if (!borrowed && valid) valid=parameters[1].type==builtin_type(operation==I::AbstractObservePointerRepresentation?K::kw_usize:K::kw_bool);
+                } else if (operation==I::AbstractRequireOpaqueStorage || operation==I::AbstractObserveOpaqueStorage ||
+                    operation==I::AbstractRequireOpaqueLifetime || operation==I::AbstractObserveOpaqueEnd || operation==I::AbstractObserveOpaqueHandleArray) {
+                    const bool require_storage=operation==I::AbstractRequireOpaqueStorage;
+                    const bool require_lifetime=operation==I::AbstractRequireOpaqueLifetime;
+                    const bool attach=operation==I::AbstractObserveOpaqueHandleArray;
+                    valid &= parameters.size()==(require_storage?3:attach?4:require_lifetime?2:1) &&
+                        parameters[0].type.pointer_depth==1 && !parameters[0].type.reference_access && parameters[0].type.mutable_pointee() &&
+                        builtin_kind(parameters[0].type)==K::kw_void && build.function.template_arguments.size()==1 &&
+                        build.function.template_arguments[0].kind==instantiation::TemplateArgument::Kind::Type &&
+                        build.function.template_arguments[0].type.class_type && !build.function.template_arguments[0].type.pointer_depth &&
+                        !build.function.template_arguments[0].type.reference_access;
+                    if (valid && require_storage) valid=parameters[1].type.pointer_depth==1 && !parameters[1].type.reference_access &&
+                        parameters[1].type.mutable_pointee() && builtin_kind(parameters[1].type)==K::kw_usize && parameters[2].type==builtin_type(K::kw_usize);
+                    if (valid && require_lifetime) valid=parameters[1].type==builtin_type(K::kw_bool);
+                    if (valid && attach) valid=parameters[1].type==builtin_type(K::kw_void,1) && parameters[2].type==builtin_type(K::kw_usize) &&
+                        parameters[3].type==builtin_type(K::kw_bool);
+                } else if (operation==I::AbstractRequireHandleArray) {
+                    valid &= parameters.size()==2 && parameters[0].type==builtin_type(K::kw_void,1) && parameters[1].type==builtin_type(K::kw_usize);
                 } else if (operation==I::AbstractRequireOwnedHandleOutput || operation==I::AbstractObserveOwnedHandleOutput) {
                     const bool observe=operation==I::AbstractObserveOwnedHandleOutput;
-                    valid &= parameters.size()==(observe?2:1) && (parameters[0].type.pointer_depth==1 || parameters[0].type.pointer_depth==2) &&
+                    valid &= (parameters.size()==(observe?2:1) || (observe && parameters.size()==3)) &&
+                        (parameters[0].type.pointer_depth==1 || parameters[0].type.pointer_depth==2) &&
                         !parameters[0].type.reference_access && parameters[0].type.mutable_pointee();
-                    if (observe && valid) valid=parameters[1].type==builtin_type(K::kw_bool);
+                    if (observe && valid) valid=parameters[1].type==builtin_type(K::kw_bool) &&
+                        (parameters.size()==2 || parameters[2].type==builtin_type(K::kw_bool));
                 } else if (operation==I::AbstractObserveSynchronousHandle || operation==I::AbstractRequireSynchronousHandle) {
                     valid &= parameters.size()==1 && parameters[0].type.pointer_depth==1 && !parameters[0].type.reference_access &&
                         builtin_kind(parameters[0].type)==K::kw_void;

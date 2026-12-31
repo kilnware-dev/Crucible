@@ -168,7 +168,9 @@ private:
     void observe_transfer_count(State&,const Value&,const Value&,const Value&,bool,SourceSpan);
     void native_synchronous_handle(State&,Frame&,const Value&,bool,SourceSpan);
     void native_opaque_use(State&,Frame&,const Value&,const Value*,core::Intrinsic,SourceSpan);
-    void native_handle_output(State&,Frame&,const Value&,std::optional<bool>,SourceSpan);
+    void native_handle_output(State&,Frame&,const Value&,std::optional<bool>,bool,SourceSpan);
+    void native_opaque_object(State&,Frame&,const Function&,const std::vector<Value>&,SourceSpan);
+    void native_retained_storage(State&,Id,bool,bool,SourceSpan,AccessMode);
     void observe_cstring_length(State&,const Value&,const Value&,SourceSpan);
     static bool equal_symbols(const State&,Id,Id);
     std::optional<Id> cstring_relative_terminator(const State&,const Region&,i64,const Value&) const;

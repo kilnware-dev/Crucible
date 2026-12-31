@@ -317,7 +317,30 @@ bool Engine::contextual(const Function& fn) const {
         return record(type);
     });
 }
+void Engine::native_retained_storage(State& state,Id id,bool write,bool lifetime,SourceSpan span,AccessMode mode) {
+    if (state.regions.at(id).native_opaque && mode!=AccessMode::NativeOpaque)
+        fail(span,"ordinary memory access cannot bypass a live native opaque object lifetime");
+    if (!write && !lifetime) return;
+    const auto contains=[&](Id ancestor,Id child) {
+        while (child) {
+            if (ancestor==child) return true;
+            const auto& region=state.regions.at(child);
+            child=region.parent?region.parent:region.backing;
+        }
+        return false;
+    };
+    for (const auto& [owner_id,owner]:state.regions) if (owner.alive==Liveness::Live && owner.native_opaque) {
+        for (auto retained:owner.native_opaque->retained_storage)
+            if (contains(id,retained) || contains(retained,id))
+                fail(span,"mutation or lifetime end conflicts with storage retained by a live native opaque object");
+        for (auto retained:owner.native_opaque->retained_handles)
+            if (id==retained)
+                fail(span,"handle mutation or release conflicts with a live native opaque object's retained handle");
+    }
+}
+
 void Engine::thread_access(State& state,Id id,bool write,SourceSpan span,bool lifetime,AccessMode mode) {
+    native_retained_storage(state,id,write,lifetime,span,mode);
     if (state.regions.at(id).all_ones_address.value_or(false))
         fail(span,"memory access uses an all-ones native address sentinel");
     const auto access_kind=state.regions.at(id).kind;
