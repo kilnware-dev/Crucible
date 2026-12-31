@@ -52,12 +52,13 @@ namespace win32 {
     // The returned byte count must establish the exact snapshot length;
     // the local scalar result never grants source provenance or evidence of
     // a Cinnabar lifetime, a native message origin, or synchronization.
-    // Restrict the ABI model to a current-process RECT snapshot; do not
+    // Restrict the ABI model to the two scalar message shapes: a complete
+    // RECT or the pointer-width first token of CREATESTRUCT. Do not
     // generalize it into a typed read of arbitrary native memory.
     export extern "system" abstract fn ReadProcessMemory(HANDLE process, void* opaque_address,
         mut desktop_rect* output, usize size, mut usize* actual) -> BOOL {
-        if (process != (HANDLE)(ptrdiff)-1 || size != #sizeof(desktop_rect)) {
-            raise "only an exact self-process RECT snapshot is modeled";
+        if (process != (HANDLE)(ptrdiff)-1 || (size != #sizeof(desktop_rect) && size != #sizeof(usize))) {
+            raise "only an exact self-process RECT snapshot or creation-token snapshot is modeled";
         }
         // Even a short native copy cannot introduce uninitialized bytes
         // into a previously initialized all-i32 RECT. Lose all values, but
@@ -75,6 +76,31 @@ namespace win32 {
         abstract_observe_output<usize>(actual, true);
         abstract_observe_output<desktop_rect>(output, true);
         return status;
+    }
+
+    // The first field of native CREATESTRUCT is lpCreateParams. Read its
+    // raw pointer-width representation into the initialized scalar
+    // snapshot, never constructing a pointer from those bytes. A match
+    // returns only the caller's already live expected identity.
+    //
+    // This does not authenticate the message or extend the expected
+    // object's lifetime. A desktop callback additionally needs an active
+    // pending creation/owner lease and a retained HWND association.
+    export template<typename value_t>
+    fn match_desktop_create_parameter(LPARAM opaque_message, mut value_t& expected) -> mut value_t* {
+        if (opaque_message == 0) { return nullptr; }
+        desktop_rect snapshot;
+        usize copied = 0;
+        if (ReadProcessMemory(GetCurrentProcess(), (void*)opaque_message,
+                &snapshot, #sizeof(usize), &copied) == BOOL::FALSE ||
+            copied != #sizeof(usize)) { return nullptr; }
+        // Win32 x86 and x64 are little-endian. Only the first pointer-width
+        // bytes are relevant; no pointer field is materialized by the copy.
+        u64 token = (u64)(u32)snapshot.left;
+        if (#sizeof(usize) == 8) { token = token | ((u64)(u32)snapshot.top << 32); }
+        mut value_t* expected_address = &expected;
+        if ((usize)token != (usize)expected_address) { return nullptr; }
+        return expected_address;
     }
 
     export extern "system" abstract fn AdjustWindowRectExForDpi(mut desktop_rect* rect, WindowStyle style, BOOL menu, ExtendedWindowStyle ex_style, u32 dpi) -> BOOL {

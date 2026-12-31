@@ -52,13 +52,72 @@ fn main(i32 argc, char** argv) -> i32 {
 }
 '''
 
+token_program = r'''include <windows>;
+import <windows>;
+class Payload { i32 value; }
+fn main(i32 argc, char** argv) -> i32 {
+    Payload expected;
+    expected.value = 5;
+    mut Payload* matched = win32::match_desktop_create_parameter<Payload>((win32::LPARAM)(ptrdiff)argc, @expected);
+    if (matched == nullptr) { return 0; }
+    matched->value = 7;
+    return expected.value;
+}
+'''
+stale_token = r'''include <windows>;
+import <windows>;
+class Payload { i32 value; }
+fn main(i32 argc, char** argv) -> i32 {
+    mut Payload* matched = nullptr;
+    {
+        Payload expected;
+        expected.value = 5;
+        matched = win32::match_desktop_create_parameter<Payload>((win32::LPARAM)(ptrdiff)argc, @expected);
+    }
+    if (matched == nullptr) { return 0; }
+    return matched->value;
+}
+'''
+missing_expected = r'''include <windows>;
+import <windows>;
+class Payload { i32 value; }
+fn main(i32 argc, char** argv) -> i32 {
+    mut Payload* missing = nullptr;
+    mut Payload* matched = win32::match_desktop_create_parameter<Payload>((win32::LPARAM)(ptrdiff)argc, @*missing);
+    if (matched == nullptr) { return 0; }
+    return matched->value;
+}
+'''
+invented_pointer = r'''include <windows>;
+import <windows>;
+class Payload { i32 value; }
+fn main(i32 argc, char** argv) -> i32 {
+    win32::desktop_rect snapshot;
+    usize copied = 0;
+    if (win32::ReadProcessMemory(win32::GetCurrentProcess(), (void*)(ptrdiff)argc,
+            &snapshot, #sizeof(usize), &copied) == win32::BOOL::FALSE || copied != #sizeof(usize)) { return 0; }
+    u64 token = (u64)(u32)snapshot.left;
+    if (#sizeof(usize) == 8) { token = token | ((u64)(u32)snapshot.top << 32); }
+    // A native scalar value is not proof of any constructed object.
+    mut Payload* invented = (mut Payload*)(usize)token;
+    return invented->value;
+}
+'''
+
 cases = [
     ("complete-opaque-rect", program, None),
     ("wrong-process-rejected", program.replace("win32::GetCurrentProcess()", "nullptr"), "only an exact self-process RECT snapshot"),
     ("partial-request-rejected", program.replace("&result, #sizeof(win32::desktop_rect),", "&result, #sizeof(win32::desktop_rect) - 1,"), "only an exact self-process RECT snapshot"),
     ("unchecked-failure-rejected", program.replace("== win32::BOOL::FALSE) { return 0; }", "== win32::BOOL::FALSE) { return result.left; }"), "CAT1010"),
     ("source-provenance-not-invented", program.replace("return result.left;", "return *((i32*)opaque_address);"), "CAT1010"),
+    ("creation-token-preserves-expected-identity", token_program, None),
+    ("creation-token-does-not-extend-lifetime", stale_token, "CAT1010"),
+    ("creation-token-requires-live-expected", missing_expected, "CAT1010"),
+    ("raw-creation-token-does-not-mint-pointer", invented_pointer, "CAT1010"),
 ]
+
+if len(sys.argv) > 2 and sys.argv[2] == "--token-only":
+    cases = cases[-4:]
 
 with tempfile.TemporaryDirectory(prefix="crucible-desktop-snapshot-") as directory:
     root = pathlib.Path(directory)
