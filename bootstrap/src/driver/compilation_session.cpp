@@ -790,7 +790,13 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
                     // No native binding already exists for this retained
                     // source body. Consumer-generated code stays internal.
                     candidate.source_replayed_caller_requirements=true;
-                if (!address_taken.contains(root.id.index()))
+                // Imported unbound source is already source-only. A
+                // disconnected consumer body is omitted by the native
+                // reachability graph; independently probing it invents a
+                // caller that does not exist (and executable roots do not
+                // infer library caller requirements). Retained calls and
+                // address-taken roots still receive their actual checks.
+                if (!root_file.imported_library_source && !address_taken.contains(root.id.index()))
                     candidate.source_defer_candidate=true;
             }
             // A successful independent candidate may be restored as a
