@@ -1,4 +1,4 @@
-export namespace clib {
+export namespace linux {
     // x86_64 glibc ABI. Spawn attributes and file actions are unused.
     using process_argument = char*;
     using process_vector = process_argument*;

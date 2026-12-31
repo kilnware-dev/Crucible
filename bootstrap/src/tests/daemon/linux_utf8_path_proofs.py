@@ -30,7 +30,7 @@ targets:
       - "{(repository / "libs").as_posix()}"
 '''
 source =(repository / 'libs/std/platform/linux/file.cb').read_text()
-start=source.index('    meta const u08 utf8_after_e0')
+start=source.index('    enum class native_utf8_state')
 end=source.index('    fn append_file_diagnostic',start)
 # Use the actual library function, not a separately maintained implementation.
 preamble='''include <std>;

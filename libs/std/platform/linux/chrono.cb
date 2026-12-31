@@ -1,9 +1,10 @@
 import <clib>;
+import <linux>;
 
 namespace std {
     fn clock_nanoseconds(i32 clock) -> i128 {
-        clib::timespec time;
-        if (clib::clock_gettime(clock, &time) != 0) {
+        linux::timespec time;
+        if (linux::clock_gettime(clock, &time) != 0) {
             clib::abort();
         }
         i128 nanoseconds_per_second = 1000000000;
@@ -11,10 +12,10 @@ namespace std {
     }
 
     export fn monotonic_nanoseconds() -> i128 {
-        return clock_nanoseconds(clib::CLOCK_MONOTONIC);
+        return clock_nanoseconds(linux::CLOCK_MONOTONIC);
     }
 
     export fn utc_nanoseconds() -> i128 {
-        return clock_nanoseconds(clib::CLOCK_REALTIME);
+        return clock_nanoseconds(linux::CLOCK_REALTIME);
     }
 }

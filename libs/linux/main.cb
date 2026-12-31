@@ -1,0 +1,7 @@
+include "native.cb";
+include "process.cb";
+
+module linux {
+    import "native.cb";
+    import "process.cb";
+}

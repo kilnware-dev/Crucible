@@ -1,4 +1,4 @@
-import <clib>;
+import <linux>;
 import <std::limits>;
 import <std::error>;
 import <std::string>;
@@ -8,17 +8,9 @@ import "output.cb";
 
 namespace std {
     // x86_64 Linux GNU ABI. Descriptor zero is valid.
-    export using native_file_handle = i32;
+    export using native_file_handle = linux::file_descriptor;
     export fn closed_native_file() -> native_file_handle { return -1; }
     export fn native_file_is_open(native_file_handle handle) -> bool { return handle != -1; }
-
-    meta const i32 native_file_readonly = 0;
-    meta const i32 native_file_writeonly = 1;
-    meta const i32 native_file_readwrite = 2;
-    meta const i32 native_file_create = 64;
-    meta const i32 native_file_truncate = 512;
-    meta const i32 native_file_close_on_exec = 524288;
-    meta const i32 native_file_begin = 0;
 
     // Finite scalar states, not indexes into a table or memory offsets.
     enum class native_utf8_state : u08 {
@@ -82,10 +74,10 @@ namespace std {
     }
 
     fn classify_native_file_error(i32 code) -> native_file_error_kind {
-        if (code == 2 || code == 20) { return native_file_error_kind::missing; }
-        if (code == 1 || code == 13 || code == 30) { return native_file_error_kind::denied; }
-        if (code == 4) { return native_file_error_kind::interrupted; }
-        if (code == 12 || code == 23 || code == 24 || code == 28 || code == 122) {
+        if (code == linux::ENOENT || code == linux::ENOTDIR) { return native_file_error_kind::missing; }
+        if (code == linux::EPERM || code == linux::EACCES || code == linux::EROFS) { return native_file_error_kind::denied; }
+        if (code == linux::EINTR) { return native_file_error_kind::interrupted; }
+        if (code == linux::ENOMEM || code == linux::ENFILE || code == linux::EMFILE || code == linux::ENOSPC || code == linux::EDQUOT) {
             return native_file_error_kind::exhausted;
         }
         return native_file_error_kind::other;
@@ -138,16 +130,16 @@ namespace std {
         // These independent booleans select bits, not separate native
         // control-flow paths. Preserve the same three access modes while
         // avoiding repeated proof of the identical open/error transition.
-        i32 access_flags = native_file_readonly + (i32)writable *
-            (native_file_writeonly + (i32)readable * (native_file_readwrite - native_file_writeonly));
-        i32 flags = access_flags | ((i32)create * native_file_create) |
-            ((i32)truncate * native_file_truncate) | native_file_close_on_exec;
+        i32 access_flags = linux::O_RDONLY + (i32)writable *
+            (linux::O_WRONLY + (i32)readable * (linux::O_RDWR - linux::O_WRONLY));
+        i32 flags = access_flags | ((i32)create * linux::O_CREAT) |
+            ((i32)truncate * linux::O_TRUNC) | linux::O_CLOEXEC;
 
         // POSIX mode 0666, filtered by the process umask when O_CREAT is set.
         u32 permissions = 0x1b6;
-        native_file_handle handle = clib::open(path.data(), flags, permissions);
+        native_file_handle handle = linux::open(path.data(), flags, permissions);
         if (handle == -1) {
-            i32 code = *clib::__errno_location();
+            i32 code = *linux::__errno_location();
             return native_file_failure<native_file_handle>(code, string_view("Open", 4), path);
         }
         return handle;
@@ -156,7 +148,7 @@ namespace std {
     export fn close_native_file(native_file_handle handle) {
         // Linux releases the descriptor even when close reports EINTR.
         // Retrying could close a descriptor that belongs to another owner.
-        clib::close(handle);
+        linux::close(handle);
     }
 
     export fn read_native_file(
@@ -168,9 +160,9 @@ namespace std {
         not_found | permission_denied | interrupted | resource_exhausted | error | allocation_failure | overflow {
         usize requested = count;
         if (requested > (usize)i64::max) { requested = (usize)i64::max; }
-        i64 transferred = clib::read(handle, buffer, requested);
+        i64 transferred = linux::read(handle, buffer, requested);
         if (transferred < 0) {
-            i32 code = *clib::__errno_location();
+            i32 code = *linux::__errno_location();
             return native_file_failure<usize>(code, string_view("Read", 4), resource);
         }
         if ((usize)transferred > requested) { raise error(string_view("Native read returned more bytes than requested", 46)); }
@@ -190,9 +182,9 @@ namespace std {
         // Unlike the console API, this function raises typed filesystem
         // failures. Classify the actual errno once, rather than producing
         // and then reclassifying an intermediate console failure kind.
-        i64 transferred = clib::write(handle, buffer, requested);
+        i64 transferred = linux::write(handle, buffer, requested);
         if (transferred < 0) {
-            i32 code = *clib::__errno_location();
+            i32 code = *linux::__errno_location();
             return native_file_failure<usize>(code, string_view("Write", 5), resource);
         }
         if ((usize)transferred > requested) { raise error(string_view("Native write returned more bytes than requested", 47)); }
@@ -206,8 +198,8 @@ namespace std {
         !
         not_found | permission_denied | interrupted | resource_exhausted | error | allocation_failure | overflow {
         if (offset > (usize)i64::max) { raise overflow((i128)offset); }
-        if (clib::lseek(handle, (i64)offset, native_file_begin) < 0) {
-            i32 code = *clib::__errno_location();
+        if (linux::lseek(handle, (i64)offset, linux::SEEK_SET) < 0) {
+            i32 code = *linux::__errno_location();
             native_file_failure<void>(code, string_view("Seek", 4), resource);
         }
     }

@@ -70,7 +70,7 @@ From the repository root:
 .\.build\release\bootstrap\crucible.exe --batch build cinnabar.yaml std
 ```
 
-Crucible builds the required targets, including `clib` and, on Windows, `windows`. The CBI files and native libraries are produced in `.build/debug/` with the default profile. Keep the matching artifacts together.
+Crucible builds the required targets, including `clib` and the selected operating system's native library (`windows` or `linux`). The native libraries expose the platform ABI through the `win32` and `linux` namespaces, respectively; the standard library uses them rather than redeclaring operating-system interfaces. The CBI files and native libraries are produced in `.build/debug/` with the default profile. Keep the matching artifacts together.
 
 ## Your first Cinnabar project
 

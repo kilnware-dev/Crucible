@@ -1,6 +1,7 @@
 import <std::error>;
 import <std::limits>;
 import <clib>;
+import <linux>;
 import <std::string>;
 import <std::vector>;
 import <std::span>;
@@ -29,26 +30,26 @@ namespace std {
         for (usize index = 0; index < arguments.size(); ++index) {
             @strings[index + 1].assign(arguments.data()[index].data(), arguments.data()[index].size()) ?? void;
         }
-        vector<clib::process_argument> argv;
+        vector<linux::process_argument> argv;
         @argv.resize(storage.size() + 1) ?? void;
-        mut clib::process_argument* pointers = @argv.data();
+        mut linux::process_argument* pointers = @argv.data();
         for (usize index = 0; index < storage.size(); ++index) {
             pointers[index] = strings[index].cstr();
         }
         pointers[storage.size()] = nullptr;
 
         i32 pid = 0;
-        i32 launched = clib::posix_spawn(&pid, strings[0].cstr(), nullptr, nullptr, argv.data(), clib::environ);
+        i32 launched = linux::posix_spawn(&pid, strings[0].cstr(), nullptr, nullptr, argv.data(), linux::environ);
         if (launched != 0) { return process_failure(process_failure_kind::launch, (u32)launched); }
 
         // Wait for this specific child, retry only interruption. No detached
         // child or async handle escapes this operation.
         i32 status = 0;
         while (true) {
-            i32 waited = clib::waitpid(pid, &status, 0);
+            i32 waited = linux::waitpid(pid, &status, 0);
             if (waited == -1) {
-                i32 failure = *clib::__errno_location();
-                if (failure == 4) { continue; } // EINTR
+                i32 failure = *linux::__errno_location();
+                if (failure == linux::EINTR) { continue; } // EINTR
                 return process_failure(process_failure_kind::wait, (u32)failure);
             }
             if (waited != pid) { return process_failure(process_failure_kind::wait, 0); }

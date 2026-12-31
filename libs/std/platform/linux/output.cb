@@ -1,29 +1,29 @@
-import <clib>;
+import <linux>;
 import <std::limits>;
 import "../../io.cb";
 
 namespace std {
     fn native_output_failure_kind(i32 code) -> std::io::write_failure_kind {
-        if (code == 4) { return std::io::write_failure_kind::interrupted; }
-        if (code == 11) { return std::io::write_failure_kind::would_block; }
-        if (code == 1 || code == 13 || code == 30) { return std::io::write_failure_kind::permission_denied; }
-        if (code == 9) { return std::io::write_failure_kind::unavailable; }
-        if (code == 32) { return std::io::write_failure_kind::closed; }
-        if (code == 12 || code == 23 || code == 24 || code == 28 || code == 122) { return std::io::write_failure_kind::resource_exhausted; }
+        if (code == linux::EINTR) { return std::io::write_failure_kind::interrupted; }
+        if (code == linux::EAGAIN) { return std::io::write_failure_kind::would_block; }
+        if (code == linux::EPERM || code == linux::EACCES || code == linux::EROFS) { return std::io::write_failure_kind::permission_denied; }
+        if (code == linux::EBADF) { return std::io::write_failure_kind::unavailable; }
+        if (code == linux::EPIPE) { return std::io::write_failure_kind::closed; }
+        if (code == linux::ENOMEM || code == linux::ENFILE || code == linux::EMFILE || code == linux::ENOSPC || code == linux::EDQUOT) { return std::io::write_failure_kind::resource_exhausted; }
         return std::io::write_failure_kind::native_error;
     }
 
-    export meta const u32 native_standard_output_selector = 1;
-    export meta const u32 native_standard_error_selector = 2;
+    export meta const u32 native_standard_output_selector = (u32)linux::STDOUT_FILENO;
+    export meta const u32 native_standard_error_selector = (u32)linux::STDERR_FILENO;
 
     // File and console output share the same checked single transfer.
-    export fn transfer_native_write(i32 descriptor, void* buffer, usize count) -> usize | std::io::write_failure {
+    export fn transfer_native_write(linux::file_descriptor descriptor, void* buffer, usize count) -> usize | std::io::write_failure {
         if (count == 0) { return (usize)0; }
         usize requested = count;
         if (requested > (usize)i64::max) { requested = (usize)i64::max; }
-        i64 written = clib::write(descriptor, buffer, requested);
+        i64 written = linux::write(descriptor, buffer, requested);
         if (written < 0) {
-            i32 code = *clib::__errno_location();
+            i32 code = *linux::__errno_location();
             return std::io::write_failure(native_output_failure_kind(code), (u32)code, 0);
         }
         if ((usize)written > requested) {

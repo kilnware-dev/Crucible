@@ -1,0 +1,146 @@
+export namespace linux {
+    // x86_64 Linux GNU ABI; these are native ABI constants, not std policy.
+    using file_descriptor = i32;
+
+    meta const i32 O_RDONLY = 0;
+    meta const i32 O_WRONLY = 1;
+    meta const i32 O_RDWR = 2;
+    meta const i32 O_ACCMODE = 3;
+    meta const i32 O_CREAT = 64;
+    meta const i32 O_TRUNC = 512;
+    meta const i32 O_CLOEXEC = 524288;
+    meta const i32 O_PATH = 0x200000;
+    meta const i32 SEEK_SET = 0;
+    meta const i32 STDIN_FILENO = 0;
+    meta const i32 STDOUT_FILENO = 1;
+    meta const i32 STDERR_FILENO = 2;
+
+    meta const i32 EPERM = 1;
+    meta const i32 ENOENT = 2;
+    meta const i32 EINTR = 4;
+    meta const i32 EBADF = 9;
+    meta const i32 EAGAIN = 11;
+    meta const i32 ENOMEM = 12;
+    meta const i32 EACCES = 13;
+    meta const i32 ENOTDIR = 20;
+    meta const i32 ENFILE = 23;
+    meta const i32 EMFILE = 24;
+    meta const i32 ENOSPC = 28;
+    meta const i32 EROFS = 30;
+    meta const i32 EPIPE = 32;
+    meta const i32 EDQUOT = 122;
+
+    // x86_64 Linux GNU ABI: time_t and long are signed 64-bit values.
+    class timespec {
+        i64 tv_sec;
+        i64 tv_nsec;
+    }
+
+    meta const i32 CLOCK_REALTIME = 0;
+    meta const i32 CLOCK_MONOTONIC = 1;
+
+    // A nominal proof domain, not the descriptor's integer representation.
+    class descriptor_domain {};
+
+    extern "intrinsic" {
+        fn abstract_read_cstring(char* text);
+        template<typename value_t>
+        fn abstract_observe_scalar_range(value_t actual, value_t minimum, value_t maximum);
+        template<typename domain_t>
+        fn abstract_acquire_scalar_resource(i32 handle, bool readable, bool writable);
+        template<typename domain_t>
+        fn abstract_require_scalar_resource(i32 handle);
+        template<typename domain_t>
+        fn abstract_release_scalar_resource(i32 handle);
+        template<typename domain_t>
+        fn abstract_access_scalar_resource(i32 handle, bool readable, bool writable);
+        fn abstract_read_bytes(void* source, usize size);
+        fn abstract_require_writable_bytes(mut void* destination, usize size);
+        fn abstract_observe_byte_output(mut void* destination, usize requested, i64 actual);
+        template<typename value_t>
+        fn abstract_observe_output(mut value_t* destination, bool initialized);
+        template<typename value_t>
+        fn abstract_observe_borrowed_value(mut value_t* pointer);
+    }
+
+    // Linux x86_64: mode_t is an unsigned 32-bit argument. Keep the
+    // variadic C ABI while exposing exactly the three arguments modeled here.
+    extern "C" abstract fn open(char* path, i32 flags, u32 mode, ...) -> i32 {
+        abstract_read_cstring(path);
+        i32 fd = open(path, flags, mode);
+        abstract_observe_scalar_range<i32>(fd, -1, 2147483647);
+        if (fd == -1) {
+            return fd;
+        }
+        i32 access = flags & O_ACCMODE;
+        // O_PATH creates an owned descriptor but not a read/write handle.
+        if ((flags & O_PATH) != 0) {
+            abstract_acquire_scalar_resource<descriptor_domain>(fd, false, false);
+        } else if (access == O_RDONLY) {
+            abstract_acquire_scalar_resource<descriptor_domain>(fd, true, false);
+        } else if (access == O_WRONLY) {
+            abstract_acquire_scalar_resource<descriptor_domain>(fd, false, true);
+        } else if (access == O_RDWR) {
+            abstract_acquire_scalar_resource<descriptor_domain>(fd, true, true);
+        } else {
+            abstract_acquire_scalar_resource<descriptor_domain>(fd, false, false);
+        }
+        return fd;
+    }
+
+    extern "C" abstract fn close(i32 fd) -> discard i32 {
+        abstract_require_scalar_resource<descriptor_domain>(fd);
+        i32 status = close(fd);
+        abstract_observe_scalar_range<i32>(status, -1, 0);
+        // Linux consumes a valid open descriptor even when close reports
+        // EINTR: retrying must never be treated as retaining ownership.
+        abstract_release_scalar_resource<descriptor_domain>(fd);
+        return status;
+    }
+
+    extern "C" abstract fn lseek(i32 fd, i64 offset, i32 origin) -> i64 {
+        abstract_access_scalar_resource<descriptor_domain>(fd, false, false);
+        return lseek(fd, offset, origin);
+    }
+
+    extern "C" abstract fn read(i32 fd, mut void* buffer, usize count) -> i64 {
+        abstract_access_scalar_resource<descriptor_domain>(fd, true, false);
+        abstract_require_writable_bytes(buffer, count);
+        i64 transferred = read(fd, buffer, count);
+        abstract_observe_scalar_range<i64>(transferred, -1, 9223372036854775807);
+        if (transferred < 0) {
+            abstract_observe_byte_output(buffer, count, transferred);
+            return transferred;
+        }
+        abstract_observe_byte_output(buffer, count, transferred);
+        return transferred;
+    }
+
+    extern "C" abstract fn write(i32 fd, void* buffer, usize count) -> i64 {
+        abstract_access_scalar_resource<descriptor_domain>(fd, false, true);
+        abstract_read_bytes(buffer, count);
+        i64 transferred = write(fd, buffer, count);
+        abstract_observe_scalar_range<i64>(transferred, -1, 9223372036854775807);
+        return transferred;
+    }
+
+    extern "C" abstract fn clock_gettime(i32 clock, mut timespec* result) -> i32 {
+        i32 status = clock_gettime(clock, result);
+        if (status != 0) {
+            abstract_observe_output<timespec>(result, false);
+            return status;
+        }
+        abstract_observe_output<timespec>(result, true);
+        return status;
+    }
+
+    extern "C" abstract fn __errno_location() -> mut i32* {
+        mut i32* location = __errno_location();
+        // Linux's C ABI returns the current thread's initialized errno
+        // object. Observe it, without acquiring ownership or fabricating
+        // its value. This proof slice permits reads until the next native call.
+        abstract_observe_borrowed_value<i32>(location);
+        return location;
+    }
+
+}

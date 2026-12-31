@@ -30,18 +30,18 @@ targets:
     library-paths:
       - "{(repo / 'libs').as_posix()}"
 '''
-base='include <clib>;\nimport <clib>;\n'
+base='include <clib>;\ninclude <linux>;\nimport <clib>;\nimport <linux>;\n'
 def entry(body): return base+'fn main(i32 argc, char** argv) -> i32 { '+body+' }\n'
 valid=entry('''usize count = clib::strlen("clib proof");
     if (count != 10) { return 1; }
-    clib::timespec timestamp;
-    if (clib::clock_gettime(clib::CLOCK_REALTIME, &timestamp) != 0) { return 2; }
+    linux::timespec timestamp;
+    if (linux::clock_gettime(linux::CLOCK_REALTIME, &timestamp) != 0) { return 2; }
     discard timestamp.tv_sec;
-    if (clib::write(1, "clib proof", count) != 10) { return 3; }
+    if (linux::write(1, "clib proof", count) != 10) { return 3; }
     return 0;''')
-errno_workflow=entry('''i64 result=clib::write(-1,"x",1);
+errno_workflow=entry('''i64 result=linux::write(-1,"x",1);
     if (result >= 0) { return 1; }
-    i32 code=*clib::__errno_location();
+    i32 code=*linux::__errno_location();
     if (code <= 0) { return 2; }
     return 0;''')
 borrow='''extern "intrinsic" {
@@ -65,13 +65,13 @@ cases={
     'borrowed_wrong_identity':(base+borrow.replace('abstract_observe_borrowed_value<i32>(observed);','abstract_observe_borrowed_value<i32>(source);')+'fn main(i32 argc, char** argv) -> i32 { i32 source=7; discard borrow_int(&source); return 0; }','observed native return address'),
     'borrowed_heap_alias_lifetime_end':(borrowed_entry('mut void* storage=clib::malloc(4); if (storage==nullptr) { return 0; } mut i32* source=(mut i32*)storage; new i32(7) @ (source); mut i32* ptr=borrow_int(source); discard $*source; clib::free(storage); discard *ptr; return 0;'),'invalidated lifetime'),
     'errno_workflow':(errno_workflow,None),
-    'errno_stale':(entry('mut i32* pointer=clib::__errno_location(); discard clib::strlen("x"); discard *pointer; return 0;'),'invalidated lifetime'),
-    'errno_write':(entry('mut i32* pointer=clib::__errno_location(); *pointer=0; return 0;'),'borrowed native value'),
-    'errno_wrong_type':(entry('u64* pointer=(u64*)clib::__errno_location(); discard *pointer; return 0;'),'borrowed native value'),
+    'errno_stale':(entry('mut i32* pointer=linux::__errno_location(); discard clib::strlen("x"); discard *pointer; return 0;'),'invalidated lifetime'),
+    'errno_write':(entry('mut i32* pointer=linux::__errno_location(); *pointer=0; return 0;'),'borrowed native value'),
+    'errno_wrong_type':(entry('u64* pointer=(u64*)linux::__errno_location(); discard *pointer; return 0;'),'borrowed native value'),
     'strlen_nonterminated':(entry('char value=(char)65; discard clib::strlen(&value); return 0;'),'terminator'),
-    'write_oob':(entry('discard clib::write(1,"abc",5); return 0;'),'storage range'),
-    'clock_null':(entry('discard clib::clock_gettime(clib::CLOCK_REALTIME,nullptr); return 0;'),'null'),
-    'clock_unspecified_failure':(entry('clib::timespec timestamp; discard clib::clock_gettime(clib::CLOCK_REALTIME,&timestamp); discard timestamp.tv_sec; return 0;'),'initialized'),
+    'write_oob':(entry('discard linux::write(1,"abc",5); return 0;'),'storage range'),
+    'clock_null':(entry('discard linux::clock_gettime(linux::CLOCK_REALTIME,nullptr); return 0;'),'null'),
+    'clock_unspecified_failure':(entry('linux::timespec timestamp; discard linux::clock_gettime(linux::CLOCK_REALTIME,&timestamp); discard timestamp.tv_sec; return 0;'),'initialized'),
 }
 with tempfile.TemporaryDirectory(prefix='actual-clib-proof-') as name:
     root=Path(name); (root/'cinnabar.yaml').write_text(manifest)

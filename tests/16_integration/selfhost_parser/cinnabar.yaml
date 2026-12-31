@@ -24,6 +24,9 @@ targets:
   clib:
     type: interface
     entry: ../../../libs/clib/main.cb
+  linux:
+    type: static
+    entry: ../../../libs/linux/main.cb
   std:
     type: static
     entry: ../../../libs/std/main.cb

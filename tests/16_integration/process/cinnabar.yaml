@@ -27,6 +27,9 @@ targets:
   windows:
     type: static
     entry: ../../../libs/windows/main.cb
+  linux:
+    type: static
+    entry: ../../../libs/linux/main.cb
   std:
     type: static
     entry: ../../../libs/std/main.cb

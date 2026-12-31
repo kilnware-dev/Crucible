@@ -27,7 +27,7 @@ targets:
       - "{(repo/'libs').as_posix()}"
 '''
 source=(repo/'libs/std/platform/linux/process.cb').read_text()
-source='include <std>;\n'+source.replace('import "../../process/types.cb";','import <std::process>;').replace('export fn execute_native(', 'fn execute_native_probe(')
+source='include <std>;\ninclude <linux>;\n'+source.replace('import "../../process/types.cb";','import <std::process>;').replace('export fn execute_native(', 'fn execute_native_probe(')
 main='''
 fn main(i32 argc, char** argv) -> i32 {
     std::string_view empty;
