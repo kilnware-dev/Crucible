@@ -39,6 +39,13 @@ bool Engine::initialized_range(const State& state,const Region& region,const Add
     for (const auto& range:region.initialized_ranges) {
         auto count=range.count;
         if (range.count_symbol) if (auto at=state.intervals.find(range.count_symbol);at!=state.intervals.end()) count=at->second;
+        const auto start=affine_interval(state,address.offset,address.offset_symbol);
+        const auto length=affine_interval(state,count,range.count_symbol);
+        if (start && length && affine_order(state,AffineBound{{},range.offset},*start)) {
+            const auto need=affine_add(*start,AffineBound{{},width});
+            const auto end=affine_add(*length,AffineBound{{},range.offset});
+            if (need && end && affine_order(state,*need,*end)) return true;
+        }
         if (!address.offset.low_known || address.offset.low<range.offset) continue;
         if (range.offset==0 && width==1 && address.offset_symbol && range.count_symbol &&
             state.proves_order(address.offset_symbol,range.count_symbol,true)) return true;

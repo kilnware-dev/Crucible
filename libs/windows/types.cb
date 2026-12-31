@@ -38,5 +38,50 @@ namespace win32 {
     export extern "system" fn GetModuleFileNameW(HMODULE handle, mut wchar* filename, DWORD size) -> DWORD;
 
     export extern "system" fn GetStdHandle(u32 designation) -> HANDLE;
-    export extern "system" fn MultiByteToWideChar(u32 code_page, u32 flags, char* source, i32 source_count, mut wchar* destination, i32 destination_count) -> i32;
+    extern "intrinsic" {
+        template<typename element_t, typename count_t>
+        fn abstract_read_elements(element_t* pointer, count_t count);
+        template<typename element_t, typename count_t>
+        fn abstract_require_writable_elements(mut element_t* pointer, count_t count);
+        template<typename element_t, typename count_t>
+        fn abstract_observe_element_output(mut element_t* pointer, count_t capacity, count_t actual, bool size_query);
+    }
+
+    export extern "system" abstract fn MultiByteToWideChar(u32 code_page, u32 flags, char* source, i32 source_count, mut wchar* destination, i32 destination_count) -> i32 {
+        if (code_page != 65001 || (flags != 0 && flags != 8)) { raise "only counted UTF-8 conversion is modeled"; }
+        if (source_count < 0 || destination_count < 0) { raise "negative counts require a terminated-string contract"; }
+        abstract_read_elements<char, i32>(source, source_count);
+        abstract_require_writable_elements<wchar, i32>(destination, destination_count);
+        i32 actual = MultiByteToWideChar(code_page, flags, source, source_count, destination, destination_count);
+        if (destination_count == 0) {
+            abstract_observe_element_output<wchar, i32>(destination, destination_count, actual, true);
+        } else {
+            abstract_observe_element_output<wchar, i32>(destination, destination_count, actual, false);
+        }
+        return actual;
+    }
+
+    export extern "system" abstract fn WideCharToMultiByte(u32 code_page, u32 flags, wchar* source, i32 source_count, mut char* destination, i32 destination_count, char* default_char, mut i32* used_default) -> i32 {
+        if (code_page != 65001 || (flags != 0 && flags != 128) || default_char != nullptr || used_default != nullptr) {
+            raise "only counted UTF-8 conversion without default characters is modeled";
+        }
+        if (source_count < 0 || destination_count < 0) { raise "negative counts require a terminated-string contract"; }
+        abstract_read_elements<wchar, i32>(source, source_count);
+        abstract_require_writable_elements<char, i32>(destination, destination_count);
+        i32 actual = WideCharToMultiByte(code_page, flags, source, source_count, destination, destination_count, default_char, used_default);
+        if (destination_count == 0) {
+            abstract_observe_element_output<char, i32>(destination, destination_count, actual, true);
+        } else {
+            abstract_observe_element_output<char, i32>(destination, destination_count, actual, false);
+        }
+        return actual;
+    }
+
+    export extern "system" abstract fn FormatMessageW(u32 flags, void* source, u32 message_id, u32 language, mut wchar* buffer, u32 size, mut void* arguments) -> u32 {
+        if (flags != 0x1200 || source != nullptr || arguments != nullptr) { raise "only system messages without inserts are modeled"; }
+        abstract_require_writable_elements<wchar, u32>(buffer, size);
+        u32 actual = FormatMessageW(flags, source, message_id, language, buffer, size, arguments);
+        abstract_observe_element_output<wchar, u32>(buffer, size, actual, false);
+        return actual;
+    }
 }

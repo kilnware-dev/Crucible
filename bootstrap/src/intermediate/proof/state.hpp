@@ -379,6 +379,7 @@ struct Frame {
     std::vector<usize> abstract_string_inputs;
     std::set<Id> abstract_resource_requirements;
     std::set<std::pair<Id,Id>> abstract_byte_output_inputs;
+    std::vector<std::pair<Value,Value>> abstract_element_reads,abstract_element_writes;
     SourceSpan abstract_call_site{};
     std::vector<SourceSpan> abstract_branch_origins;
     std::map<usize, Value> values;
@@ -400,6 +401,7 @@ struct AbstractHelperContext {
     std::vector<usize> string_inputs;
     std::set<Id> resource_requirements;
     std::set<std::pair<Id,Id>> byte_output_inputs;
+    std::vector<std::pair<Value,Value>> element_reads,element_writes;
 };
 struct Outcome {
     State state; Value result; bool terminated{}; SourceSpan exit_span{};

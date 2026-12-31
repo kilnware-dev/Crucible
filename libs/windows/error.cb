@@ -1,6 +1,7 @@
 import "types.cb";
 namespace win32 {
-    export extern "system" fn GetLastError() -> DWORD;
+    // This observes the calling thread's last-error value; no caller storage is accessed.
+    export extern "system" abstract fn GetLastError() -> DWORD { return GetLastError(); }
     export enum class error_code : u32 {
         success                   = 0,
         file_not_found            = 2,

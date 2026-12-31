@@ -809,7 +809,9 @@ Value Engine::load(State& state, const Value& pointer, Type type, SourceSpan spa
         return state.remember(std::move(value));
     }
     const bool initialized=region.initialized_all || (region.typed_prefix && same_object_type(region.typed_prefix->type,type) &&
-        typed_prefix_initialized(state,region,pointer.address,*size(type))) || (byte_type(type) && initialized_range(state,region,pointer.address,1));
+        typed_prefix_initialized(state,region,pointer.address,*size(type))) ||
+        (!type.pointer_depth && integer_width(builtin(type),program.target_layout.pointer_size) && builtin(type)!=K::kw_bool &&
+            size(type) && native_size(type)==size(type) && initialized_range(state,region,pointer.address,*size(type)));
     if (pointer.address.offset_symbol) {
         if (auto at=region.symbolic_cells.find(pointer.address.offset_symbol);
             at!=region.symbolic_cells.end() && same_object_type(at->second.type,type)) {
