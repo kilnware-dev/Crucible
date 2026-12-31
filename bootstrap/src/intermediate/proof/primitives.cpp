@@ -1333,6 +1333,7 @@ Interval Engine::read_string(State& state, const Value& text, SourceSpan span) {
     if (address.kind!=AddressKind::Region || address.sum_member)
         fail(span,"string read requires proved readable null-terminated character storage");
     auto& region=state.regions.at(address.region);
+    if (region.all_ones_address.value_or(false)) fail(span,"string read uses an all-ones native address sentinel");
     if (address.offset_symbol) {
         if (region.terminated_string && region.alive==Liveness::Live && region.nullness==Nullness::NonNull) {
             bool zero=equal_symbols(state,address.offset_symbol,region.terminated_string->length);
@@ -1496,6 +1497,11 @@ std::vector<Outcome> Engine::apply_primitive(const Function& fn,const Primitive&
     Id caller_frame,SourceSpan span,const Value* observed) {
     for (const auto& arg:args) {
         check_scalar_lifetime(state,arg,span);
+        if ((arg.address.kind==AddressKind::Sentinel || (arg.address.kind==AddressKind::Region &&
+            state.regions.at(arg.address.region).all_ones_address.value_or(false))) &&
+            (p.kind==Primitive::Kind::Copy || p.kind==Primitive::Kind::Fill || p.kind==Primitive::Kind::CompareBytes ||
+             p.kind==Primitive::Kind::ReadString || p.kind==Primitive::Kind::Output))
+            fail(span,"foreign memory operation uses an all-ones native address sentinel");
         if (arg.address.kind==AddressKind::Region && state.regions.at(arg.address.region).class_tail &&
             (p.kind==Primitive::Kind::Copy || p.kind==Primitive::Kind::Fill || p.kind==Primitive::Kind::CompareBytes ||
              p.kind==Primitive::Kind::ReadString || p.kind==Primitive::Kind::Output))

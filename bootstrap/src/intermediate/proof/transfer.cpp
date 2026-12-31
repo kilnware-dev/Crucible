@@ -65,8 +65,12 @@ void record_integer_order(State& state,K op,Id a,Id b) {
     }
 }
 AddressKind kind(const State& state, const Address& address) {
-    if (address.kind == AddressKind::Region &&
-        state.regions.at(address.region).nullness == Nullness::Null) return AddressKind::Null;
+    if (address.kind == AddressKind::Region && !address.sum_member && !address.offset_symbol &&
+        address.offset.exact() && address.offset.low==0) {
+        const auto& region=state.regions.at(address.region);
+        if (region.nullness==Nullness::Null) return AddressKind::Null;
+        if (region.all_ones_address.value_or(false)) return AddressKind::Sentinel;
+    }
     return address.kind;
 }
 }
@@ -129,6 +133,8 @@ std::optional<bool> Engine::compare(const State& state, K op, const Value& a, co
             const auto& region = state.regions.at(a.address.region);
             if (region.nullness == Nullness::NonNull && y == AddressKind::Null && a.address.offset.exact() && a.address.offset.low == 0)
                 equal = false;
+            else if (y==AddressKind::Sentinel && region.all_ones_address==false && !a.address.offset_symbol &&
+                !a.address.sum_member && a.address.offset.exact() && a.address.offset.low==0) equal=false;
             else if (y == AddressKind::Sentinel && region.kind != RegionKind::Parameter &&
                 region.alive == Liveness::Live && a.address.offset.bounded() &&
                 a.address.offset.low >= 0 && a.address.offset.high < state.extent(region).low)
@@ -308,6 +314,18 @@ bool Engine::assume(State& state, const Value& condition, bool truth, SourceSpan
         if (op == K::punc_exclamationequal && a.type.class_type == b.type.class_type &&
             opaque_base(a) && opaque_base(b) && a.address.region != b.address.region) {
             state.abstract_distinct.insert(pair(a.address.region,b.address.region));
+            return true;
+        }
+        if (kind(state,a.address)==AddressKind::Sentinel) std::swap(a,b);
+        if (kind(state,b.address)==AddressKind::Sentinel && a.address.kind==AddressKind::Region &&
+            !a.address.offset_symbol && !a.address.sum_member && a.address.offset.exact() && a.address.offset.low==0 &&
+            (op==K::punc_equalequal || op==K::punc_exclamationequal)) {
+            auto& region=state.regions.at(a.address.region);
+            const bool sentinel=op==K::punc_equalequal;
+            if ((region.all_ones_address && *region.all_ones_address!=sentinel) || (sentinel && region.nullness==Nullness::Null)) return false;
+            region.all_ones_address=sentinel;
+            if (sentinel) region.nullness=Nullness::NonNull;
+            state.assumptions.push_back(describe_region(state,a.address.region)+(sentinel?" has the all-ones native address representation":" excludes the all-ones native address representation"));
             return true;
         }
         if (kind(state,b.address) != AddressKind::Null) std::swap(a,b);
@@ -795,6 +813,7 @@ Value Engine::convert(State& state, const I& ins, const Value& source) {
         auto out = source;
         out.type = ins.type;
         auto designated=ins.type;designated.remove_pointers();designated.reference_access=0;
+        if (!ins.type.reference_access && kind(state,source.address)==AddressKind::Sentinel) return out;
         check_scalar_lifetime(state,out,ins.span);
         if (ins.type.reference_access) out=bind_scalar_lifetime(state,std::move(out),designated);
         return resolve_designation(state,out,designated); // casts never revive old object provenance
@@ -804,9 +823,27 @@ Value Engine::convert(State& state, const I& ins, const Value& source) {
     out.range = numeric_type_range(ins.type);
     const auto range = state.interval(source);
     if (ins.type.pointer_depth) {
-        // Integer casts can denote sentinels, but cannot create memory.
-        if (range.exact() && range.low == 0) out.address.kind = AddressKind::Null;
-        else if (range.exact() && range.low == -1) out.address.kind = AddressKind::Sentinel;
+        // Integer casts can denote a native address bit pattern, but cannot
+        // create memory. LLVM inttoptr zero-extends narrower integer values.
+        if (const auto bits=exact_integer(source,range,source_kind,program.target_layout.pointer_size)) {
+            const auto native=bits->zextOrTrunc(program.target_layout.pointer_size*8);
+            if (native.isZero()) out.address.kind=AddressKind::Null;
+            else if (native.isAllOnes()) out.address.kind=AddressKind::Sentinel;
+        }
+    } else if (source.type.pointer_depth && target_kind==K::kw_usize) {
+        const auto width=program.target_layout.pointer_size*8;
+        const auto representation=kind(state,source.address);
+        if (representation==AddressKind::Null || representation==AddressKind::Sentinel)
+            set_exact_integer(out,representation==AddressKind::Null?llvm::APInt(width,0):llvm::APInt::getAllOnes(width),false);
+        else if (source.address.kind==AddressKind::Region && !source.address.offset_symbol && !source.address.sum_member &&
+            source.address.offset.exact() && source.address.offset.low==0) {
+            const auto& region=state.regions.at(source.address.region);
+            auto bounds=integer_domain(target_kind,width);
+            if (region.nullness==Nullness::NonNull) bounds.low=math_integer(1);
+            if (region.all_ones_address==false) bounds.high-=math_integer(1);
+            if (wide_integer(target_kind,program.target_layout.pointer_size)) set_math_range(out,bounds);
+            else out.range=project_math(bounds);
+        }
     } else if (!source.type.pointer_depth && integer_width(source_kind,program.target_layout.pointer_size) &&
         integer_width(target_kind,program.target_layout.pointer_size) &&
         (wide_integer(source_kind,program.target_layout.pointer_size) || wide_integer(target_kind,program.target_layout.pointer_size))) {
@@ -832,6 +869,8 @@ Value Engine::convert(State& state, const I& ins, const Value& source) {
 
 Value Engine::offset(State& state, const I& ins, const Value& pointer, const Value& index) {
     check_scalar_lifetime(state,pointer,ins.span);
+    if (kind(state,pointer.address)==AddressKind::Sentinel)
+        fail(ins.span,"indexing an all-ones native address sentinel has no backing storage");
     if (pointer.address.kind == AddressKind::Null ||
         (pointer.address.kind == AddressKind::Region && state.regions.at(pointer.address.region).nullness == Nullness::Null))
         fail(ins.span,"indexing a null pointer has no live constructed object on this path");

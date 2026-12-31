@@ -2030,6 +2030,7 @@ std::optional<Engine::Json> Engine::preservation_region(const State& state, cons
         region.discarded_range || region.declared_bytes || region.has_objects() ||
         !region.symbolic_cells.empty() || !region.initialized_ranges.empty()) return {};
     Json result = Json::array({static_cast<int>(region.kind),static_cast<int>(region.nullness),
+        region.all_ones_address.has_value()?(*region.all_ones_address?2:1):0,
         region.owner_frame,region.storage_frame,region.backing,region.backing_offset,region.occupant,
         region.storage_ended,region.placement_object,region.parent,region.sum_generation,
         region.object_type.class_type ? region.object_type.class_type.index()+1 : 0,
