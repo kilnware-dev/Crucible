@@ -4046,6 +4046,36 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                         }
                         if (region.kind==RegionKind::Stack)
                             fail(span,"indirect relinquishment requires an object without a destruction responsibility bearer");
+                        // The source-only consumer can establish an incoming
+                        // independent placement and then replay this exact
+                        // destruction. Do not classify owned locals, null,
+                        // ended members, aliases created inside the body or
+                        // concrete caller failures as missing capabilities.
+                        auto designated=address.type;
+                        if (designated.pointer_depth) designated.remove_pointers();
+                        designated.reference_access=0;
+                        if (state.infer_requirements && state.infer_independent_object_end &&
+                            !state.running_program && !state.independent_library_globals &&
+                            !independent_object_inference_probe_depth && !state.has_children() && !state.child_first_id &&
+                            region.kind==RegionKind::Parameter && region.parameter && !region.parent && !region.backing &&
+                            !region.native_exposed && !region.read_only && !region.discarded_range &&
+                            !region.foreign_consumed && !region.storage_ended && !region.declared_bytes &&
+                            !region.has_objects() && region.object_regions.empty() && region.ended_objects.empty() &&
+                            !region.borrowed_value && !region.native_module_lease && state.pending_relinquish.empty() &&
+                            std::all_of(region.possible_releases.begin(),region.possible_releases.end(),[&](Id killed) {
+                                return state.disjoint.contains(pair(id,killed));
+                            }) &&
+                            region.alive!=Liveness::Dead && region.nullness!=Nullness::Null &&
+                            address.type.pointer_depth==1 &&
+                            (address.type.reference_access==2 || (!address.type.reference_access && address.type.mutable_pointee())) &&
+                            record(region.object_type) && same_object_type(region.object_type,designated)) {
+                            try { fail(span,"indirect lifetime end requires a supported independent object lifetime from the caller"); }
+                            catch (Failure& failure) {
+                                failure.caller_object_capability=Failure::CallerObjectCapability{
+                                    *region.parameter,region.parameter_path,region.object_type,span};
+                                throw;
+                            }
+                        }
                         fail(span,"indirect lifetime end requires a supported independent object lifetime");
                     }
                     const auto* complete=program.find(region.object_type.class_type);
@@ -4901,7 +4931,8 @@ std::set<usize> unreachable_provider_functions(const Program& program, const fro
             if ((ins.kind==I::Kind::FunctionAddress || ins.kind==I::Kind::VirtualFunctionAddress) && ins.callee)
                 address_taken.insert(ins.callee.index());
     const auto candidate = [&](const Function& fn) {
-        if (fn.source_replayed_atomic_fence && fn.id && !fn.blocks.empty() && !fn.external &&
+        if ((fn.source_replayed_atomic_fence || fn.source_replayed_caller_requirements) &&
+            fn.id && !fn.blocks.empty() && !fn.external &&
             !fn.native_extern && fn.function_abi.empty() && fn.native_symbol.empty())
             return true;
         if (!fn.id || fn.blocks.empty() || fn.external || fn.exported || fn.native_extern ||
@@ -5092,7 +5123,9 @@ Verification Engine::run(const std::set<usize>& disconnected_providers,
             !fn.native_extern && fn.function_abi.empty() && fn.native_symbol.empty() &&
             !fn.program_lifetime_helper && !fn.anonymous_lambda &&
             fn.source_replayed_template;
-        const bool local_contextual=fn.source_replayed_atomic_fence || private_tls_accessor || private_mutex_helper || source_template_instance ||
+        const bool local_contextual=fn.source_replayed_atomic_fence ||
+            (fn.source_replayed_caller_requirements && !disconnected_providers.contains(fn.id.index())) ||
+            private_tls_accessor || private_mutex_helper || source_template_instance ||
             ((executable || private_provider_method) && !fn.native_extern && fn.function_abi.empty() &&
             fn.native_symbol.empty() && (contextual(fn) ||
                                          (!fn.exported && global_dependent.contains(fn.id.index()))));
@@ -5442,6 +5475,7 @@ Verification Engine::run(const std::set<usize>& disconnected_providers,
                 if (ins.callee && native_resource_dependent.contains(ins.callee.index()))
                     changed|=native_resource_dependent.insert(fn.id.index()).second;
     }
+    usize deferred_source_caller_obligations=0;
     for (const auto& fn : program.functions) {
         if (!fn.id || fn.external || fn.abstract_contract || fn.blocks.empty()) continue;
         // The helper's transition was checked in its actual startup context.
@@ -5456,7 +5490,9 @@ Verification Engine::run(const std::set<usize>& disconnected_providers,
             if (ins.callee) if (const auto* callee=program.find(ins.callee))
                 dependencies.insert(std::string(identifiers.find(callee->name)));
         entry["dependencies"]=dependencies;
-        if (disconnected_providers.contains(fn.id.index())) {
+        const bool source_caller_probe=fn.source_replayed_caller_requirements && fn.exported &&
+            disconnected_providers.contains(fn.id.index()) && !address_taken.contains(fn.id.index());
+        if (disconnected_providers.contains(fn.id.index()) && !source_caller_probe) {
             entry["status"]="deferred_unreachable_provider";
             entry["reason"]="outside all retained native, address-taken, setup, and test reference closures; native body omitted";
             summaries.push_back(std::move(entry));
@@ -5471,15 +5507,29 @@ Verification Engine::run(const std::set<usize>& disconnected_providers,
         // declaration can be instantiated in its actual calling context.
         // Foreign/native entry points or exported library boundaries never
         // acquire this permission by annotation or contextual skipping.
-        if (existing_contextual(fn) || contextual_callbacks.contains(fn.id.index()) || contextual_recursive.contains(fn.id.index()) ||
-            contextual_spawn_callbacks.contains(fn.id.index()) || contextual_thread_transitions.contains(fn.id.index())) {
+        if (!source_caller_probe && (existing_contextual(fn) || contextual_callbacks.contains(fn.id.index()) ||
+            contextual_recursive.contains(fn.id.index()) || contextual_spawn_callbacks.contains(fn.id.index()) ||
+            contextual_thread_transitions.contains(fn.id.index()))) {
             entry["status"]="requires_execution_context";
             summaries.push_back(std::move(entry));
             continue;
         }
+        // A diagnostic-only probe of a source-only disconnected body is
+        // not an actual retained code execution. Keep its call observations
+        // separate from the reachability evidence checked before emission.
+        struct SourceProbeCalls {
+            std::set<usize>& calls;
+            std::set<usize> saved;
+            bool active;
+            SourceProbeCalls(std::set<usize>& calls,bool probe):calls(calls),active(probe) {
+                if (active) saved.swap(calls);
+            }
+            ~SourceProbeCalls() {if (active) calls.swap(saved);}
+        } source_probe_calls{contextual_calls,source_caller_probe};
         ExecutionProfile::Root profile_root(profile,fn.id.index()+1,identifiers.find(fn.name),steps,paths);
         try {
-            if (!address_taken.contains(fn.id.index()) && !global_dependent.contains(fn.id.index()))
+            if (!fn.source_replayed_caller_requirements &&
+                !address_taken.contains(fn.id.index()) && !global_dependent.contains(fn.id.index()))
                 if (auto contract=infer_thread_contract(fn)) {
                     output.thread_contracts.emplace(fn.id.index(),std::move(*contract));
                     entry["status"]="verified_parameterized_thread_transition";
@@ -5610,17 +5660,17 @@ Verification Engine::run(const std::set<usize>& disconnected_providers,
             const bool inferred_object_end=std::any_of(results.begin(),results.end(),[](const auto& result) {
                 return !result.state.inferred_independent_object_ends.empty();
             });
-            if (inferred_object_end)
+            if (inferred_object_end || fn.source_replayed_caller_requirements)
                 entry["interfaceState"]="conditional complete-object lifetime requirements; exact source replay required, no callable CBI lifetime summary published";
-            if (inferred_byte) {
+            if (inferred_byte && !fn.source_replayed_caller_requirements) {
                 if (inferred_object_end) fail(fn.span,"byte CBI cannot publish an independent object lifetime requirement");
                 auto contract=infer_byte_contract(fn,arguments,results);
                 if (!contract) fail(fn.span,"cannot export a complete inferred byte-operation contract for this function");
                 output.byte_contracts.emplace(fn.id.index(),std::move(*contract));
             }
-            if (!inferred_object_end && !independent_global && !diagnostic_dependent.contains(fn.id.index()))
+            if (!fn.source_replayed_caller_requirements && !inferred_object_end && !independent_global && !diagnostic_dependent.contains(fn.id.index()))
                 if (auto contract=infer_scalar_contract(fn,arguments,results)) output.scalar_contracts.emplace(fn.id.index(),std::move(*contract));
-            if (!inferred_object_end && static_contracts && !independent_global && !inferred_byte && !address_taken.contains(fn.id.index()) && !diagnostic_dependent.contains(fn.id.index()))
+            if (!fn.source_replayed_caller_requirements && !inferred_object_end && static_contracts && !independent_global && !inferred_byte && !address_taken.contains(fn.id.index()) && !diagnostic_dependent.contains(fn.id.index()))
                 if (auto contract=infer_record_contract(fn)) {
                     output.record_contracts.emplace(fn.id.index(),std::move(*contract));
                     entry["interfaceState"]="ordered record transition inferred; requires standalone static CBI";
@@ -5629,7 +5679,7 @@ Verification Engine::run(const std::set<usize>& disconnected_providers,
             // model must first establish its own independent proof above.
             // Publish only a single exact forwarding operation; consumers
             // replay the same checked native source on their actual state.
-            if (!inferred_object_end && !independent_global && !inferred_byte && !address_taken.contains(fn.id.index()) &&
+            if (!fn.source_replayed_caller_requirements && !inferred_object_end && !independent_global && !inferred_byte && !address_taken.contains(fn.id.index()) &&
                 !diagnostic_dependent.contains(fn.id.index()))
                 if (auto contract=infer_thread_contract(fn,true)) {
                     output.thread_contracts.emplace(fn.id.index(),std::move(*contract));
@@ -5667,10 +5717,24 @@ Verification Engine::run(const std::set<usize>& disconnected_providers,
             profile_root.status="proved";
         } catch (Failure& error) {
             if (stop.stop_requested()) { output.cancelled=true; profile_root.status="cancelled"; break; }
-            profile_root.status="unproved";
-            entry["status"]="unproved";
-            entry["diagnostic"]=error.error.message();
-            pending.push_back(std::move(error));
+            if (source_caller_probe && error.caller_object_capability) {
+                const auto& requirement=*error.caller_object_capability;
+                const auto* cls=program.find(requirement.type.class_type);
+                entry["status"]="deferred_source_caller_obligation";
+                entry["interfaceState"]="source-only declaration; no native callable body; actual consumer must verify the exact source";
+                entry["callerRequirement"]={{"parameter",requirement.parameter+1},{"path",requirement.path},
+                    {"type",cls?identifiers.find(cls->name):std::string_view{}},
+                    {"requires","independent complete-object lifetime and destruction authority"},
+                    {"origin",location(requirement.origin)}};
+                entry["unresolvedProof"]=error.error.message();
+                ++deferred_source_caller_obligations;
+                profile_root.status="deferred";
+            } else {
+                profile_root.status="unproved";
+                entry["status"]="unproved";
+                entry["diagnostic"]=error.error.message();
+                pending.push_back(std::move(error));
+            }
         } catch (const std::exception& error) {
             profile_root.status="unproved";
             entry["status"]="unproved";
@@ -5807,9 +5871,11 @@ Verification Engine::run(const std::set<usize>& disconnected_providers,
             {"operation",operation},
             {"family",p.family},{"location",fn ? location(fn->span) : Json{}}});
     }
-    Json root{{"version",1},{"trustedPrimitives",std::move(trusted)},{"status",output.cancelled?"cancelled":output.diagnostics.empty()?"proved":"unproved"},
+    Json root{{"version",1},{"trustedPrimitives",std::move(trusted)},{"status",output.cancelled?"cancelled":
+        !output.diagnostics.empty()?"unproved":deferred_source_caller_obligations?"deferred_source_caller_obligations":"proved"},
         {"scope","experimental scalar, pointer and ordinary scalar-field record state contracts for retained code; class calls checked in executable contexts; disconnected provider definitions are omitted, not proved; explicit placement is an accessible-storage UB boundary"},
         {"deferredUnreachableProviderBodies",disconnected_providers.size()},
+        {"deferredSourceCallerObligations",deferred_source_caller_obligations},
         {"functions",std::move(summaries)},{"points",std::move(points)},
         {"localScalarSummaries",{{"bodyEvaluations",scalar_summary_body_evaluations},
             {"exactHits",scalar_summary_exact_hits},{"partitionHits",scalar_summary_partition_hits},

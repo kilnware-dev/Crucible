@@ -1,0 +1,147 @@
+"""Source-only deferred lifetime export: actual consumer owns the proof.
+
+Build only a tiny static producer so a real CBI/archive can be consumed;
+consumers are semantic check-only. No application is executed. A deferred
+source body has no callable native binding and the concrete caller must
+re-lower and verify its retained source.
+"""
+import json
+import os
+import pathlib
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+
+exe = pathlib.Path(sys.argv[1]).resolve(strict=True)
+base_manifest = """version: "2026.12"
+defaults:
+  profile: checked
+platforms:
+  host:
+    triple: host
+    inherit-target-types: true
+  windows:
+    triple: x86_64-pc-windows-msvc
+    types:
+      - std::platform::Windows
+profiles:
+  checked:
+    optimization: O0
+    proofs: true
+targets:
+"""
+api = """namespace deferred_demo {
+    export class Box {
+      public:
+        i32 value;
+        fn ~Box() { this.value = 0; }
+    }
+    export fn end_if(mut Box* item, bool last) {
+        if (last) { discard $*item; }
+    }
+}
+"""
+allocator = """abstract #memory memory;
+extern "C" abstract fn malloc(usize size) -> mut void* {
+    mut void* ptr = malloc(size);
+    if (ptr == nullptr) { return ptr; }
+    memory += { ptr, size, 4 };
+    return ptr;
+}
+extern "C" abstract fn free(mut void* ptr) {
+    free(ptr);
+    if (ptr == nullptr) { return; }
+    memory -= ptr;
+}
+"""
+acquire = """mut deferred_demo::Box* storage = (mut deferred_demo::Box*)malloc(#sizeof(deferred_demo::Box));
+if (storage == nullptr) { return 0; }
+new deferred_demo::Box() @ (storage);
+storage->value = 7;
+"""
+def run(root, action, target):
+    env = os.environ.copy()
+    env["NO_COLOR"] = "1"
+    result = subprocess.run([str(exe), "--batch", action, str(root / "cinnabar.yaml"), target],
+        cwd=root, env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=90)
+    return result.returncode, (result.stdout + result.stderr).decode("utf-8", errors="replace")
+
+def producer(root, source):
+    root.mkdir()
+    (root / "cinnabar.yaml").write_text(base_manifest +
+        '  producer:\n    type: static\n    entry: producer.cb\n', encoding="utf-8")
+    (root / "producer.cb").write_text(
+        'module producer { include "api.cb"; import "api.cb"; }', encoding="utf-8")
+    (root / "api.cb").write_text(source, encoding="utf-8")
+
+def consumer(root, library, body, proofs=True):
+    root.mkdir()
+    manifest = base_manifest if proofs else base_manifest.replace("proofs: true", "proofs: false")
+    (root / "cinnabar.yaml").write_text(manifest +
+        '  app:\n    type: executable\n    entry: main.cb\n    library-paths:\n      - '
+        + json.dumps(library.as_posix()) + '\n', encoding="utf-8")
+    (root / "main.cb").write_text("include <producer>; import <producer>;\n" + allocator +
+        "fn main(i32 argc, char** argv) -> i32 {\n" + body + "\n}", encoding="utf-8")
+
+with tempfile.TemporaryDirectory(prefix="deferred-source-lifetime-") as directory:
+    root = pathlib.Path(directory)
+    source = root / "producer"
+    producer(source, api)
+    code, output = run(source, "build", "producer")
+    assert code == 0, (code, output)
+    descriptors = list((source / ".build").rglob("producer.cbi"))
+    assert len(descriptors) == 1, descriptors
+    descriptor = descriptors[0]
+    library = descriptor.parent
+    data = descriptor.read_text(encoding="utf-8")
+    assert "STATE-SOURCE-REPLAY-1 1" in data, data
+    # The source contains the name; an ordinal/symbol entry must not bind it.
+    assert not re.search(r'^\d+ "[^\r\n]*end_if', data, re.MULTILINE), data
+    print("producer_source_only PASS", flush=True)
+
+    cases = [
+        ("concrete_caller_accepts", acquire +
+         "deferred_demo::end_if(storage, true); free(storage); return 0;", 0, None),
+        ("concrete_stack_rejected",
+         "mut deferred_demo::Box object; deferred_demo::end_if(&object, true); return 0;", 1, "CAT1010"),
+        ("concrete_null_rejected", "deferred_demo::end_if(nullptr, true); return 0;", 1, "CAT1010"),
+        ("unused_consumer_source", "return 0;", 0, None),
+    ]
+    for name, body, expected, message in cases:
+        project = root / name
+        consumer(project, library, body)
+        code, output = run(project, "check", "app")
+        assert code == expected and (not message or message in output), (name, code, output)
+        print(name, "PASS", flush=True)
+
+    project = root / "legacy"
+    consumer(project, library, "return 0;", proofs=False)
+    code, output = run(project, "check", "app")
+    assert code != 0 and "source replay requires enabled state verification" in output, output
+    print("unchecked_consumer_rejected PASS", flush=True)
+
+    # A definite local defect is not a missing caller capability.
+    bad = root / "bad-producer"
+    producer(bad, api.replace("if (last) { discard $*item; }",
+        "mut i32* bad = nullptr; *bad = 1; if (last) { discard $*item; }"))
+    code, output = run(bad, "check", "producer")
+    assert code == 1 and "CAT1010" in output, output
+    print("local_defect_not_deferred PASS", flush=True)
+
+    # Changed source must be checked as source, not blessed by the old
+    # matching native archive for this unbound function.
+    tampered = root / "tampered-library"
+    shutil.copytree(library, tampered)
+    modified = tampered / descriptor.name
+    changed = data.replace("if (last) { discard $*item; }",
+        "mut i32* bad = nullptr; *bad = 1; if (last) { discard $*item; }")
+    assert changed != data
+    modified.write_text(changed, encoding="utf-8")
+    project = root / "tampered-consumer"
+    consumer(project, tampered, acquire +
+        "deferred_demo::end_if(storage, true); free(storage); return 0;")
+    code, output = run(project, "check", "app")
+    assert code != 0 and "CAT1010" in output, output
+    print("changed_source_not_trusted PASS", flush=True)

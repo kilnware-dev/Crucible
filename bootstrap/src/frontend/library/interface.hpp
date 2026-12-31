@@ -30,6 +30,7 @@ struct Interface {
     std::string link_file, runtime_file;
     std::string link_fingerprint, runtime_fingerprint;
     bool foreign{};
+    bool source_replay_requires_proofs{}; // source-only deferred caller obligations may not enter legacy unchecked consumers
     std::vector<std::string> dependencies, native_packages;
     std::vector<Function> functions;
     std::map<std::string, std::vector<usize>> modules;

@@ -188,6 +188,10 @@ std::string encode(const Interface& value) {
             out<<std::quoted(symbol)<<' '<<std::quoted(c)<<'\n';
         }
     }
+    if (value.source_replay_requires_proofs) {
+        require(!value.foreign && !value.sources.empty(),"caller-bound source replay requires a Cinnabar source interface");
+        out<<"STATE-SOURCE-REPLAY-1 1\n";
+    }
     auto bytes = out.str(); require(bytes.size() <= max_interface, "interface exceeds size limit"); return bytes;
 }
 Interface decode(std::string_view bytes) {
@@ -290,6 +294,12 @@ Interface decode(std::string_view bytes) {
                     decode_record_contract(contract).has_value(),"invalid inferred record contract");
                 require(value.record_contracts.emplace(symbol,std::move(contract)).second,"duplicate record contract");
             }
+            in>>std::ws;continue;
+        }
+        if (extension=="STATE-SOURCE-REPLAY-1") {
+            require(!value.source_replay_requires_proofs && !value.foreign && !value.sources.empty() && count()==1,
+                "invalid caller-bound source replay interface marker");
+            value.source_replay_requires_proofs=true;
             in>>std::ws;continue;
         }
         if (extension=="STATE-BYTE-1") {

@@ -664,6 +664,116 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
             }
             if (closed && fences==1) fn.source_replayed_atomic_fence=true;
         }
+
+        // A caller-bound lifetime operation may require an independently
+        // placed object that a symbolic argument cannot represent yet.
+        // Preserve only a small, closed ordinary source closure for replay;
+        // never bind its archived body as a callable native symbol. This
+        // classification alone establishes no proof and cannot defer a
+        // diagnostic: the verifier must identify the exact caller boundary.
+        for (auto& fn:program->functions) fn.source_replayed_caller_requirements=false;
+        if (project->state_proofs) {
+            const auto source_body=[&](const intermediate::Function& fn) {
+                if (!fn.id || fn.blocks.empty() || fn.external || fn.native_extern ||
+                    fn.abstract_contract || fn.inline_imported || fn.meta_inline || fn.program_lifetime_helper ||
+                    fn.anonymous_lambda || !fn.function_abi.empty() || !fn.native_symbol.empty() ||
+                    !fn.template_arguments.empty() || !fn.owner_arguments.empty() ||
+                    interner.find(fn.name)=="main" || !sources.contains(fn.span.file)) return false;
+                const auto& file=sources.get(fn.span.file);
+                // A consumer may take the address of a retained source
+                // body. It will be independently checked, never deferred;
+                // keep its generated linkage internal rather than allowing
+                // a native archive to provide a competing implementation.
+                if (address_taken.contains(fn.id.index()) && !file.imported_library_source) return false;
+                return (validation_target==backend::ArtifactKind::static_library &&
+                    (source_module || file.imported_library_source || sources.is_source_library(file.library_owner))) ||
+                    (validation_target==backend::ArtifactKind::executable &&
+                    (file.imported_library_source || sources.is_source_library(file.library_owner)));
+            };
+            const auto intrinsic=[&](const intermediate::Function& fn) {
+                if (fn.function_abi!=core::intrinsic_binding) return false;
+                const auto op=core::find_intrinsic(interner.find(fn.name));
+                return (op>=core::Intrinsic::AtomicLoad && op<=core::Intrinsic::AtomicFetchXor) ||
+                    op==core::Intrinsic::AtomicFence;
+            };
+            // Only already-modeled allocator/release native observations
+            // may appear at the end of this first source-only closure. A
+            // native abstract declaration has an actual captured source
+            // contract; arbitrary foreign calls have no such permission.
+            const auto modeled_memory=[&](const intermediate::Function& fn) {
+                if (!fn.external || !fn.abstract_contract || fn.blocks.empty() ||
+                    !sources.contains(fn.span.file)) return false;
+                const auto& file=sources.get(fn.span.file);
+                if (!file.imported_library_source && !file.library_owner.empty() &&
+                    !sources.is_source_library(file.library_owner)) return false;
+                usize observations=0,effects=0;
+                for (const auto& block:fn.blocks) {
+                    if (block.terminator.kind!=Term::Return && block.terminator.kind!=Term::Branch &&
+                        block.terminator.kind!=Term::ConditionalBranch) return false;
+                    for (const auto& ins:block.instructions) switch (ins.kind) {
+                    case Kind::Parameter:case Kind::Integer:case Kind::Boolean:case Kind::NullPointer:
+                    case Kind::ZeroInitialize:case Kind::Load:case Kind::Store:case Kind::Conversion:case Kind::Binary:
+                        break;
+                    case Kind::Allocate:if (ins.boolean) return false;break;
+                    case Kind::Call:
+                        if (ins.callee!=fn.id) return false;
+                        ++observations;break;
+                    case Kind::AbstractMemoryAdd:case Kind::AbstractMemoryRemove:
+                        ++effects;break;
+                    default:return false;
+                    }
+                }
+                return observations==1 && effects==1;
+            };
+            for (const auto& root:program->functions) {
+                if (!root.exported || !source_body(root) ||
+                    std::none_of(root.parameters.begin(),root.parameters.end(),[](const auto& p) {
+                        return p.type.pointer_depth || p.type.reference_access;
+                    })) continue;
+                const auto& root_file=sources.get(root.span.file);
+                std::set<usize> closure;
+                std::vector<intermediate::Function::ID> pending{root.id};
+                bool closed=true,has_endpoint=false;
+                usize instruction_count=0;
+                while (closed && !pending.empty()) {
+                    const auto id=pending.back();pending.pop_back();
+                    if (!closure.insert(id.index()).second) continue;
+                    const auto* current=program->find(id);
+                    if (!current || !source_body(*current) || closure.size()>24) {closed=false;break;}
+                    const auto& file=sources.get(current->span.file);
+                    if (file.library_owner!=root_file.library_owner ||
+                        file.imported_library_source!=root_file.imported_library_source) {closed=false;break;}
+                    for (const auto& endpoint:current->lifetime_ends)
+                        has_endpoint|=endpoint.kind==intermediate::Function::LifetimeEnd::Kind::IndirectRelinquish;
+                    for (const auto& block:current->blocks) {
+                        instruction_count+=block.instructions.size();
+                        if (instruction_count>1024 ||
+                            (block.terminator.kind!=Term::Return && block.terminator.kind!=Term::Branch &&
+                             block.terminator.kind!=Term::ConditionalBranch)) {closed=false;break;}
+                        for (const auto& ins:block.instructions) {
+                            switch (ins.kind) {
+                            case Kind::GlobalAddress:case Kind::FunctionAddress:case Kind::VirtualFunctionAddress:
+                            case Kind::IndirectCall:case Kind::RegisterDestruction:
+                            case Kind::AbstractFieldRead:case Kind::AbstractFieldWrite:
+                                closed=false;break;
+                            case Kind::Call: {
+                                const auto* callee=ins.callee?program->find(ins.callee):nullptr;
+                                if (!callee) {closed=false;break;}
+                                if (intrinsic(*callee) || modeled_memory(*callee)) break;
+                                if (!source_body(*callee)) {closed=false;break;}
+                                pending.push_back(callee->id);break;
+                            }
+                            default:break;
+                            }
+                            if (!closed) break;
+                        }
+                        if (!closed) break;
+                    }
+                }
+                if (!closed || !has_endpoint) continue;
+                for (auto index:closure) program->functions.at(index).source_replayed_caller_requirements=true;
+            }
+        }
     }
 
     // A directory source provider exposes names to this target's source

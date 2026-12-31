@@ -13,6 +13,15 @@ public:
     core::Error error;
     struct CallOrigin { Function::ID callee; SourceSpan call; };
     std::vector<CallOrigin> calls;
+    // This is a caller-bound unsupported capability, not a proof of an
+    // invalid operation and not permission to ignore arbitrary failures.
+    struct CallerObjectCapability {
+        usize parameter{};
+        std::string path;
+        Type type;
+        SourceSpan origin{};
+    };
+    std::optional<CallerObjectCapability> caller_object_capability;
     explicit Failure(core::Error value) : error(std::move(value)) {}
 };
 

@@ -241,7 +241,11 @@ core::Result<void> load(const Search& search, const Read& read, SourceFileTable&
             }
             auto descriptor = candidate->path; auto data = candidate->data;
             Interface value;
-            try { value = decode(*data); }
+            try {
+                value = decode(*data);
+                require(!value.source_replay_requires_proofs || program.state_proofs,
+                    "caller-bound Cinnabar source replay requires enabled state verification");
+            }
             catch (const std::exception& error) {
                 throw std::runtime_error("invalid library interface " + descriptor.string() + ": " + error.what());
             }
