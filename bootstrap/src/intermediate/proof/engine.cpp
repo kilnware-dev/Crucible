@@ -1189,7 +1189,8 @@ bool Engine::exact_nonretaining_utf8_conversion(const Function& fn) const {
     auto name=identifiers.find(fn.name);
     if (const auto sep=name.rfind("::");sep!=std::string_view::npos) name.remove_prefix(sep+2);
     if (name!="MultiByteToWideChar" || !fn.external || !fn.abstract_contract || fn.function_abi!="\"system\"" ||
-        fn.c_variadic || (!fn.native_symbol.empty() && fn.native_symbol!=name) || fn.parameters.size()!=6 || fn.blocks.empty() ||
+        fn.c_variadic || fn.dynamic_import || program.target_triple.find("windows")==std::string::npos ||
+        (!fn.native_symbol.empty() && fn.native_symbol!=name) || fn.parameters.size()!=6 || fn.blocks.empty() ||
         fn.return_type.pointer_depth || fn.return_type.reference_access || builtin(fn.return_type)!=K::kw_i32)
         return false;
     const auto exact_value=[&](usize index,K kind){const auto t=fn.parameters[index].type;return !t.pointer_depth && !t.reference_access && builtin(t)==kind;};

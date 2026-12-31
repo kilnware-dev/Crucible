@@ -161,8 +161,11 @@ cases = [
         'wchar[3] output; i32 count=win32::MultiByteToWideChar(65001,8,"abc",3,&output[0],3); if (count==3) { discard output[2]; } ' + release), None),
     ('registered-counted-utf8-null-source-rejected', base.replace('BODY',
         'discard win32::MultiByteToWideChar(65001,8,nullptr,3,nullptr,0); ' + release), 'CAT1010'),
-    ('registered-counted-utf8-uninitialized-source-rejected', base.replace('BODY',
-        'char[3] text; discard win32::MultiByteToWideChar(65001,8,&text[0],3,nullptr,0); ' + release), 'CAT1010'),
+    ('registered-counted-utf8-uninitialized-source-rejected', registered_strlen.replace('    win32::HINSTANCE instance',
+        '    mut char* text=(mut char*)clib::malloc(1); if (text==nullptr) { return 0; } new char(void) @ (text);\n    win32::HINSTANCE instance')
+        .replace('if (instance == nullptr) { return 0; }', 'if (instance == nullptr) { discard $*text; clib::free(text); return 0; }')
+        .replace('if ((u16)atom == 0) { return 0; }', 'if ((u16)atom == 0) { discard $*text; clib::free(text); return 0; }')
+        .replace('BODY', 'discard win32::MultiByteToWideChar(65001,8,text,1,nullptr,0); ' + release), 'initialized typed prefix'),
     ('registered-counted-utf8-size-query-nonnull-rejected', base.replace('BODY',
         'wchar[1] output; discard win32::MultiByteToWideChar(65001,8,"abc",3,&output[0],0); ' + release), 'CAT1010'),
     ('registered-counted-utf8-invalid-flags-rejected', base.replace('BODY',
