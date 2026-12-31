@@ -364,6 +364,25 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
     if (!generated) { diagnostics.errors.push_back(generated.error()); return finish(CompilationStatus::diagnostics_error); }
     auto libraries = frontend::library::load(search, generated->reader(reader), sources, context, intermediate_program);
     if (!libraries) { diagnostics.errors.push_back(libraries.error()); return finish(CompilationStatus::diagnostics_error); }
+    if (!intermediate_program.imported_thread_contracts.empty()) {
+        const auto verified=[&](const std::filesystem::path& path) {
+            return intermediate_program.verified_thread_archives.contains(frontend::SourceFileTable::canonicalize(path));
+        };
+        const auto target=request.artifact?request.artifact:request.validation_target;
+        // This finite evidence slice does not yet verify symbol resolution
+        // against arbitrary other native objects/archives. Refuse them
+        // rather than let another artifact interpose on a proved wrapper.
+        const bool competing=target!=backend::ArtifactKind::executable || !project->native_objects.empty() ||
+            !project->foreign_link.empty() || !project->foreign_runtime.empty() ||
+            std::any_of(project->native_links.begin(),project->native_links.end(),[&](const auto& path){return !verified(path);}) ||
+            std::any_of(intermediate_program.native_links.begin(),intermediate_program.native_links.end(),[&](const auto& path){return !verified(path);}) ||
+            std::any_of(sources.all().begin(),sources.all().end(),[](const auto& source){return source->foreign_source;});
+        if (competing) {
+            diagnostics.errors.emplace_back(core::ErrorCode::StateProofFailed,SourceSpan{},
+                "producer-verified thread forwarding currently requires an executable without competing native artifacts");
+            return finish(CompilationStatus::diagnostics_error);
+        }
+    }
     generated->bind_imports(sources);
     if (auto linked = generated->bind_private_linkage(sources, intermediate_program); !linked) { diagnostics.errors.push_back(linked.error()); return finish(CompilationStatus::diagnostics_error); }
     if (request.cancellation.stop_requested()) return finish(CompilationStatus::cancelled);
@@ -677,6 +696,7 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
         program->exported_scalar_contracts = std::move(proof.scalar_contracts);
         program->exported_byte_contracts = std::move(proof.byte_contracts);
         program->exported_record_contracts = std::move(proof.record_contracts);
+        program->exported_thread_contracts = std::move(proof.thread_contracts);
         if (proof.cancelled) return finish(CompilationStatus::cancelled);
         if (!proof.diagnostics.empty()) {
             for (auto& error : proof.diagnostics) diagnostics.errors.push_back(std::move(error));
@@ -922,6 +942,9 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
             if (!interface->runtime_file.empty())interface->runtime_fingerprint = frontend::library::file_fingerprint(output);
             auto descriptor = frontend::library::interface_path(output, interface->name);
             frontend::library::write_interface(descriptor, *interface);
+            if (!interface->thread_contracts.empty() && (kind!=backend::ArtifactKind::static_library || emitter!=&backend::compile))
+                throw std::runtime_error("thread forwarding evidence must be issued by the actual static compiler backend");
+            frontend::library::publish_thread_evidence(descriptor,link,*interface);
             result.companions.push_back(descriptor);
             if (link != output)result.companions.push_back(link);
         }

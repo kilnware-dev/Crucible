@@ -505,12 +505,40 @@ static core::Result<void> compile_impl(const intermediate::Program& program, con
     }
     timings.artifact_emission = std::chrono::steady_clock::now() - emission_begin;
     if (stop.stop_requested()) return fail("compilation cancelled");
-    if (artifact == ArtifactKind::static_library)
-        return archive_objects(output, object_path, foreign_objects, program.native_objects,
-            triple.isOSWindows() ? "obj" : "o", timings, stop);
+    if (artifact == ArtifactKind::static_library) {
+        std::shared_ptr<const std::string> captured;
+        auto result=archive_objects(output, object_path, foreign_objects, program.native_objects,
+            triple.isOSWindows() ? "obj" : "o", timings, stop,program.exported_thread_contracts.empty()?nullptr:&captured);
+        if (result && captured) frontend::library::capture_thread_archive(output,std::move(captured));
+        return result;
+    }
     if (artifact != ArtifactKind::executable && artifact != ArtifactKind::shared_library) return {};
     if (explicit_linux_link)
         return link_linux_executable(*program.linux_link, object_path, output, timings, stop);
+
+    // The exact archive bytes that justified an imported thread transition
+    // must also supply the native implementation. Never re-open a mutable
+    // library path after its producer evidence has been established.
+    std::map<std::filesystem::path,std::filesystem::path> thread_archive_copies;
+    for (const auto& [link,bytes]:program.verified_thread_archives) {
+        if (!bytes || std::find(program.native_links.begin(),program.native_links.end(),link)==program.native_links.end())
+            return fail("verified thread archive lacks its native dependency");
+        llvm::SmallVector<char,128> temporary;
+        if (auto error=llvm::sys::fs::createTemporaryFile("crucible-thread-contract",triple.isOSWindows()?"lib":"a",temporary))
+            return fail("could not create verified thread archive copy: "+error.message());
+        const std::string filename{temporary.begin(),temporary.end()};
+        foreign_cleanup.paths.emplace_back(filename);
+        std::error_code error;
+        llvm::raw_fd_ostream pinned(filename,error,llvm::sys::fs::OF_None);
+        if (error) return fail("could not open verified thread archive copy: "+error.message());
+        pinned.write(bytes->data(),bytes->size());pinned.close();
+        if (pinned.has_error()) return fail("could not write verified thread archive copy");
+        thread_archive_copies.emplace(link,filename);
+    }
+    const auto native_dependency=[&](const std::filesystem::path& link)->const std::filesystem::path& {
+        if (auto at=thread_archive_copies.find(link);at!=thread_archive_copies.end()) return at->second;
+        return link;
+    };
 
 #if defined(CRUCIBLE_HAS_COFF_LINKER)
     const char* machine = nullptr;
@@ -590,7 +618,7 @@ static core::Result<void> compile_impl(const intermediate::Program& program, con
     for (const auto& object:foreign_objects)argument_storage.push_back(object.string());
     for (const auto& link:program.native_links) {
         const bool verified_private = std::find(verified_archives.begin(),verified_archives.end(),link)!=verified_archives.end();
-        argument_storage.push_back(verified_private ? "/wholearchive:"+link.string() : link.string());
+        argument_storage.push_back(verified_private ? "/wholearchive:"+native_dependency(link).string() : native_dependency(link).string());
     }
     for (const auto& path : frontend::library::msvc_library_paths())
         argument_storage.push_back("/libpath:" + path.string());
@@ -648,7 +676,7 @@ static core::Result<void> compile_impl(const intermediate::Program& program, con
 #if defined(__linux__)
         if (verified_private) argument_storage.push_back("-Wl,--whole-archive");
 #endif
-        argument_storage.push_back(link.string());
+        argument_storage.push_back(native_dependency(link).string());
 #if defined(__linux__)
         if (verified_private) argument_storage.push_back("-Wl,--no-whole-archive");
 #endif

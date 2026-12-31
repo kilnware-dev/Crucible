@@ -1,8 +1,72 @@
 #include "frontend/library/detail.hpp"
 #include "frontend/library/format.hpp"
 #include "intermediate/proof/record_contract.hpp"
+#include <mutex>
 
 namespace frontend::library {
+
+struct ThreadEvidence {
+    std::string descriptor,archive;
+    std::map<std::string,intermediate::proof::ThreadContract> contracts;
+};
+static std::mutex thread_evidence_mutex;
+static std::map<std::filesystem::path,ThreadEvidence> thread_evidence;
+static std::map<std::filesystem::path,std::shared_ptr<const std::string>> pending_thread_archives;
+constexpr usize max_thread_archive=16*1024*1024,max_thread_evidence=64*1024*1024;
+void capture_thread_archive(const std::filesystem::path& archive,std::shared_ptr<const std::string> bytes) {
+    std::lock_guard lock(thread_evidence_mutex);
+    require(bytes && bytes->size()<=max_thread_archive,"thread forwarding evidence archive exceeds its bounded process cache");
+    const auto path=SourceFileTable::canonicalize(archive);
+    pending_thread_archives.erase(path);
+    usize usage=bytes->size();
+    for (const auto& [key,entry]:pending_thread_archives) usage+=entry->size();
+    while (usage>max_thread_evidence && !pending_thread_archives.empty()) {
+        auto first=pending_thread_archives.begin();usage-=first->second->size();pending_thread_archives.erase(first);
+    }
+    pending_thread_archives.emplace(path,std::move(bytes));
+}
+void publish_thread_evidence(const std::filesystem::path& descriptor,const std::filesystem::path& archive,const Interface& value) {
+    const auto path=SourceFileTable::canonicalize(descriptor);
+    std::lock_guard lock(thread_evidence_mutex);
+    thread_evidence.erase(path);
+    if (value.thread_contracts.empty()) {pending_thread_archives.erase(SourceFileTable::canonicalize(archive));return;}
+    require(!value.foreign && value.runtime_file.empty() && value.dependencies.empty() && value.native_packages.empty() && !value.sources.empty(),
+        "thread forwarding evidence requires a standalone source-backed static archive");
+    const auto captured=pending_thread_archives.find(SourceFileTable::canonicalize(archive));
+    require(captured!=pending_thread_archives.end(),"thread forwarding evidence lacks captured backend archive bytes");
+    auto native=std::move(captured->second);pending_thread_archives.erase(captured);
+    require(native && artifact_fingerprint(*native)==value.link_fingerprint,"thread forwarding evidence archive does not match producer output");
+    // Compare the published path to the exact private archiver result, not
+    // only its pairing fingerprint. A changed output cannot mint evidence.
+    std::ifstream input(archive,std::ios::binary);
+    require(static_cast<bool>(input),"could not open published thread archive");
+    std::string bytes((std::istreambuf_iterator<char>(input)),std::istreambuf_iterator<char>());
+    require(!input.bad(),"could not read published thread archive");
+    require(bytes==*native,"published thread archive differs from captured backend output");
+    auto encoded=encode(value);
+    usize usage=bytes.size()+encoded.size();
+    for (const auto& [key,entry]:thread_evidence) usage+=entry.archive.size()+entry.descriptor.size();
+    while (usage>max_thread_evidence && !thread_evidence.empty()) {
+        auto first=thread_evidence.begin();usage-=first->second.archive.size()+first->second.descriptor.size();thread_evidence.erase(first);
+    }
+    require(usage<=max_thread_evidence,"thread forwarding evidence exceeds its bounded process cache");
+    thread_evidence.emplace(path,ThreadEvidence{std::move(encoded),std::move(bytes),value.thread_contracts});
+}
+std::map<std::string,intermediate::proof::ThreadContract> checked_thread_evidence(const std::filesystem::path& descriptor,
+    const std::string& descriptor_bytes,const std::string& archive_bytes) {
+    std::lock_guard lock(thread_evidence_mutex);
+    const auto matches=[&](const ThreadEvidence& evidence) {
+        return evidence.descriptor==descriptor_bytes && evidence.archive==archive_bytes;
+    };
+    const auto found=thread_evidence.find(SourceFileTable::canonicalize(descriptor));
+    // A pairing fingerprint alone authenticates no behavior. An importer may
+    // use only the exact byte pair minted by this process's verified producer.
+    if (found!=thread_evidence.end() && matches(found->second)) return found->second.contracts;
+    // The coordinator may publish a verified generation at a new path. Exact
+    // byte equality, not the original path, binds the actual implementation.
+    for (const auto& [path,evidence]:thread_evidence) if (matches(evidence)) return evidence.contracts;
+    return {};
+}
 
 bool valid_library_name(std::string_view name) {
     auto alpha = [](char c) { return (c >= 'a'&&c <= 'z') || (c >= 'A'&&c <= 'Z') || c == '_'; };

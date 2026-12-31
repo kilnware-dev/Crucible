@@ -433,3 +433,65 @@ TEST_CASE("Explicit shared-library exports do not require a public module") {
     REQUIRE(symbols.size() == 1);
     REQUIRE(symbols.front() == "answer");
 }
+
+#ifdef __linux__
+TEST_CASE("Thread forwarding CBI requires exact same-process producer bytes") {
+    using namespace driver;
+    namespace library=frontend::library;
+    Fixture f;
+    f.write("bridge/main.cb", "module bridge { include \"api.cb\"; import \"api.cb\"; }");
+    f.write("bridge/api.cb", R"CB(#["state": {"operation": "spawn", "family": "pthread", "handle": "handle", "entry": "entry", "context": "context", "success": 0, "arguments": {"attributes": nullptr}}]
+extern "C" fn pthread_create(mut usize* handle, void* attributes, (extern "C" fn(mut void*) -> mut void*)* entry, mut void* context) -> i32;
+#["state": {"operation": "join", "family": "pthread", "handle": "handle", "success": 0, "arguments": {"result": nullptr}}]
+extern "C" fn pthread_join(usize handle, mut void** result) -> i32;
+export fn start(mut usize& handle, (extern "C" fn(mut void*) -> mut void*)* callback, mut void* context) -> i32 {
+    return pthread_create(&handle, nullptr, callback, context);
+}
+export fn join_thread(usize handle) -> i32 { return pthread_join(handle, nullptr); }
+)CB");
+    CompilationSession producer(&backend::compile);
+    ProjectSettings settings{.entry=f.root/"bridge/main.cb"};settings.library_name="bridge";settings.state_proofs=true;
+    producer.open_project(settings);
+    const auto archive=f.root/"bridge/bridge.a";
+    const auto built=producer.request_artifact(backend::ArtifactKind::static_library,archive);
+    INFO(built.diagnostics);
+    REQUIRE(built.status==CompilationStatus::success);
+    const auto descriptor=f.root/"bridge/bridge.cbi";
+    const auto read=[](const std::filesystem::path& path) {
+        std::ifstream input(path,std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(input),{});
+    };
+    const auto actual_descriptor=read(descriptor),actual_archive=read(archive);
+    REQUIRE(library::checked_thread_evidence(descriptor,actual_descriptor,actual_archive).size()==2);
+    REQUIRE(library::checked_thread_evidence(descriptor,actual_descriptor+"\n",actual_archive).empty());
+    auto modified=actual_archive+"forged archive bytes";
+    auto forged_descriptor=actual_descriptor;
+    const auto original_pair=library::artifact_fingerprint(actual_archive);
+    const auto at=forged_descriptor.find(original_pair);
+    REQUIRE(at!=std::string::npos);
+    forged_descriptor.replace(at,original_pair.size(),library::artifact_fingerprint(modified));
+    REQUIRE(library::checked_thread_evidence(descriptor,forged_descriptor,modified).empty());
+    f.write("app.cb", R"CB(include <bridge>; import <bridge>;
+#["state": {"operation": "terminate"}]
+extern "C" fn abort();
+extern "C" fn worker(mut void* context) -> mut void* { mut i32* value = (mut i32*)context; *value = 7; return nullptr; }
+fn main(i32 argc, char** argv) -> i32 {
+    i32 value = 2; usize thread;
+    if (start(@thread, &worker, &value) != 0) { return 0; }
+    if (join_thread(thread) != 0) { abort(); }
+    return value - 7;
+}
+)CB");
+    CompilationSession consumer(&backend::compile);
+    ProjectSettings app{.entry=f.root/"app.cb"};app.library_paths={f.root/"bridge"};app.state_proofs=true;
+    consumer.open_project(app);
+    const auto run=[&]{return consumer.request_artifact(backend::ArtifactKind::executable,f.root/"app");};
+    auto checked=run();INFO(checked.diagnostics);REQUIRE(checked.status==CompilationStatus::success);
+    f.write("bridge/bridge.cbi",actual_descriptor+"\n");
+    checked=run();REQUIRE(checked.status==CompilationStatus::diagnostics_error);
+    f.write("bridge/bridge.a",modified);f.write("bridge/bridge.cbi",forged_descriptor);
+    checked=run();REQUIRE(checked.status==CompilationStatus::diagnostics_error);
+    f.write("bridge/bridge.a",actual_archive);f.write("bridge/bridge.cbi",actual_descriptor);
+    checked=run();INFO(checked.diagnostics);REQUIRE(checked.status==CompilationStatus::success);
+}
+#endif

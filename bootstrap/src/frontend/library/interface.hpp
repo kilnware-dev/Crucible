@@ -38,6 +38,8 @@ struct Interface {
     std::map<std::string,intermediate::proof::ScalarContract> scalar_contracts;
     std::map<std::string,intermediate::proof::ByteContract> byte_contracts;
     std::map<std::string,std::string> record_contracts;
+    // Transient compiler-owned evidence; deliberately never encoded in CBI.
+    std::map<std::string,intermediate::proof::ThreadContract> thread_contracts;
     // A native artifact compiling a directory provider privately must be
     // consumed against the same semantic provider snapshot.
     std::map<std::string,std::string> source_provider_fingerprints;
@@ -106,4 +108,8 @@ core::Result<Interface> build(std::string name, backend::ArtifactKind kind, cons
                               intermediate::Program& program,
                               const std::filesystem::path& foreign_link = {}, const std::filesystem::path& foreign_runtime = {});
 void write_interface(const std::filesystem::path& file, const Interface& value);
+void capture_thread_archive(const std::filesystem::path& archive,std::shared_ptr<const std::string> bytes);
+void publish_thread_evidence(const std::filesystem::path& descriptor,const std::filesystem::path& archive,const Interface&);
+std::map<std::string,intermediate::proof::ThreadContract> checked_thread_evidence(const std::filesystem::path& descriptor,
+    const std::string& descriptor_bytes,const std::string& archive_bytes);
 }
