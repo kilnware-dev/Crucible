@@ -4,6 +4,7 @@ import "state.cb";
 
 import <windows>;
 import <std::math>;
+import <std::limits>;
 
 namespace std::desktop {
     export fn state_for(win32::HWND window) -> mut window_state* {
@@ -118,11 +119,23 @@ namespace std::desktop {
                 if (w_param == 1 || !update_framebuffer(window, @*state)) { @state->set_framebuffer(0, 0); }
                 return 0;
             case message_dpi_changed: {
-                win32::desktop_rect* suggested = (win32::desktop_rect*)l_param;
-                if (suggested != nullptr) {
-                    discard win32::SetWindowPos(window, nullptr, suggested->left, suggested->top,
-                    suggested->right - suggested->left, suggested->bottom - suggested->top, no_z_order | no_activate);
+                // A message discriminator is not a pointer-lifetime proof:
+                // another sender can supply an arbitrary LPARAM. Copy the
+                // suggested RECT through the OS and use only a complete,
+                // successful scalar snapshot. No raw pointer is dereferenced.
+                if (l_param == 0) { return 0; }
+                win32::desktop_rect suggested;
+                usize copied = 0;
+                if (win32::ReadProcessMemory(win32::GetCurrentProcess(), (void*)l_param,
+                        &suggested, #sizeof(win32::desktop_rect), &copied) == win32::BOOL::FALSE ||
+                    copied != #sizeof(win32::desktop_rect)) { return 0; }
+                i64 width = (i64)suggested.right - (i64)suggested.left;
+                i64 height = (i64)suggested.bottom - (i64)suggested.top;
+                if (width <= 0 || height <= 0 || width > (i64)i32::max || height > (i64)i32::max) {
+                    return 0;
                 }
+                discard win32::SetWindowPos(window, nullptr, suggested.left, suggested.top,
+                    (i32)width, (i32)height, no_z_order | no_activate);
                 return 0;
             }
             case message_kill_focus:

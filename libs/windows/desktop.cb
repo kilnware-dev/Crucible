@@ -47,6 +47,36 @@ namespace win32 {
         template<typename record_t> fn abstract_require_native_record(mut record_t* input);
     }
 
+    // Copy an untrusted message address through the OS, rather than
+    // treating its integer representation as a live Cinnabar pointer.
+    // The returned byte count must establish the exact snapshot length;
+    // the local scalar result never grants source provenance or evidence of
+    // a Cinnabar lifetime, a native message origin, or synchronization.
+    // Restrict the ABI model to a current-process RECT snapshot; do not
+    // generalize it into a typed read of arbitrary native memory.
+    export extern "system" abstract fn ReadProcessMemory(HANDLE process, void* opaque_address,
+        mut desktop_rect* output, usize size, mut usize* actual) -> BOOL {
+        if (process != (HANDLE)(ptrdiff)-1 || size != #sizeof(desktop_rect)) {
+            raise "only an exact self-process RECT snapshot is modeled";
+        }
+        // Even a short native copy cannot introduce uninitialized bytes
+        // into a previously initialized all-i32 RECT. Lose all values, but
+        // preserve scalar initialization on native success. A caller must
+        // still check the actual count to use a complete source snapshot.
+        abstract_require_native_record<desktop_rect>(output);
+        abstract_require_output<desktop_rect>(output);
+        abstract_require_output<usize>(actual);
+        BOOL status = ReadProcessMemory(process, opaque_address, output, size, actual);
+        if (status == BOOL::FALSE) {
+            abstract_observe_output<desktop_rect>(output, false);
+            abstract_observe_output<usize>(actual, false);
+            return status;
+        }
+        abstract_observe_output<usize>(actual, true);
+        abstract_observe_output<desktop_rect>(output, true);
+        return status;
+    }
+
     export extern "system" abstract fn AdjustWindowRectExForDpi(mut desktop_rect* rect, WindowStyle style, BOOL menu, ExtendedWindowStyle ex_style, u32 dpi) -> BOOL {
         // RECT is an in/out scalar record. Check its complete live input
         // and writable designation before the native call.
