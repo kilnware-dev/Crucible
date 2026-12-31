@@ -167,7 +167,7 @@ fn main(''').replace('win32::MSG message;', '{ win32::MSG prior; retain_output(&
     ('isolated-queue-seed-forgets-output', queue_seed.replace('return 0;', 'return (i32)message.time;'), 'CAT1010'),
     ('isolated-queue-seed-message-removal-rejected', queue_seed.replace('(win32::UINT)0, 0);', '(win32::UINT)0, 1);'), 'PM_NOREMOVE'),
     ('isolated-queue-seed-rejects-formed-callback', formed_callback, 'no possible escaped Cinnabar callback'),
-    ('isolated-queue-seed-rejects-exposed-mutable-output', exposed_output, 'no previously exposed mutable Cinnabar storage'),
+    ('isolated-queue-seed-rejects-exposed-mutable-output', exposed_output, 'native queue seed requires closed source with no possible escaped Cinnabar callback or native interference domain'),
     ('registered-native-strlen', registered_strlen.replace('BODY',
         'if (clib::strlen("abc") != 3) { mut i32* bad = nullptr; *bad = 1; } ' + release), None),
     ('registered-native-strlen-null-rejected', registered_strlen.replace('BODY',
