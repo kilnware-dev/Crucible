@@ -45,7 +45,10 @@ enum class Intrinsic {
     AbstractObserveCompare,
     AbstractObserveTermination,
     AbstractAcquireHandle,
-    AbstractReleaseHandle
+    AbstractReleaseHandle,
+    AbstractReadTerminatedElements,
+    AbstractRequireWritableTerminatedElements,
+    AbstractObserveTerminatedMutation
 };
 
 inline constexpr std::string_view intrinsic_binding = "\"intrinsic\"";
@@ -93,6 +96,9 @@ inline constexpr Intrinsic find_intrinsic(std::string_view name) {
     if (name == "abstract_observe_termination") return Intrinsic::AbstractObserveTermination;
     if (name == "abstract_acquire_handle") return Intrinsic::AbstractAcquireHandle;
     if (name == "abstract_release_handle") return Intrinsic::AbstractReleaseHandle;
+    if (name == "abstract_read_terminated_elements") return Intrinsic::AbstractReadTerminatedElements;
+    if (name == "abstract_require_writable_terminated_elements") return Intrinsic::AbstractRequireWritableTerminatedElements;
+    if (name == "abstract_observe_terminated_mutation") return Intrinsic::AbstractObserveTerminatedMutation;
     return Intrinsic::None;
 }
 
@@ -118,7 +124,9 @@ inline constexpr bool abstract_proof_intrinsic(Intrinsic operation) {
         abstract_thread_intrinsic(operation) ||
         operation == Intrinsic::AbstractObserveCopy ||
         operation == Intrinsic::AbstractObserveFill || operation == Intrinsic::AbstractObserveCompare ||
-        operation == Intrinsic::AbstractObserveTermination;
+        operation == Intrinsic::AbstractObserveTermination ||
+        operation == Intrinsic::AbstractReadTerminatedElements ||
+        operation == Intrinsic::AbstractRequireWritableTerminatedElements || operation == Intrinsic::AbstractObserveTerminatedMutation;
 }
 
 inline constexpr bool source_location_text(Intrinsic operation) {

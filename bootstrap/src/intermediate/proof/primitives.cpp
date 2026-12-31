@@ -706,6 +706,152 @@ void Engine::observe_element_output(State& state,const Value& pointer,const Valu
     state.effects.push_back("observe initialized native scalar element output prefix");
 }
 
+void Engine::require_native_disjoint(State& state,const Value& first,const Value& second,SourceSpan span) {
+    if (first.address.kind!=AddressKind::Region || second.address.kind!=AddressKind::Region)
+        fail(span,"native transfer requires designated source and destination backing");
+    const auto physical=[&](Id id) {
+        while (state.regions.at(id).parent || state.regions.at(id).backing) {
+            const auto& item=state.regions.at(id);id=item.backing?item.backing:item.parent;
+        } return id;
+    };
+    const auto a=physical(first.address.region),b=physical(second.address.region);
+    const auto& left=state.regions.at(a);const auto& right=state.regions.at(b);
+    const auto concrete=[](const Region& r){return r.kind==RegionKind::Stack || r.kind==RegionKind::Resource || r.kind==RegionKind::Literal;};
+    if (a==b || (!state.disjoint.contains(pair(a,b)) && !(concrete(left)&&concrete(right)))) {
+        if (a==b || !state.infer_requirements || (left.kind!=RegionKind::Parameter && right.kind!=RegionKind::Parameter))
+            fail(span,"native element transfer requires distinct source and destination backing");
+        state.require("native element transfer requires disjoint source and destination backing",span);
+        state.disjoint.insert(pair(a,b));
+    }
+}
+
+std::optional<AffineBound> Engine::require_terminated_elements(State& state,const Value& pointer,bool write,SourceSpan span) {
+    check_scalar_lifetime(state,pointer,span);
+    const auto& address=pointer.address;
+    if (address.kind!=AddressKind::Region || address.sum_member) fail(span,"terminated native element access requires proved provenance");
+    thread_access(state,address.region,write,span);
+    auto& region=state.regions.at(address.region);
+    auto type=pointer.type;type.remove_pointers();type.reference_access=0;
+    const auto stride=size(type),alignment=native_alignment(type);
+    const auto start=affine_interval(state,address.offset,address.offset_symbol);
+    if (!stride || *stride<=0 || native_size(type)!=stride || !alignment || !start || !typed_prefix_index(state,address,*stride) ||
+        !affine_order(state,{},*start) || region.alive==Liveness::Dead || region.nullness==Nullness::Null ||
+        region.all_ones_address.value_or(false) || region.retired_typed_prefix || region.class_tail ||
+        region.discarded_range || region.storage_ended || region.foreign_consumed || region.borrowed_value ||
+        region.parent || region.backing || state.quantified_read_input(address.region) || !region.readable || (write && region.read_only))
+        fail(span,"terminated native access requires compatible live initialized integral elements");
+    const bool incoming=region.kind==RegionKind::Parameter && region.parameter && state.infer_requirements;
+    for (auto killed:region.possible_releases) if (!state.disjoint.contains(pair(address.region,killed))) {
+        if (!incoming) fail(span,"terminated native access may designate an invalidated allocation");
+        state.require("terminated native storage must be distinct from an invalidated identity",span);
+        state.disjoint.insert(pair(address.region,killed));
+    }
+    if (incoming && !region.typed_prefix && !region.has_objects() && !region.declared_bytes && !region.native_exposed &&
+        region.ended_objects.empty() && same_object_type(region.object_type,type)) {
+        state.require(describe_region(state,address.region)+" requires readable initialized terminated scalar elements"+
+            (write?" and writable through the terminator":""),span);
+        if (write) for (const auto& [other_id,other]:state.regions) if (other_id!=address.region &&
+            other.kind==RegionKind::Parameter && (other.parent || other.has_objects() || record(other.object_type)) &&
+            !state.disjoint.contains(pair(address.region,other_id))) {
+            state.require("terminated native backing must not overlap incompatible incoming object lifetimes",span);
+            state.disjoint.insert(pair(address.region,other_id));
+        }
+        region.alive=Liveness::Live;region.nullness=Nullness::NonNull;
+        return {}; // explicit requirement, not a fabricated length or lifetime
+    }
+    if (region.terminated_string && !write && builtin(type)==K::kw_char) {
+        (void)read_string(state,pointer,span);return {};
+    }
+    if (region.alive!=Liveness::Live || region.nullness!=Nullness::NonNull)
+        fail(span,"terminated native access requires established live element backing");
+    Type element=region.object_type;
+    if (const auto* cls=program.find(element.class_type);cls && cls->array_element.class_type) element=cls->array_element;
+    const auto candidate=[&](const AffineBound& offset,const Cell& cell)->std::optional<AffineBound> {
+        const auto value=state.interval(cell.value);
+        if (!same_object_type(cell.type,type) || !value.exact() || value.low!=0 || !affine_order(state,*start,offset)) return {};
+        Address designation=address;designation.offset={};designation.offset_symbol=0;
+        if (offset.constant%*stride) return {};
+        for (const auto& [symbol,coefficient]:offset.terms) if (coefficient%*stride) return {};
+        const auto end=affine_add(offset,AffineBound{{},*stride});
+        if (!end) return {};
+        if (region.typed_prefix) {
+            const auto& prefix=*region.typed_prefix;
+            const auto live=affine_scale(prefix.count,*stride),initialized=affine_scale(prefix.initialized,*stride);
+            if (same_object_type(prefix.type,type) && live && initialized && affine_order(state,*end,*live) &&
+                affine_order(state,*end,*initialized)) return end;
+            return {};
+        }
+        const bool fixed=(region.kind==RegionKind::Stack || region.kind==RegionKind::Literal || region.kind==RegionKind::Global) &&
+            same_object_type(element,type) && !region.has_objects() && region.fields.empty() && region.ended_objects.empty();
+        if (fixed) {
+            const auto extent=state.extent(region);
+            if (!extent.low_known || !affine_order(state,*end,AffineBound{{},extent.low})) return {};
+            if (region.initialized_all) return end;
+            for (const auto& range:region.initialized_ranges) {
+                const auto length=affine_interval(state,range.count,range.count_symbol);
+                const auto initialized_end=length?affine_add(*length,AffineBound{{},range.offset}):std::optional<AffineBound>{};
+                if (initialized_end && affine_order(state,AffineBound{{},range.offset},*start) &&
+                    affine_order(state,*end,*initialized_end)) return end;
+            }
+        }
+        // Bounded exact scalar placements may carry initialized cells before
+        // being promoted to a counted prefix. Check every live element.
+        if (!start->terms.empty() || !end->terms.empty() || start->constant<0 || end->constant<start->constant ||
+            (end->constant-start->constant)/ *stride>4096 || (!fixed && region.kind!=RegionKind::Resource)) return {};
+        const auto extent=state.extent(region);
+        if (!extent.low_known || end->constant>extent.low) return {};
+        for (i64 at=start->constant;at<end->constant;at+=*stride) {
+            if (!fixed && (!region.objects.contains(at) || !same_object_type(region.objects.at(at),type) ||
+                !region.scalar_lifetimes.contains(at))) return {};
+            if (auto existing=region.cells.find(at);existing!=region.cells.end() && same_object_type(existing->second.type,type)) continue;
+            Address exact=address;exact.offset=Interval::constant(at);exact.offset_symbol=0;
+            if (!initialized_range(state,region,exact,*stride)) return {};
+        }
+        return end;
+    };
+    for (const auto& [offset,cell]:region.cells)
+        if (auto end=candidate(AffineBound{{},offset},cell)) return end;
+    for (const auto& [symbol,cell]:region.symbolic_cells)
+        if (auto offset=affine_interval(state,{},symbol)) if (auto end=candidate(*offset,cell)) return end;
+    fail(span,"terminated native access requires a proved reachable zero within initialized live scalar storage");
+}
+
+void Engine::observe_terminated_mutation(State& state,const Value& pointer,const std::optional<AffineBound>& end,SourceSpan span) {
+    if (pointer.address.kind!=AddressKind::Region) fail(span,"terminated mutation lacks checked original storage");
+    const auto id=pointer.address.region;thread_access(state,id,true,span);
+    auto& region=state.regions.at(id);
+    auto type=pointer.type;type.remove_pointers();type.reference_access=0;
+    const auto stride=*size(type);
+    const auto start=affine_interval(state,pointer.address.offset,pointer.address.offset_symbol);
+    if (!start || region.alive!=Liveness::Live || region.read_only)
+        fail(span,"terminated native mutation requires unchanged live writable backing");
+    const auto unaffected=[&](const AffineBound& offset) {
+        const auto finish=affine_add(offset,AffineBound{{},stride});
+        return (finish && affine_order(state,*finish,*start)) || (end && affine_order(state,*end,offset));
+    };
+    const auto forget=[&](Cell& cell) {
+        if (!same_object_type(cell.type,type)) return false;
+        Value unknown;unknown.type=type;unknown.range=numeric_type_range(type);
+        cell.value=state.remember(std::move(unknown));return true;
+    };
+    for (auto it=region.cells.begin();it!=region.cells.end();)
+        if (unaffected(AffineBound{{},it->first}) || forget(it->second)) ++it;else it=region.cells.erase(it);
+    for (auto it=region.symbolic_cells.begin();it!=region.symbolic_cells.end();) {
+        const auto offset=affine_interval(state,{},it->first);
+        if ((offset && unaffected(*offset)) || forget(it->second)) ++it;else it=region.symbolic_cells.erase(it);
+    }
+    region.literal_first_nul.reset();
+    if (region.kind==RegionKind::Parameter) for (auto& [other_id,other]:state.regions)
+        if (other_id!=id && other.kind==RegionKind::Parameter && !state.disjoint.contains(pair(id,other_id))) {
+            other.cells.clear();other.symbolic_cells.clear();other.initialized_ranges.clear();other.initialized_all=false;
+            if (other.typed_prefix) other.typed_prefix->initialized={};
+        }
+    // The string was writable through a known initialized zero. Native
+    // mutation may change that terminator, but not end object lifetimes or
+    // make an initialized integral representation uninitialized.
+    state.effects.push_back("forget values of native mutable terminated representation");
+}
+
 void Engine::register_primitives() {
     native_borrows_available=std::any_of(program.functions.begin(),program.functions.end(),[&](const auto& fn) {
         if (fn.function_abi!=core::intrinsic_binding) return false;

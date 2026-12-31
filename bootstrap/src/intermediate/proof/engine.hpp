@@ -155,6 +155,9 @@ private:
     void require_read_bytes(State&,const Value&,const Value&,SourceSpan);
     void require_native_elements(State&,const Value&,const Value&,bool,SourceSpan);
     void observe_element_output(State&,const Value&,const Value&,const Value&,bool,SourceSpan);
+    void require_native_disjoint(State&,const Value&,const Value&,SourceSpan);
+    std::optional<AffineBound> require_terminated_elements(State&,const Value&,bool,SourceSpan);
+    void observe_terminated_mutation(State&,const Value&,const std::optional<AffineBound>&,SourceSpan);
     void observe_cstring(State&,const Value&,const std::vector<Value>&,SourceSpan);
     void observe_borrowed_value(State&,const Value&,SourceSpan);
     void native_scalar_resource(State&,Frame&,const Function&,const std::vector<Value>&,SourceSpan);

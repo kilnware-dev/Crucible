@@ -2707,6 +2707,31 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                             args[0].address.offset_symbol || !args[0].address.offset.exact() || args[0].address.offset.low!=0)
                             fail(ins.span,"string guarantee requires the observed native return address");
                         observe_cstring(state,args[0],args,ins.span);
+                    } else if (proof_operation==core::Intrinsic::AbstractReadTerminatedElements ||
+                        proof_operation==core::Intrinsic::AbstractRequireWritableTerminatedElements ||
+                        proof_operation==core::Intrinsic::AbstractObserveTerminatedMutation) {
+                        const auto matches=[&](const Value& a,const Value& b) {
+                            return a.type==b.type && (a.symbol==b.symbol || compare(state,K::punc_equalequal,a,b).value_or(false));
+                        };
+                        if (args.size()!=1) fail(ins.span,"invalid native terminated element arguments");
+                        if (proof_operation==core::Intrinsic::AbstractObserveTerminatedMutation) {
+                            if (!frame.abstract_observation) fail(ins.span,"terminated mutation requires native observation first");
+                            const auto found=std::find_if(frame.abstract_terminated_writes.begin(),frame.abstract_terminated_writes.end(),[&](const auto& range) {return matches(range.first,args[0]);});
+                            if (found==frame.abstract_terminated_writes.end()) fail(ins.span,"terminated mutation requires a checked original writable native argument");
+                            observe_terminated_mutation(state,args[0],found->second,ins.span);
+                        } else {
+                            if (frame.abstract_observation || !std::any_of(frame.abstract_native_arguments.begin(),frame.abstract_native_arguments.end(),[&](const Value& arg){return matches(arg,args[0]);}))
+                                fail(ins.span,"terminated requirement must designate an original native argument before observation");
+                            const bool write=proof_operation==core::Intrinsic::AbstractRequireWritableTerminatedElements;
+                            const auto end=require_terminated_elements(state,args[0],write,ins.span);
+                            for (const auto& range:write?frame.abstract_terminated_reads:frame.abstract_terminated_writes)
+                                require_native_disjoint(state,args[0],range.first,ins.span);
+                            for (const auto& range:write?frame.abstract_element_reads:frame.abstract_element_writes) {
+                                const auto count=state.interval(range.second);
+                                if (!count.exact() || count.low!=0) require_native_disjoint(state,args[0],range.first,ins.span);
+                            }
+                            (write?frame.abstract_terminated_writes:frame.abstract_terminated_reads).emplace_back(args[0],end);
+                        }
                     } else if (proof_operation==core::Intrinsic::AbstractReadElements ||
                         proof_operation==core::Intrinsic::AbstractRequireWritableElements ||
                         proof_operation==core::Intrinsic::AbstractObserveElementOutput) {
@@ -2714,7 +2739,7 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                             return a.type==b.type && (a.symbol==b.symbol || compare(state,K::punc_equalequal,a,b).value_or(false));
                         };
                         const auto original=[&](const Value& a) {
-                            return std::any_of(frame.arguments.begin(),frame.arguments.end(),[&](const Value& b){return matches(a,b);});
+                            return std::any_of(frame.abstract_native_arguments.begin(),frame.abstract_native_arguments.end(),[&](const Value& b){return matches(a,b);});
                         };
                         if (proof_operation==core::Intrinsic::AbstractObserveElementOutput) {
                             if (args.size()!=4 || !frame.abstract_observation || args[2].type!=frame.abstract_observation->type ||
@@ -2734,21 +2759,10 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                             const auto empty=[&](const Value& count){const auto r=state.interval(count);return r.exact() && r.low==0;};
                             if (!empty(args[1])) for (const auto& range:write?frame.abstract_element_reads:frame.abstract_element_writes) {
                                 if (empty(range.second)) continue;
-                                const auto physical=[&](Id id) {
-                                    while (state.regions.at(id).parent || state.regions.at(id).backing) {
-                                        const auto& item=state.regions.at(id);id=item.backing?item.backing:item.parent;
-                                    } return id;
-                                };
-                                const auto a=physical(args[0].address.region),b=physical(range.first.address.region);
-                                const auto& left=state.regions.at(a);const auto& right=state.regions.at(b);
-                                const auto concrete=[](const Region& r){return r.kind==RegionKind::Stack || r.kind==RegionKind::Resource || r.kind==RegionKind::Literal;};
-                                if (a==b || (!state.disjoint.contains(pair(a,b)) && !(concrete(left)&&concrete(right)))) {
-                                    if (a==b || !state.infer_requirements || (left.kind!=RegionKind::Parameter && right.kind!=RegionKind::Parameter))
-                                        fail(ins.span,"native counted element transfer requires distinct source and destination backing");
-                                    state.require("native counted element transfer requires disjoint source and destination backing",ins.span);
-                                    state.disjoint.insert(pair(a,b));
-                                }
+                                require_native_disjoint(state,args[0],range.first,ins.span);
                             }
+                            if (!empty(args[1])) for (const auto& range:write?frame.abstract_terminated_reads:frame.abstract_terminated_writes)
+                                require_native_disjoint(state,args[0],range.first,ins.span);
                             (write?frame.abstract_element_writes:frame.abstract_element_reads).emplace_back(args[0],args[1]);
                         }
                     } else if (proof_operation==core::Intrinsic::AbstractReadBytes) {
@@ -2840,6 +2854,8 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                     helper.abstract_byte_output_inputs=frame.abstract_byte_output_inputs;
                     helper.abstract_element_reads=frame.abstract_element_reads;
                     helper.abstract_element_writes=frame.abstract_element_writes;
+                    helper.abstract_terminated_reads=frame.abstract_terminated_reads;
+                    helper.abstract_terminated_writes=frame.abstract_terminated_writes;
                     helper.abstract_thread_transition=frame.abstract_thread_transition;
                     helper.abstract_thread_guarded=frame.abstract_thread_guarded;
                     check_call_inputs(*callee,state,args,ins.span);
@@ -2858,6 +2874,8 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                     caller.abstract_byte_output_inputs=std::move(context.byte_output_inputs);
                     caller.abstract_element_reads=std::move(context.element_reads);
                     caller.abstract_element_writes=std::move(context.element_writes);
+                    caller.abstract_terminated_reads=std::move(context.terminated_reads);
+                    caller.abstract_terminated_writes=std::move(context.terminated_writes);
                     caller.abstract_thread_transition=context.thread_transition;
                     caller.abstract_thread_guarded=context.thread_guarded;
                 };
@@ -2899,6 +2917,7 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                 AbstractHelperContext context{std::move(frame.abstract_branch_origins),std::move(frame.abstract_string_inputs),
                     std::move(frame.abstract_resource_requirements),std::move(frame.abstract_byte_output_inputs),
                     std::move(frame.abstract_element_reads),std::move(frame.abstract_element_writes),
+                    std::move(frame.abstract_terminated_reads),std::move(frame.abstract_terminated_writes),
                     frame.abstract_thread_transition,frame.abstract_thread_guarded};
                 completed.push_back({std::move(state),{},false,term.span,std::move(context)});
                 goto next_path;

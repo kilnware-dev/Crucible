@@ -287,8 +287,10 @@ void Engine::instruction(const Function& fn, const I& ins, State& state, Frame& 
             region.extent=Interval::constant(static_cast<i64>(utf16.size()+1)*2);
             if (utf16.size()<=4096) {
                 for (usize index=0;index<utf16.size();++index) add_unit(static_cast<i64>(index)*2,utf16[index]);
-                add_unit(static_cast<i64>(utf16.size())*2,0);
             }
+            // Even a large literal has a concrete trailing zero. Keep the
+            // single sentinel witness without enumerating its whole body.
+            add_unit(static_cast<i64>(utf16.size())*2,0);
         } else if (builtin(element)==K::kw_char) {
             region.extent=Interval::constant(static_cast<i64>(bytes->size()+1));
             const auto nul=bytes->find('\0');
