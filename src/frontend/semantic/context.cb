@@ -66,10 +66,10 @@ namespace frontend {
             token* tokens = this.program->syntax().token_data();
             usize begin = tokens[item.begin].offset;
             if (item.begin == item.end) {
-                return source_extent(begin, 0);
+                return source_extent(begin, 0, tokens[item.begin].file);
             }
             usize end = tokens[item.end - 1].offset + tokens[item.end - 1].length;
-            return source_extent(begin, end - begin);
+            return source_extent(begin, end - begin, tokens[item.begin].file);
         }
 
         fn fail(
@@ -81,12 +81,12 @@ namespace frontend {
             syntax_node_id related = syntax_node_id()
         ) -> semantic_error {
             source_extent range = this.extent(id);
-            return semantic_error(reason, id, related, range.offset, range.length, expected, actual);
+            return semantic_error(reason, id, related, range.offset, range.length, expected, actual, range.file);
         }
 
         fn omit(this, unsupported_semantics_kind reason, syntax_node_id id) -> unsupported_semantics {
             source_extent range = this.extent(id);
-            return unsupported_semantics(reason, id, range.offset, range.length);
+            return unsupported_semantics(reason, id, range.offset, range.length, range.file);
         }
 
         fn depth_check(this, syntax_node_id id, usize depth) -> void | unsupported_semantics {

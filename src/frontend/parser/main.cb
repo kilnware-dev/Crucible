@@ -8,12 +8,51 @@ import "frontend/parser/cursor.cb";
 import "frontend/parser/declaration.cb";
 
 namespace frontend {
-    export fn parse_run(mut syntax_parser& state) -> parse_status {
-        syntax_node_id root = @state.start(syntax_kind::translation_unit, 0, 0, false) ?? syntax_node_id;
+    export fn parse_run(mut syntax_parser& state) -> node_result {
+        syntax_node_id root = @state.start(syntax_kind::translation_unit, state.cursor, 0, false) ?? syntax_node_id;
         parse_declarations(@state, root, 0) ?? void;
         @state.expect(token_kind::end_of_file) ?? void;
         @state.complete(root);
-        @state.tree->set_root(root);
+        return $root;
+    }
+
+    fn parse_pending_file(mut parsed_source& result, std::string_view source) -> source_file_id
+        | parse_error
+        | unsupported_syntax
+        | std::allocation_failure
+        | std::overflow {
+        source_file_id file(result.file_count() + 1);
+        usize first = result.token_count();
+        @result.append_tokens(source, file) ?? void;
+        usize end = result.token_count();
+        for (usize index = first; index < end; ++index) {
+            token& current = result.token_data()[index];
+            if (current.kind == token_kind::illegal) {
+                return parse_error(parse_error_kind::lexical, current.kind, false,
+                    token_kind::end_of_file, current.offset, current.length, file);
+            }
+        }
+        syntax_parser parser(&result, first);
+        syntax_node_id root = parse_run(@parser) ?? syntax_node_id;
+        @result.register_file(root, first, end) ?? void;
+        return file;
+    }
+
+    // Append exactly one independent, complete file. Failed parses roll
+    // back nodes and tokens; existing stable spelling IDs remain interned.
+    export fn parse_file(mut parsed_source& result, std::string_view source) -> source_file_id
+        | parse_error
+        | unsupported_syntax
+        | std::allocation_failure
+        | std::overflow {
+        usize tokens = result.token_count();
+        usize nodes = result.size();
+        parse_pending_file(@result, source) ?? {
+            case source_file_id file: return file;
+            default failure:
+                @result.discard_pending(tokens, nodes);
+                return $failure;
+        };
     }
 
     export fn parse(std::string_view source) -> parsed_source
@@ -21,18 +60,8 @@ namespace frontend {
         | unsupported_syntax
         | std::allocation_failure
         | std::overflow {
-        token_buffer tokens = lex(source) ?? token_buffer;
-        for (usize index = 0; index < tokens.size(); ++index) {
-            token& current = tokens.data()[index];
-            if (current.kind == token_kind::illegal) {
-                return parse_error(parse_error_kind::lexical, current.kind, false,
-                    token_kind::end_of_file, current.offset, current.length);
-            }
-        }
-
-        parsed_source result = parsed_source($tokens);
-        syntax_parser parser(&result);
-        parse_run(@parser) ?? void;
+        parsed_source result;
+        discard (parse_file(@result, source) ?? source_file_id);
         return $result;
     }
 }

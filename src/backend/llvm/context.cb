@@ -48,14 +48,14 @@ export class llvm_emitter {
 
     fn problem(this, llvm_emission_error_kind reason, frontend::syntax_node_id id) -> llvm_emission_error {
         if (!id.valid() || id.value() > this.source->syntax().size()) {
-            return llvm_emission_error(reason, 0, 0);
+            return llvm_emission_error(reason, 0, 0, frontend::source_file_id());
         }
         frontend::syntax_node& node = this.node(id);
         frontend::token* tokens = this.source->syntax().token_data();
         usize begin = tokens[node.begin].offset;
-        if (node.begin == node.end) { return llvm_emission_error(reason, begin, 0); }
+        if (node.begin == node.end) { return llvm_emission_error(reason, begin, 0, tokens[node.begin].file); }
         usize end = tokens[node.end - 1].offset + tokens[node.end - 1].length;
-        return llvm_emission_error(reason, begin, end - begin);
+        return llvm_emission_error(reason, begin, end - begin, tokens[node.begin].file);
     }
 
     // Reject omitted runtime forms even when the checker knows a containing

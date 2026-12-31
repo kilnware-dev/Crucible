@@ -1,6 +1,7 @@
 import <std::vector>;
 import <std::error>;
 import "frontend/parser/syntax.cb";
+import "frontend/shared/token.cb";
 import "frontend/shared/identifier.cb";
 import "frontend/semantic/namespace.cb";
 
@@ -171,9 +172,10 @@ namespace frontend {
             usize offset,
             usize length,
             semantic_type expected,
-            semantic_type actual
+            semantic_type actual,
+            source_file_id file
         ) : this.reason = reason, this.node = node,
-            this.related = related, this.extent = source_extent(offset, length),
+            this.related = related, this.extent = source_extent(offset, length, file),
             this.expected = expected, this.actual = actual {}
     }
 
@@ -186,9 +188,10 @@ namespace frontend {
             unsupported_semantics_kind reason,
             syntax_node_id node,
             usize offset,
-            usize length
+            usize length,
+            source_file_id file
         ) : this.reason = reason, this.node = node,
-            this.extent = source_extent(offset, length) {}
+            this.extent = source_extent(offset, length, file) {}
     }
 
     // Whole owner from parse through checking and later IR. There is no
