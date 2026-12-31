@@ -2072,8 +2072,10 @@ bool Engine::summarize_readonly_retry_loop(const Function& fn,State& state,Frame
 // Prove a finite, single-entry loop by induction when explicit exploration
 // is exhausted. Carried cells are still integers; read-only accesses to
 // external storage use the ordinary lifetime, extent and initialization
-// checks on the widened iteration. No external writes, lifetime changes,
-// converging internal branches or foreign memory effects are summarized.
+// checks on the widened iteration. A freshly owned fully initialized scalar
+// scratch prefix may lose value facts, but every actual write is checked.
+// Other caller/foreign writes, lifetime changes and converging
+// internal branches are not summarized.
 // An early exit is kept as a separate outcome, not merged into the backedge.
 // Ordinary native code is untouched. Only an explicit proof-only nonalertable
 // sleep claim can admit its checked single native observation into induction.
@@ -2247,6 +2249,50 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
         return a.region;
     };
 
+    // Counted stores into an already initialized scalar scratch allocation
+    // need not preserve element values. They must preserve the allocation,
+    // every live typed lifetime and the full initialized prefix. Accept only
+    // a stable allocation-base pointer plus an indexed scalar destination.
+    // No pointer-valued cells, placement, borrowed/foreign exposure or
+    // independently owned element graph participates in this proof.
+    const auto prefix_cell=[&](intermediate::Value::ID address,Type type)->std::optional<Id> {
+        if (!address || !integer(type) || builtin(type)==K::kw_bool ||
+            !state.borrowed_native_regions.empty() || !state.native_scalar_resources.empty()) return {};
+        const auto definition=loop_defs.find(address.index());
+        if (definition==loop_defs.end()) return {};
+        const auto& offset=*definition->second;
+        if (offset.kind!=I::Kind::PointerOffset || offset.arguments.size()!=2 ||
+            !same_object_type(offset.operand_type,type)) return {};
+        const auto base=stable_address(stable_address,offset.arguments.front(),0);
+        if (!base || base->address.kind!=AddressKind::Region || base->address.offset_symbol ||
+            base->address.sum_member || !base->address.offset.exact() || base->address.offset.low!=0)
+            return {};
+        const auto id=base->address.region;
+        const auto at=state.regions.find(id);
+        if (at==state.regions.end()) return {};
+        const auto& region=at->second;
+        if (region.kind!=RegionKind::Resource || !frame.id || region.owner_frame!=frame.id || region.parameter ||
+            region.family.empty() || region.alive!=Liveness::Live || region.nullness!=Nullness::NonNull ||
+            region.read_only || !region.readable || region.native_exposed || region.storage_ended ||
+            region.borrowed_value || region.foreign_consumed || region.initialization_forgotten ||
+            region.parent || region.backing || region.placement_object || region.occupant ||
+            region.declared_bytes || region.discarded_range || region.retired_typed_prefix ||
+            region.class_tail || region.native_opaque || !region.typed_prefix ||
+            !region.objects.empty() || !region.object_regions.empty() || !region.fields.empty() ||
+            !region.ended_objects.empty() || !region.scalar_lifetimes.empty() || !region.retired_prefixes.empty() ||
+            !region.possible_releases.empty() || state.pending_relinquish.contains(id))
+            return {};
+        const auto& prefix=*region.typed_prefix;
+        if (!same_object_type(prefix.type,type) ||
+            !affine_equal(state,prefix.initialized,prefix.count)) return {};
+        for (const auto& [other_id,other]:state.regions)
+            if (other_id!=id && (other.parent==id || other.backing==id)) return {};
+        return id;
+    };
+    std::map<const I*,Id> prefix_stores;
+    std::set<Id> prefix_writes;
+    bool has_nonlocal_call=false;
+
     // A provider can explicitly claim that a void, nonalertable native sleep
     // of one u32 duration performs no callback dispatch and no mutation of
     // Cinnabar-observable state. Merely having scalar ABI arguments is NOT such a claim. Recognize
@@ -2417,14 +2463,18 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
                 if (temporaries.contains(address.index())) {
                     if (is_header || !same_object_type(local_allocations.at(address.index())->operand_type,ins.type)) return false;
                 } else if (write) {
-                    // Only a proved complete integer stack cell may change.
-                    // Unknown addresses and arbitrary external memory writes
-                    // have no such induction.
+                    // A carried stack cell retains its mathematical range.
+                    // A freshly owned initialized prefix instead loses
+                    // element values while keeping exact live extent.
                     auto id=local_cell(address,ins.type);
-                    if (!id || !integer(ins.type)) return false;
-                    auto [at,inserted]=carried.try_emplace(*id,Carried{ins.type,
-                        mathematical_range(state,state.regions.at(*id).cells.at(0).value,builtin(ins.type),pointer_size),{}});
-                    at->second.stores.push_back(&ins);
+                    if (id && integer(ins.type)) {
+                        auto [at,inserted]=carried.try_emplace(*id,Carried{ins.type,
+                            mathematical_range(state,state.regions.at(*id).cells.at(0).value,builtin(ins.type),pointer_size),{}});
+                        at->second.stores.push_back(&ins);
+                    } else if (auto scratch=prefix_cell(address,ins.type)) {
+                        prefix_stores.emplace(&ins,*scratch);
+                        prefix_writes.insert(*scratch);
+                    } else return false;
                 }
                 // Loads from nonlocal addresses are checked, not assumed,
                 // when the actual widened block is interpreted below.
@@ -2438,6 +2488,10 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
                 const auto* linear=linear_summary(*callee);
                 const bool read_only=linear && !linear->writes_external;
                 const bool trusted=primitive!=primitives.end() && primitive->second.kind==Primitive::Kind::Scalar;
+                // Keep the scratch write slice closed to native effects and
+                // to helper-summarized calls other than proven local/read-only
+                // source transitions.
+                if (callee->external || (linear && linear->thread_transition) || (!closed && !read_only)) has_nonlocal_call=true;
                 if (!closed && !read_only && (is_header || (!trusted && !readonly_helper(*callee) &&
                     !native_sleep_observation(*callee)))) return false;
                 for (const auto& p:callee->parameters) if (!scalar(p.type)) return false;
@@ -2453,6 +2507,14 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
     for (auto block:*body) if (!check_block(fn.blocks.at(block.index()),false)) return false;
     if (carried.empty() || carried.size()>8) return false;
     for (auto region:stable_address_cells) if (carried.contains(region)) return false;
+    if (!prefix_writes.empty() && (early || recursive_arithmetic || has_nonlocal_call ||
+        !state.pending_relinquish.empty() || !state.held_mutexes.empty() || !state.pending_mutex_acquires.empty() ||
+        std::any_of(carried.begin(),carried.end(),[&](const auto& cell){
+            const auto& region=state.regions.at(cell.first);
+            return region.owner_frame!=frame.id || region.storage_frame!=frame.id;
+        }) || std::any_of(body->begin(),body->end(),[&](Block block){
+            return fn.blocks.at(block.index()).terminator.kind!=Term::Kind::Branch;
+        }))) return false;
     if (recursive_arithmetic) {
         // A recursive invocation with a symbolic caller-owned integer can
         // otherwise multiply one outcome per arithmetic loop iteration at
@@ -2495,6 +2557,16 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
                 if (auto found=state.symbols.find(symbol);found!=state.symbols.end()) stable(found->second);
             for (const auto& [id,region]:state.regions) if (region.kind==RegionKind::Parameter && region.alive==Liveness::Live)
                 for (const auto& [offset,cell]:region.cells) stable(cell.value);
+        }
+        // The loop may already have written any element. Forget precise
+        // scalar values and data-dependent termination evidence at the
+        // invariant header, including the eventual normal loop exit.
+        // Live and initialized extent are already established and survive.
+        for (auto id:prefix_writes) {
+            auto& region=induction.regions.at(id);
+            region.cells.clear();region.symbolic_cells.clear();
+            region.initialized_ranges.clear();
+            region.literal_first_nul.reset();region.terminated_string.reset();
         }
         std::map<Id,Value> entry_values;
         for (const auto& [id,cell]:carried) {
@@ -2579,6 +2651,43 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
                         current=std::move(outcomes.front().state);
                         assign(values,ins.result,std::move(outcomes.front().result));
                     }
+                } else if (auto at=prefix_stores.find(&ins);at!=prefix_stores.end()) {
+                    // Check the actual indexed designation on every
+                    // representative iteration, not the syntactic base or
+                    // a presumed count. This is a write to an already-live,
+                    // already-initialized complete scalar.
+                    const auto address=lookup(values,ins.arguments.front()).address;
+                    const auto width=size(ins.type);
+                    if (address.kind!=AddressKind::Region || address.region!=at->second || address.sum_member ||
+                        !width || *width<=0 || !current.borrowed_native_regions.empty() ||
+                        !current.native_scalar_resources.empty()) return false;
+                    const auto& before=current.regions.at(at->second);
+                    if (before.alive!=Liveness::Live || before.nullness!=Nullness::NonNull ||
+                        before.read_only || before.native_exposed || !before.typed_prefix ||
+                        !same_object_type(before.typed_prefix->type,ins.type) ||
+                        !typed_prefix_covers(current,before,address,*width) ||
+                        !typed_prefix_initialized(current,before,address,*width)) return false;
+                    const auto value=lookup(values,ins.arguments.at(1));
+                    if (!same_object_type(value.type,ins.type) || value.address.kind!=AddressKind::Unknown ||
+                        value.function || value.payload || value.array_elements || value.record_elements) return false;
+                    // Ordinary checked store evaluates alignment, bounds,
+                    // retained-native storage and the exact lifetime
+                    // generation. No memory transfer rule is bypassed.
+                    instruction(fn,ins,current,values);
+                    const auto& original=state.regions.at(at->second);
+                    const auto& after=current.regions.at(at->second);
+                    if (!after.typed_prefix || after.alive!=Liveness::Live ||
+                        after.nullness!=Nullness::NonNull || after.storage_ended || after.discarded_range ||
+                        after.kind!=original.kind || after.owner_frame!=original.owner_frame ||
+                        after.extent!=original.extent || after.extent_symbol!=original.extent_symbol ||
+                        after.alignment!=original.alignment || after.alignment_symbol!=original.alignment_symbol ||
+                        after.native_exposed || after.read_only || !after.readable ||
+                        !current.borrowed_native_regions.empty() ||
+                        after.typed_prefix->generation!=original.typed_prefix->generation ||
+                        !same_object_type(after.typed_prefix->type,original.typed_prefix->type) ||
+                        after.typed_prefix->count!=original.typed_prefix->count ||
+                        after.typed_prefix->initialized!=original.typed_prefix->initialized)
+                        return false;
                 } else instruction(fn,ins,current,values);
             }
             return true;
@@ -2620,6 +2729,59 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
                 const auto& a=iteration.values.at(temporary).address;
                 if (a.kind!=AddressKind::Region || induction.regions.at(a.region).alive!=Liveness::Dead ||
                     !induction.regions.at(a.region).storage_ended) return false;
+            }
+            if (!prefix_writes.empty()) {
+                // All writes were either complete local scalar cells or the
+                // checked owned scratch prefix. Verify ownership and range
+                // obligations for every incoming identity survive. A read
+                // may refine an incoming parameter but may not release it.
+                if (induction.pending_relinquish!=state.pending_relinquish ||
+                    !induction.borrowed_native_regions.empty() || !induction.native_scalar_resources.empty() ||
+                    induction.has_children() || induction.child_first_id ||
+                    induction.global_slots!=state.global_slots ||
+                    induction.global_cleanup.size()!=state.global_cleanup.size()) return false;
+                for (const auto& [id,before]:state.regions) {
+                    const auto found=induction.regions.find(id);
+                    if (found==induction.regions.end()) return false;
+                    const auto& after=found->second;
+                    if ((before.alive==Liveness::Live && after.alive!=Liveness::Live) ||
+                        before.owner_frame!=after.owner_frame || before.storage_frame!=after.storage_frame ||
+                        before.backing!=after.backing || before.parent!=after.parent || before.occupant!=after.occupant ||
+                        before.placement_object!=after.placement_object || before.storage_ended!=after.storage_ended ||
+                        before.declared_bytes!=after.declared_bytes || before.discarded_range!=after.discarded_range ||
+                        before.native_exposed!=after.native_exposed || before.borrowed_value!=after.borrowed_value ||
+                        before.foreign_consumed!=after.foreign_consumed || before.failure_storage!=after.failure_storage ||
+                        before.failure_released!=after.failure_released || before.native_synchronous!=after.native_synchronous ||
+                        before.native_inheritable!=after.native_inheritable || before.possible_releases!=after.possible_releases ||
+                        before.objects!=after.objects || before.object_regions!=after.object_regions ||
+                        before.ended_objects!=after.ended_objects || before.scalar_lifetimes!=after.scalar_lifetimes ||
+                        before.retired_typed_prefix!=after.retired_typed_prefix ||
+                        before.retired_prefixes.size()!=after.retired_prefixes.size() ||
+                        before.typed_prefix.has_value()!=after.typed_prefix.has_value() ||
+                        before.class_tail.has_value()!=after.class_tail.has_value() ||
+                        before.native_opaque.has_value()!=after.native_opaque.has_value()) return false;
+                    for (usize index=0;index<before.retired_prefixes.size();++index) {
+                        const auto& a=before.retired_prefixes[index];const auto& b=after.retired_prefixes[index];
+                        if (a.first!=b.first || a.last!=b.last || a.generation!=b.generation) return false;
+                    }
+                    if (before.typed_prefix && (before.typed_prefix->generation!=after.typed_prefix->generation ||
+                        before.typed_prefix->type!=after.typed_prefix->type ||
+                        before.typed_prefix->count!=after.typed_prefix->count ||
+                        before.typed_prefix->initialized!=after.typed_prefix->initialized)) return false;
+                    if (before.class_tail && (before.class_tail->type!=after.class_tail->type ||
+                        before.class_tail->first!=after.class_tail->first || before.class_tail->end!=after.class_tail->end ||
+                        before.class_tail->end_symbol!=after.class_tail->end_symbol ||
+                        before.class_tail->opaque_input!=after.class_tail->opaque_input)) return false;
+                    if (before.native_opaque && (before.native_opaque->domain!=after.native_opaque->domain ||
+                        before.native_opaque->generation!=after.native_opaque->generation ||
+                        before.native_opaque->retained_storage!=after.native_opaque->retained_storage ||
+                        before.native_opaque->retained_handles!=after.native_opaque->retained_handles ||
+                        before.native_opaque->handles_installed!=after.native_opaque->handles_installed)) return false;
+                }
+                for (const auto& [id,region]:induction.regions)
+                    if (!state.regions.contains(id) && region.alive!=Liveness::Dead &&
+                        !(region.kind==RegionKind::Parameter && region.quantified_read_origin &&
+                          !region.owner_frame && !region.has_objects())) return false;
             }
             bool widen=false;
             for (auto& [id,cell]:carried) {
@@ -2664,6 +2826,7 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
             // The quantified read obligation is part of the function's
             // inferred entry contract even though the body snapshot itself
             // is intentionally discarded when we produce the loop exit.
+            if (!prefix_writes.empty()) for (const auto& requirement:induction.requirements) exiting.require(requirement);
             for (const auto& requirement:induction.requirement_origins)
                 exiting.require(requirement.message,requirement.span);
             for (auto& alternative:candidate_exits) {
@@ -2674,7 +2837,9 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
                     alternative.state.require(requirement.message,requirement.span);
                 alternative.state.effects.push_back("verified side exit of inductive loop");
             }
-            exiting.effects.push_back("verified inductive loop with a strictly progressing finite integer bound and checked read-only memory access");
+            exiting.effects.push_back(prefix_writes.empty()?
+                "verified inductive loop with a strictly progressing finite integer bound and checked read-only memory access":
+                "verified finite integer loop with checked stores into initialized owned scalar scratch; element values conservatively forgotten");
             exiting.quantified_read_ok &= induction.quantified_read_ok;
             // Discard speculative body facts; the continuing state is the
             // widened header filtered by its actual exit condition.
