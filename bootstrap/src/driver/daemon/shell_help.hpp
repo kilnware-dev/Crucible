@@ -16,6 +16,7 @@ inline void print_usage(std::ostream& out) {
         "  crucible --batch build <manifest> <target>  Build a target and its prerequisites, then exit.\n"
         "  crucible --batch check <manifest> <target>  Validate source and static proofs without running tests.\n"
         "  crucible --batch test <manifest> <target>   Build if needed and run native tests.\n"
+        "  crucible test-suite [--jobs N]           Compile and run the embedded compiler regression catalog (development builds).\n"
         "  crucible --enable-mcp <manifest>         Expose an MCP workspace endpoint.\n"
         "  crucible --mcp --workspace <identity>    Connect to an existing MCP workspace.\n"
         "  crucible --version                       Show compiler, language and CBI versions.\n"

@@ -49,11 +49,32 @@ and compile-rejection/process-isolation testing are not replaced by this mode.
 
 ## Fast proof regression checks in one native process
 
-Build the existing `crucible_test` executable once, then use:
+Development builds (`BUILD_TESTING=ON` or `CRUCIBLE_BUILD_CONFORMANCE=ON`)
+embed the existing conformance runner directly in the compiler. From the
+bootstrap directory, configure the usual Release preset and build the dedicated
+suite target once:
 
 ```text
-crucible_test --conformance --proof-regressions --jobs 8
+cmake --preset release
+cmake --build --preset release --target CrucibleTestSuite
+..\.build\release\bootstrap\crucible.exe test-suite --jobs 8
 ```
+
+This runs the full embedded catalog: expected successful compilation, native
+runtime exit/output checks and expected diagnostics. On other platforms use
+the corresponding compiler path. Runtime witnesses execute their own isolated
+native artifacts, but compilation and diagnostics run inside this single
+compiler invocation, never in per-case compiler subprocesses. No additional
+compiler/test executable is needed; production builds can omit the catalog.
+
+To run only the proof regression lane:
+
+```text
+crucible test-suite --proof-regressions --jobs 8
+```
+
+The existing `crucible_test --conformance` and standalone
+`crucible_conformance` commands remain available for compatibility.
 
 This selects the source fixtures marked `state-proofs = true` in the embedded
 conformance catalog. Positive fixtures use `check = true`; negative fixtures

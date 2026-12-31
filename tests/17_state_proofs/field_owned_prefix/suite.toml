@@ -35,3 +35,21 @@ source = "field_owned_ownership_debt_survives.cb"
 basis = "implementation"
 state-proofs = true
 reject = { code = "CAT1010" }
+
+[nested_field_owned_constant_fill]
+source = "nested_field_owned_constant_fill.cb"
+basis = "implementation"
+state-proofs = true
+check = true
+
+[nested_field_future_oob]
+source = "nested_field_future_oob.cb"
+basis = "implementation"
+state-proofs = true
+reject = { code = "CAT1010" }
+
+[nested_field_wrong_constant]
+source = "nested_field_wrong_constant.cb"
+basis = "implementation"
+state-proofs = true
+reject = { code = "CAT1010" }

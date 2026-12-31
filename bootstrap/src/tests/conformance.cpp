@@ -446,6 +446,10 @@ bool expected_diagnostic(const Case& test, const driver::CompilationResult& resu
     if (result.status != driver::CompilationStatus::diagnostics_error || result.structured_diagnostics.empty()) return false;
     const auto diagnostics = Json::parse(result.structured_diagnostics);
     const auto& items=diagnostics.at("diagnostics");
+    // Legacy exact-diagnostic cases require forbidden phrases to be absent
+    // from the entire diagnostic result, not only the selected error group.
+    std::string all_messages;
+    for (const auto& item:items) all_messages+=item.value("message",std::string{})+'\n';
     const auto possibilities=test.expected.is_array()?test.expected:Json::array({test.expected});
     for (const auto& spec:possibilities) {
         const auto code=spec.is_string()?spec.get<std::string>():spec.at("code").get<std::string>();
@@ -464,13 +468,14 @@ bool expected_diagnostic(const Case& test, const driver::CompilationResult& resu
             }
             std::string details;
             for (usize n=index+1;n<items.size() && items[n].value("severity", "")!="error";++n)
-                if (items[n].value("severity", "")=="note" || items[n].value("severity", "")=="help")
+                if (items[n].value("code", "")=="CAT3001" &&
+                    (items[n].value("severity", "")=="note" || items[n].value("severity", "")=="help"))
                     details+=items[n].value("message",std::string{})+'\n';
             bool matched=true;
             for (const auto& fragment:spec.value("contains",Json::array()))
                 if (details.find(fragment.get<std::string>())==std::string::npos) matched=false;
             for (const auto& fragment:spec.value("excludes",Json::array()))
-                if (primary.find(fragment.get<std::string>())!=std::string::npos || details.find(fragment.get<std::string>())!=std::string::npos) matched=false;
+                if (all_messages.find(fragment.get<std::string>())!=std::string::npos) matched=false;
             if (matched) return true;
         }
     }
@@ -560,7 +565,7 @@ int run_conformance(int argc, char** argv) {
                     else timeout = static_cast<unsigned>(seconds);
                 }
             } else if (option == "--help") {
-                std::cout << "crucible_conformance (or crucible_test --conformance) [--test ID] [--suite PATH] [--list] [--check-only] [--reject-only] [--state-proofs] [--proof-regressions] [--timeout SECONDS] [--jobs N]\n";
+                std::cout << "crucible test-suite (or crucible_test --conformance, crucible_conformance) [--test ID] [--suite PATH] [--list] [--check-only] [--reject-only] [--state-proofs] [--proof-regressions] [--timeout SECONDS] [--jobs N]\n";
                 return 0;
             } else throw std::runtime_error("unknown conformance option: " + std::string(option));
         }

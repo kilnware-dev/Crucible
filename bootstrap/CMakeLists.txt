@@ -305,6 +305,13 @@ if(BUILD_TESTING OR CRUCIBLE_BUILD_CONFORMANCE)
     add_library(CrucibleConformanceRunner OBJECT src/tests/conformance.cpp)
     add_dependencies(CrucibleConformanceRunner CrucibleTestCatalog)
     crucible_configure_compiler(CrucibleConformanceRunner)
+
+    # Development compiler and the dedicated legacy runner use the same
+    # embedded catalog object and compiler implementation. The ordinary
+    # shipping compiler (both options OFF) has no test data or dependency.
+    target_sources(Crucible PRIVATE $<TARGET_OBJECTS:CrucibleConformanceRunner>)
+    target_compile_definitions(Crucible PRIVATE CRUCIBLE_EMBED_TEST_SUITE)
+    add_custom_target(CrucibleTestSuite DEPENDS Crucible)
 endif()
 
 # Cross-compiled development test distributions may not have a target-host

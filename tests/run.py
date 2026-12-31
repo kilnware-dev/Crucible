@@ -445,7 +445,7 @@ def run_case(compiler, case, work, timeout, shared_libraries=None, batch=False, 
                 end = errors[i + 1].start() if i + 1 < len(errors) else len(diagnostics)
                 notes = re.findall(rb"(?m)^(?:[^\r\n]*?: (?:note|help):|\s*= (?:note|help):)[^\r\n]*", diagnostics[error.end():end])
                 detail = b"\n".join(notes)
-                if all(text.encode() in detail for text in spec.get("contains", [])) and all(text.encode() not in error[3] + detail for text in spec.get("excludes", [])):
+                if all(text.encode() in detail for text in spec.get("contains", [])) and all(text.encode() not in diagnostics for text in spec.get("excludes", [])):
                     return True
             return False
         if not any(matches(spec) for spec in possibilities):

@@ -11,3 +11,15 @@ source = "bounded_runtime_vector_stale_after_growth.cb"
 basis = "implementation"
 state-proofs = true
 reject = { code = "CAT1010", message = "invalidated lifetime" }
+
+[symbolic_capacity_two_nongrowing_pushes]
+source = "symbolic_capacity_two_nongrowing_pushes.cb"
+basis = "implementation"
+state-proofs = true
+check = true
+
+[symbolic_capacity_one_may_grow]
+source = "symbolic_capacity_one_may_grow.cb"
+basis = "implementation"
+state-proofs = true
+reject = { code = "CAT1010", message = "invalidated lifetime" }
