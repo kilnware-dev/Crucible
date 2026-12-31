@@ -518,6 +518,172 @@ void Engine::observe_transfer_count(State& state,const Value& buffer,const Value
     state.effects.push_back("observe output count in checked original native argument and bound it by the request");
 }
 
+void Engine::require_module_loader_isolation(const State& state,SourceSpan span) {
+    // A loader may run foreign initialization/finalization code or resolve
+    // a forwarded export. This trusted boundary does not assert purity.
+    // Accept only when no live checked state can be reached by such code.
+    if (state.has_children() || state.child_first_id || !state.mutexes.empty() ||
+        !state.held_mutexes.empty() || !state.pending_mutex_acquires.empty() ||
+        !state.pending_relinquish.empty() || state.independent_library_globals ||
+        !state.global_cleanup.empty() || !state.abstract_fields.empty() ||
+        !state.abstract_distinct.empty() || !state.borrowed_native_regions.empty() ||
+        std::any_of(state.native_scalar_resources.begin(),state.native_scalar_resources.end(),
+            [](const auto& entry){return entry.second.live;}) ||
+        std::any_of(state.symbols.begin(),state.symbols.end(),[](const auto& entry){return bool(entry.second.function);}) ||
+        std::any_of(program.functions.begin(),program.functions.end(),[](const auto& fn){
+            return !fn.external && fn.exported && (fn.native_extern || !fn.function_abi.empty());
+        }))
+        fail(span,"native module loader requires isolated execution with no outstanding external interference capability");
+    for (const auto& [id,region]:state.regions) {
+        if (region.alive==Liveness::Dead) continue;
+        // A module lease itself is an opaque reference count, and immutable
+        // literal text is not writable Cinnabar state. No other escaped
+        // identity may retain a live proof through a loader transition.
+        if (region.native_module_lease && !region.readable && !region.has_objects() &&
+            !region.declared_bytes && (region.kind==RegionKind::Resource ||
+            (region.kind==RegionKind::Parameter && state.infer_requirements))) continue;
+        if (region.kind==RegionKind::Literal && region.read_only) continue;
+        if (region.native_exposed || region.kind==RegionKind::Global || region.native_opaque)
+            fail(span,"native module loader cannot preserve escaped or global Cinnabar state");
+    }
+}
+
+void Engine::require_module_loader_arguments(const State& state,const Frame& frame,
+    const std::vector<Value>& args,SourceSpan span) {
+    // The explicit loader claim permits only scalar arguments, exact owned
+    // lease tokens, and checked terminated read-only strings. In contrast
+    // to an arbitrary foreign call, those strings are read, not retained.
+    for (const auto& argument:args) {
+        if (!argument.type.pointer_depth && !argument.type.reference_access && scalar(argument.type)) continue;
+        if (argument.type.pointer_depth!=1 || argument.type.reference_access || argument.function)
+            fail(span,"native module loader has an unsupported externally reachable argument");
+        if (argument.address.kind==AddressKind::Region &&
+            state.regions.at(argument.address.region).native_module_lease && argument.symbol &&
+            frame.abstract_resource_requirements.contains(argument.symbol)) continue;
+        if (!argument.type.mutable_pointee() && argument.symbol &&
+            std::any_of(frame.abstract_terminated_reads.begin(),frame.abstract_terminated_reads.end(),
+                [&](const auto& read){return read.first.type==argument.type && read.first.symbol==argument.symbol;})) continue;
+        fail(span,"native module loader pointer must be a checked lease or nonretained terminated input");
+    }
+}
+
+std::vector<Outcome> Engine::abstract_module_call(const Function& helper,State state,Frame& frame,
+    const std::vector<Value>& args,SourceSpan span) {
+    using IN=core::Intrinsic;
+    const auto operation=core::find_intrinsic(identifiers.find(helper.name));
+    if (operation==IN::AbstractRequireModuleIsolation) {
+        if (!args.empty() || frame.abstract_observation || frame.abstract_module_isolated)
+            fail(span,"module loader isolation must be established once before the native observation");
+        require_module_loader_isolation(state,span);
+        if (state.infer_requirements)
+            state.require("native module loader requires isolated execution and no escaped mutable Cinnabar state",span);
+        frame.abstract_module_isolated=true;
+        return single_outcome({std::move(state),{}});
+    }
+    if (!frame.abstract_module_isolated || frame.abstract_module_transition ||
+        args.size()!=(operation==IN::AbstractObserveModuleRelease?2:1))
+        fail(span,"module lease transition requires its prior native loader isolation claim");
+    const auto& handle=args[0];
+    const auto& address=handle.address;
+    if (handle.type.pointer_depth!=1 || handle.type.reference_access || !handle.symbol ||
+        address.kind!=AddressKind::Region || address.sum_member || address.offset_symbol ||
+        !address.offset.exact() || address.offset.low!=0)
+        fail(span,"module lease requires an exact opaque identity");
+    auto& region=state.regions.at(address.region);
+    const auto original=[&] {
+        return std::any_of(frame.abstract_native_arguments.begin(),frame.abstract_native_arguments.end(),
+            [&](const auto& input){return input.type==handle.type && input.symbol==handle.symbol;});
+    };
+    const auto pristine=[&] {
+        return !region.parent && !region.backing && !region.storage_ended && !region.placement_object &&
+            !region.parameter_typed_lifetime && !region.has_objects() && !region.declared_bytes &&
+            !region.foreign_consumed && !region.discarded_range && !region.initialization_forgotten &&
+            !region.quantified_read_origin && !region.terminated_string && !region.borrowed_value &&
+            !region.native_synchronous && !region.native_inheritable && !region.extent_symbol &&
+            region.fields.empty() && region.cells.empty() && region.symbolic_cells.empty() &&
+            region.scalar_lifetimes.empty() && region.object_regions.empty() && region.possible_releases.empty() &&
+            region.initialized_ranges.empty() && !region.initialized_all;
+    };
+    const auto establish=[&] {
+        // A load acquires one logical reference-count lease, not an
+        // allocation or a claim that two successful loads have distinct bits.
+        region.native_module_lease=true;region.family="native_module_lease";
+        region.alive=Liveness::Live;region.nullness=Nullness::NonNull;
+        region.all_ones_address=false;region.object_type=handle.type;
+        region.read_only=true;region.readable=false;region.extent=Interval::constant(0);
+    };
+    if (operation==IN::AbstractAcquireModuleLease) {
+        if (!frame.abstract_observation || frame.abstract_observation->type!=handle.type ||
+            frame.abstract_observation->symbol!=handle.symbol ||
+            frame.abstract_observation->address.region!=address.region ||
+            region.kind!=RegionKind::External || region.owner_frame!=frame.id ||
+            region.alive!=Liveness::Unknown || region.nullness!=Nullness::NonNull ||
+            region.all_ones_address.value_or(false) || !region.requires_explicit_backing ||
+            region.native_module_lease || !pristine())
+            fail(span,"module acquisition requires the actual fresh successful native result");
+        region.kind=RegionKind::Resource;
+        establish();
+        frame.abstract_module_transition=true;
+        state.effects.push_back("acquire one actual native module reference-count lease without backing");
+        return single_outcome({std::move(state),{}});
+    }
+    if (!original()) fail(span,"module lease operation must designate the original native argument");
+    if (operation==IN::AbstractRequireModuleLease) {
+        if (frame.abstract_observation) fail(span,"module lease ownership must precede its observation");
+        if (region.kind==RegionKind::Parameter && region.parameter && state.infer_requirements &&
+            region.family.empty() && region.alive==Liveness::Unknown && region.nullness!=Nullness::Null &&
+            !region.all_ones_address.value_or(false) && !region.native_exposed && pristine()) {
+            state.require(describe_region(state,address.region)+" requires one live owned native module lease",span);
+            establish(); // remains Parameter; the concrete caller must supply the actual lease
+        }
+        const bool real=region.kind==RegionKind::Resource;
+        const bool inferred=region.kind==RegionKind::Parameter && region.parameter && state.infer_requirements;
+        if ((!real && !inferred) || !region.native_module_lease || region.family!="native_module_lease" ||
+            region.object_type!=handle.type || region.alive!=Liveness::Live ||
+            region.nullness!=Nullness::NonNull || !pristine())
+            fail(span,"native module operation requires a live owned module lease");
+        frame.abstract_resource_requirements.insert(handle.symbol);
+        return single_outcome({std::move(state),{}});
+    }
+    if (operation!=IN::AbstractObserveModuleRelease || !frame.abstract_observation ||
+        !frame.abstract_resource_requirements.contains(handle.symbol) ||
+        !region.native_module_lease || region.family!="native_module_lease" ||
+        region.object_type!=handle.type || region.alive!=Liveness::Live ||
+        region.nullness!=Nullness::NonNull || !pristine())
+        fail(span,"module release requires its pre-observation live owned lease");
+    const auto& status=args[1];
+    const auto kind=builtin(status.type);
+    if (status.type!=frame.abstract_observation->type || status.symbol!=frame.abstract_observation->symbol ||
+        !status.symbol || status.type.pointer_depth || status.type.reference_access ||
+        (kind!=K::kw_i32 && kind!=K::kw_u32))
+        fail(span,"module release requires the actual observed 32-bit native success status");
+    // Correlate the actual result with the consumed lease on every path.
+    // Nonzero is success, including negative signed BOOL values. A failed
+    // status does not retire the lease or allow its caller to forget it.
+    const auto observed=state.interval(status);
+    const auto abi=numeric_type_range(status.type);
+    const auto lower=observed.low_known?std::max(observed.low,abi.low):abi.low;
+    const auto upper=observed.high_known?std::min(observed.high,abi.high):abi.high;
+    if (lower>upper) fail(span,"module release status contradicts its native representation");
+    std::vector<Outcome> results;
+    const auto branch=[&](i64 lo,i64 hi,bool success) {
+        lo=std::max(lo,lower);hi=std::min(hi,upper);
+        if (lo>hi) return;
+        auto next=state;
+        next.intervals[status.symbol]={lo,hi};
+        if (success) {
+            invalidate(next,address.region,span);
+            next.effects.push_back("consume one module lease on actual nonzero native release status");
+        } else next.effects.push_back("retain module lease on actual failed native release");
+        results.push_back({std::move(next),{}});
+    };
+    branch(abi.low,-1,true);
+    branch(0,0,false);
+    branch(1,abi.high,true);
+    frame.abstract_module_transition=true;
+    return results;
+}
+
 void Engine::native_opaque_use(State& state,Frame& frame,const Value& handle,const Value* extra,core::Intrinsic operation,SourceSpan span) {
     using IN=core::Intrinsic;
     const auto& address=handle.address;
@@ -1678,6 +1844,7 @@ void Engine::release(State& state, const Primitive& primitive, const std::vector
         pointer.address.offset.low != 0)
         fail(span, "release requires the base address of an owned " + primitive.family + " resource");
     auto& region = state.regions.at(pointer.address.region);
+    if (region.native_module_lease) fail(span,"module leases require their own checked native loader release");
     if (state.inferred_array_subobject(pointer.address.region))
         fail(span,"release requires the original allocation, not an inferred typed array element");
     if (region.nullness == Nullness::Null || region.alive == Liveness::Dead)

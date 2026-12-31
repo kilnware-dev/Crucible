@@ -947,6 +947,8 @@ Value Engine::convert(State& state, const I& ins, const Value& source) {
 
 Value Engine::offset(State& state, const I& ins, const Value& pointer, const Value& index) {
     check_scalar_lifetime(state,pointer,ins.span);
+    if (pointer.address.kind==AddressKind::Region && state.regions.at(pointer.address.region).native_module_lease)
+        fail(ins.span,"native module lease cannot be used for pointer arithmetic");
     if (kind(state,pointer.address)==AddressKind::Sentinel)
         fail(ins.span,"indexing an all-ones native address sentinel has no backing storage");
     if (pointer.address.kind == AddressKind::Null ||

@@ -101,6 +101,7 @@ struct Region {
     std::optional<bool> all_ones_address; // native pointer representation, not a backing or lifetime identity
     bool native_synchronous{}; // proved blocking native I/O capability, never memory backing
     bool native_inheritable{}; // actual native handle capability, not a byte permission
+    bool native_module_lease{}; // distinct loader reference-count lease, never host storage
     std::optional<usize> parameter;
     std::string parameter_path; // semantic path within a root argument, not a byte offset
     bool parameter_typed_lifetime{}; // pointer-range facts alone do not prove a class lifetime
@@ -423,6 +424,8 @@ struct Frame {
     std::vector<std::pair<Value,Value>> abstract_element_reads,abstract_element_writes;
     bool abstract_thread_transition{};
     bool abstract_thread_guarded{}; // actual native result participates in a path guard
+    bool abstract_module_isolated{}; // direct loader claim, rechecked at native observation
+    bool abstract_module_transition{}; // one acquire/release transition per native observation
     std::vector<std::pair<Value,std::optional<AffineBound>>> abstract_terminated_reads,abstract_terminated_writes;
     SourceSpan abstract_call_site{};
     std::vector<SourceSpan> abstract_branch_origins;

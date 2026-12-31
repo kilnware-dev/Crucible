@@ -1,3 +1,5 @@
+include "../../lib_error.cb";
+import "../../lib_error.cb";
 import <windows>;
 
 namespace std {
@@ -38,8 +40,10 @@ namespace std {
         return library_open_error::unknown;
     }
 
-    export fn close_library(library_handle handle) {
-        discard win32::FreeLibrary(handle);
+    export fn close_library(library_handle handle) -> void | library_close_error {
+        if (win32::FreeLibrary(handle) == win32::BOOL::FALSE) {
+            return library_close_error((u32)win32::GetLastError());
+        }
     }
 
     export fn library_address(library_handle handle, char* name) -> library_proc {

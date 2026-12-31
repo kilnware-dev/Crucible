@@ -64,6 +64,7 @@ Engine::Json Engine::value_fact(const State& state, const Value& value) const {
         fact["offset"]=interval(value.address.offset);
         fact["extent"]=interval(state.extent(region));
         fact["family"]=region.family;
+        if (region.native_module_lease) fact["moduleLease"]=true;
         fact["declaredByteLifetimes"]=region.declared_bytes;
         fact["extentSymbol"]=region.extent_symbol;
         if (value.address.offset_symbol) fact["offsetSymbol"]=value.address.offset_symbol;
@@ -2704,7 +2705,7 @@ std::optional<Engine::Json> Engine::preservation_region(const State& state, cons
         region.storage_ended,region.placement_object,region.parent,region.sum_generation,
         region.object_type.class_type ? region.object_type.class_type.index()+1 : 0,
         region.object_type.pointer_depth,region.object_type.reference_access,region.object_type.mutable_pointers,
-        region.family,region.read_only,region.readable});
+        region.family,region.read_only,region.readable,region.native_module_lease});
     if (region.kind==RegionKind::Literal && region.read_only) return result;
     const auto* cls=program.find(region.object_type.class_type);
     if (record(region.object_type) || structured_array(region.object_type)) {
@@ -3308,6 +3309,26 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                     point(fn,state,frame,ins,true);
                     continue;
                 }
+                if (core::abstract_module_intrinsic(proof_operation)) {
+                    // This initial loader boundary is lexical: the native
+                    // declaration, not an ordinary or indirect helper, makes
+                    // the explicit effect claim and observes its own result.
+                    if (!fn.abstract_contract || !fn.external || !ins.boolean)
+                        fail(ins.span,"module lease effects require a direct abstract native contract");
+                    auto outcomes=abstract_module_call(*callee,std::move(state),frame,args,ins.span);
+                    if (outcomes.empty()) goto next_path;
+                    if (outcomes.size()==1 && !outcomes.front().terminated) {
+                        state=std::move(outcomes.front().state);
+                        assign(frame,ins.result,std::move(outcomes.front().result));
+                        point(fn,state,frame,ins,true);
+                        continue;
+                    }
+                    for (auto at=outcomes.rbegin();at!=outcomes.rend();++at) {
+                        if (at->terminated) pending.emplace_back(std::move(*at));
+                        else pending.emplace_back(Resume{std::move(at->state),frame,block_id,index+1,&ins,std::move(at->result)});
+                    }
+                    goto next_path;
+                }
                 if (core::abstract_thread_intrinsic(proof_operation)) {
                     if (!fn.abstract_contract || !ins.boolean)
                         fail(ins.span,"thread proof operation requires an abstract native contract");
@@ -3603,6 +3624,11 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                         if (args[argument].type != frame.arguments[argument].type ||
                             !compare(state,K::punc_equalequal,args[argument],frame.arguments[argument]).value_or(false))
                             fail(ins.span,"abstract contract observes different arguments than the native call");
+                    if (frame.abstract_module_isolated) {
+                        require_module_loader_isolation(state,ins.span);
+                        require_module_loader_arguments(state,frame,args,ins.span);
+                        state.quantified_read_ok=false;
+                    }
                     expire_native_borrows(state,frame.id,0,ins.span);
                     // Thread creation transfers its original context to a
                     // checked child. Do not mark the creation itself as an
@@ -3615,7 +3641,10 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                                 core::find_intrinsic(identifiers.find(intrinsic->name))==core::Intrinsic::AbstractThreadSpawn;
                         });
                     });
-                    if (!spawn_model) expose_native_arguments(state,args);
+                    // The explicit loader isolation claim permits only
+                    // checked nonretained terminated inputs and opaque module
+                    // lease tokens. It cannot expose new Cinnabar storage.
+                    if (!spawn_model && !frame.abstract_module_isolated) expose_native_arguments(state,args);
                     Value observed;
                     observed.type=fn.return_type;
                     observed.range=numeric_type_range(fn.return_type);

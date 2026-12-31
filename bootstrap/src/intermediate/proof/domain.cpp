@@ -514,6 +514,8 @@ void Engine::access(State& state, const Value& designation, Type type, bool writ
     check_scalar_lifetime(state,designation,span);
     const auto pointer=resolve_designation(state,designation,type);
     if (pointer.address.kind==AddressKind::Region) {
+        if (state.regions.at(pointer.address.region).native_module_lease)
+            fail(span,"native module lease is an ownership token, not Cinnabar storage");
         thread_access(state,pointer.address.region,write,span,false,mode);
         if (state.quantified_read_input(pointer.address.region) && (!state.quantified_read_ok || write))
             fail(span,"quantified input read requires unchanged incoming memory");

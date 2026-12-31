@@ -333,6 +333,16 @@ core::Result<void> ast_lowerer::lower_instance(InstanceRequest::ID request, std:
                     if (operation==I::AbstractAcquireHandle || operation==I::AbstractReleaseHandle || operation==I::AbstractWaitHandle)
                         valid &= parameters[0].type.pointer_depth==1;
                 }
+            } else if (core::abstract_module_intrinsic(operation)) {
+                valid = result==builtin_type(K::kw_void) && !declaration.c_variadic && declaration.failure_types.empty();
+                if (operation==I::AbstractRequireModuleIsolation) valid &= parameters.empty();
+                else {
+                    const bool release=operation==I::AbstractObserveModuleRelease;
+                    valid &= parameters.size()==(release?2:1);
+                    if (valid) valid=parameters[0].type.pointer_depth==1 && !parameters[0].type.reference_access &&
+                        (!release || (!parameters[1].type.pointer_depth && !parameters[1].type.reference_access &&
+                         (builtin_kind(parameters[1].type)==K::kw_i32 || builtin_kind(parameters[1].type)==K::kw_u32)));
+                }
             } else if (core::abstract_proof_intrinsic(operation)) {
                 valid = result == builtin_type(K::kw_void) && !declaration.c_variadic && declaration.failure_types.empty();
                 if (operation==I::AbstractObserveCopy || operation==I::AbstractObserveFill || operation==I::AbstractObserveCompare) {

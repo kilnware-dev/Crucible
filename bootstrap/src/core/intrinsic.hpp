@@ -74,7 +74,11 @@ enum class Intrinsic {
     AcquirePermission,
     AbstractWaitHandle,
     AbstractCurrentThreadId,
-    AbstractObserveNonalertableSleep
+    AbstractObserveNonalertableSleep,
+    AbstractRequireModuleIsolation,
+    AbstractAcquireModuleLease,
+    AbstractRequireModuleLease,
+    AbstractObserveModuleRelease
 };
 
 inline constexpr std::string_view intrinsic_binding = "\"intrinsic\"";
@@ -151,6 +155,10 @@ inline constexpr Intrinsic find_intrinsic(std::string_view name) {
     if (name == "abstract_wait_handle") return Intrinsic::AbstractWaitHandle;
     if (name == "abstract_current_thread_id") return Intrinsic::AbstractCurrentThreadId;
     if (name == "abstract_observe_nonalertable_sleep") return Intrinsic::AbstractObserveNonalertableSleep;
+    if (name == "abstract_require_module_isolation") return Intrinsic::AbstractRequireModuleIsolation;
+    if (name == "abstract_acquire_module_lease") return Intrinsic::AbstractAcquireModuleLease;
+    if (name == "abstract_require_module_lease") return Intrinsic::AbstractRequireModuleLease;
+    if (name == "abstract_observe_module_release") return Intrinsic::AbstractObserveModuleRelease;
     return Intrinsic::None;
 }
 
@@ -169,6 +177,10 @@ inline constexpr bool abstract_address_intrinsic(Intrinsic operation) {
 }
 inline constexpr bool checked_proof_intrinsic(Intrinsic operation) {
     return operation == Intrinsic::AssociateMutex || operation == Intrinsic::AcquirePermission;
+}
+inline constexpr bool abstract_module_intrinsic(Intrinsic operation) {
+    return operation == Intrinsic::AbstractRequireModuleIsolation || operation == Intrinsic::AbstractAcquireModuleLease ||
+        operation == Intrinsic::AbstractRequireModuleLease || operation == Intrinsic::AbstractObserveModuleRelease;
 }
 inline constexpr bool abstract_proof_intrinsic(Intrinsic operation) {
     return operation == Intrinsic::AbstractReadBytes || operation == Intrinsic::AbstractObserveOutput ||
@@ -197,7 +209,7 @@ inline constexpr bool abstract_proof_intrinsic(Intrinsic operation) {
         operation == Intrinsic::AbstractObserveTermination ||
         operation == Intrinsic::AbstractReadTerminatedElements ||
         operation == Intrinsic::AbstractRequireWritableTerminatedElements || operation == Intrinsic::AbstractObserveTerminatedMutation ||
-        abstract_address_intrinsic(operation) ||
+        abstract_address_intrinsic(operation) || abstract_module_intrinsic(operation) ||
         operation == Intrinsic::AbstractCurrentThreadId || operation == Intrinsic::AbstractObserveNonalertableSleep;
 }
 

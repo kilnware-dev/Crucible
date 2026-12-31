@@ -242,6 +242,9 @@ private:
     void widen_mutex_region(State&,Id,SourceSpan);
     void abstract_address_sync(const Function&,State&,Frame&,const std::vector<Value>&,SourceSpan);
     std::vector<Outcome> abstract_thread_call(const Function&,State,Frame&,const std::vector<Value>&,SourceSpan);
+    void require_module_loader_isolation(const State&,SourceSpan);
+    void require_module_loader_arguments(const State&,const Frame&,const std::vector<Value>&,SourceSpan);
+    std::vector<Outcome> abstract_module_call(const Function&,State,Frame&,const std::vector<Value>&,SourceSpan);
     void release(State&, const Primitive&, const std::vector<Value>&, SourceSpan);
 };
 
