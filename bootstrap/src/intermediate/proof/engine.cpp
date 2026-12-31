@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <charconv>
+#include <limits>
 #include <stdexcept>
 #include <variant>
 #include <magic_enum/magic_enum.hpp>
@@ -3013,6 +3014,58 @@ void Engine::check_preservation(State& after, const PreservationSnapshot& before
     after.effects.push_back("shared harness test restores precise incoming values and lifetime identities");
 }
 
+namespace {
+// Lifetime events are immutable within one execute call, including calls
+// interpreting a synthetic checked-record program. Preserve the authored
+// vector order at equal positions; an event is never omitted or moved across
+// the independent lifetime-end and transition phases.
+template<class Event>
+class LifetimeEventIndex {
+    using Position=std::pair<usize,usize>;
+    const std::vector<Event>& source;
+    std::vector<const Event*> ordered;
+
+    static Position position(const Event& event) {
+        return {event.block?event.block.index():std::numeric_limits<usize>::max(),event.before_instruction};
+    }
+    const Event& event_at(usize index) const {
+        return ordered.empty()?source[index]:*ordered[index];
+    }
+public:
+    explicit LifetimeEventIndex(const std::vector<Event>& events):source(events) {
+        // Most generated functions have few or already ordered events. No
+        // allocation or copy is needed in that case.
+        if (std::is_sorted(source.begin(),source.end(),[](const Event& a,const Event& b) {
+            return position(a)<position(b);
+        })) return;
+        ordered.reserve(source.size());
+        for (const auto& event:source) ordered.push_back(&event);
+        std::sort(ordered.begin(),ordered.end(),[](const Event* a,const Event* b) {
+            const auto left=position(*a),right=position(*b);
+            // Both pointers designate elements of the same source vector.
+            return left==right?a<b:left<right;
+        });
+    }
+
+    usize first(Function::BasicBlock::ID block,usize before) const {
+        const Position key{block.index(),before};
+        usize low=0,high=source.size();
+        while (low<high) {
+            const auto middle=low+(high-low)/2;
+            if (position(event_at(middle))<key) low=middle+1;
+            else high=middle;
+        }
+        return low;
+    }
+
+    const Event* match(usize cursor,Function::BasicBlock::ID block,usize before) const {
+        if (cursor==source.size()) return nullptr;
+        const auto& event=event_at(cursor);
+        return event.block==block && event.before_instruction==before?&event:nullptr;
+    }
+};
+}
+
 std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame frame, Function::BasicBlock::ID block_id, usize begin) {
     // Explore intra-function alternatives depth first on an explicit work
     // list. Branches and multi-result calls are not C++ recursion: thousands
@@ -3028,6 +3081,8 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
     };
     std::vector<std::variant<Resume,Outcome>> pending;
     std::vector<Outcome> completed;
+    const LifetimeEventIndex lifetime_ends(fn.lifetime_ends);
+    const LifetimeEventIndex lifetime_transitions(fn.lifetime_transitions);
     for (;;) {
         { // End the current path scope before resuming another one.
         budget(fn.span);
@@ -3042,7 +3097,7 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
             const bool recursive_arithmetic=visits==1 && fn.blocks.at(block_id.index()).terminator.kind==Term::Kind::ConditionalBranch && !active_invocations.empty() &&
                 active_invocations.back().function==fn.id && active_invocations.back().ranking_parameter.has_value();
             const auto& candidate_header=fn.blocks.at(block_id.index());
-            const bool possible_class_range=[&] {
+            const auto possible_class_range=[&] {
                 if (candidate_header.terminator.kind!=Term::Kind::ConditionalBranch ||
                     !candidate_header.terminator.target || candidate_header.instructions.empty() ||
                     candidate_header.instructions.back().kind!=I::Kind::Binary ||
@@ -3061,8 +3116,8 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                 }) || std::any_of(fn.lifetime_ends.begin(),fn.lifetime_ends.end(),[&](const auto& event) {
                     return iteration(event.block) && event.kind==Function::LifetimeEnd::Kind::IndirectRelinquish;
                 });
-            }();
-            if ((visits==1 || visits==16 || visits>64) && possible_class_range) {
+            };
+            if ((visits==1 || visits==16 || visits>64) && possible_class_range()) {
                 std::vector<LoopExit> class_exits;
                 if (summarize_class_relocation_loop(fn,state,frame,block_id,class_exits) ||
                     summarize_class_lifetime_loop(fn,state,frame,block_id,class_exits)) {
@@ -3101,10 +3156,15 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
             }
         }
         const auto& block = fn.blocks.at(block_id.index());
+        // Each resumed path starts at its exact IR position. The cursors
+        // advance only through events at the visited instruction; branch
+        // replay and call resumption reconstruct them via lower bound.
+        auto end_cursor=lifetime_ends.first(block_id,begin);
+        auto transition_cursor=lifetime_transitions.first(block_id,begin);
         for (usize index = begin; index <= block.instructions.size(); ++index) {
             budget(fn.span);
-            for (const auto& event : fn.lifetime_ends) {
-                if (event.block != block_id || event.before_instruction != index) continue;
+            for (;const auto* endpoint=lifetime_ends.match(end_cursor,block_id,index);++end_cursor) {
+                const auto& event=*endpoint;
                 using End=Function::LifetimeEnd::Kind;
                 const auto span=event.span.file?event.span:fn.span;
                 if (!event.address || event.kind==End::Unsupported) fail(span,
@@ -3439,9 +3499,8 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                     end_stack(state,id,span);
                 }
             }
-            for (const auto& event : fn.lifetime_transitions)
-                if (event.block == block_id && event.before_instruction == index)
-                    lifetime_transition(state,frame,event);
+            for (;const auto* transition=lifetime_transitions.match(transition_cursor,block_id,index);++transition_cursor)
+                lifetime_transition(state,frame,*transition);
             if (fn.id==test_entry) for (const auto& event:harness_boundaries)
                 if (event.block==block_id && event.before_instruction==index) {
                     if (event.begin) {
