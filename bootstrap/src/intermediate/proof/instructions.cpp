@@ -664,7 +664,9 @@ void Engine::instruction(const Function& fn, const I& ins, State& state, Frame& 
             fail(ins.span,"global access requires a checked program initialization context");
         if (slot<program.named_storage.size()) {
             const auto& named=program.named_storage[slot];
-            if (named.external || !named.import_library.empty() || !named.native_symbol.empty())
+            const bool source_owned=program.materialized_source_global_slots.contains(slot) &&
+                !named.external && !named.dynamic_import && named.native_symbol.empty() && !named.import_library.empty();
+            if ((named.external || !named.import_library.empty() || !named.native_symbol.empty()) && !source_owned)
                 fail(ins.span,"foreign or imported global needs a verified storage and interference contract");
         }
         auto it=state.global_slots.find(slot);

@@ -17,6 +17,7 @@
 #include "driver/session/semantic_diagnostics.hpp"
 #include "driver/session/semantic_graph.hpp"
 #include "intermediate/proof/state_proof.hpp"
+#include "intermediate/source_global_projection.hpp"
 
 #include <algorithm>
 #include <set>
@@ -255,6 +256,9 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
     const auto builtin_registration_started = std::chrono::steady_clock::now();
     intermediate::Program intermediate_program{interner};
     intermediate_program.state_proofs = project->state_proofs;
+    intermediate_program.materialize_source_globals=project->state_proofs &&
+        requested_target==backend::ArtifactKind::executable && project->native_objects.empty() &&
+        project->foreign_link.empty() && project->foreign_runtime.empty();
     intermediate_program.optimization = project->target.optimization;
     intermediate_program.debug = project->target.debug;
     intermediate_program.target_triple = triple.str();
@@ -469,6 +473,12 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
     report(CompilationStage::semantic_analysis);
     const auto intermediate_started = std::chrono::steady_clock::now();
     intermediate::instantiation::Instantiator instantiator{};
+    // A materialized source slot is internal, but a competing arbitrary
+    // native object/link could still provide the old archive storage name.
+    // Keep that build outside this bounded source-only storage projection.
+    if (!std::all_of(project->native_links.begin(),project->native_links.end(),source_project_link) ||
+        std::any_of(sources.all().begin(),sources.all().end(),[](const auto& file){return file->foreign_source;}))
+        intermediate_program.materialize_source_globals=false;
     intermediate::ast_lowerer lowerer{context, sources, diagnostics, instantiator, intermediate_program};
     instantiator.record_dependencies(retain_semantics);
     intermediate::ast_lowerer::RootFilter retain_root;
@@ -870,6 +880,43 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
                 proof.diagnostics.emplace_back(core::ErrorCode::StateProofFailed,program->functions.at(index).span,
                     "restored native entry reaches a private ABI callback without an independent retained-context proof");
         }
+        // An omitted private default source global must have no reference
+        // from the final retained native graph except its own generated
+        // direct initializer store. Its declaration/initializer are carried
+        // by rich CBI and re-lowered once by the final source consumer.
+        const bool has_source_module=std::any_of(sources.all().begin(),sources.all().end(),[](const auto& file) {
+            return !file->imported_library_source && file->library_owner.empty() && !file->modules.empty();
+        });
+        if (validation_target==backend::ArtifactKind::static_library && has_source_module &&
+            !native_test_target && !proof.cancelled && proof.diagnostics.empty() && project->native_objects.empty() &&
+            std::all_of(project->native_links.begin(),project->native_links.end(),source_project_link) &&
+            std::none_of(sources.all().begin(),sources.all().end(),[](const auto& file){return file->foreign_source;})) {
+            using Kind=intermediate::Function::Instruction::Kind;
+            const std::set<intermediate::Function::ID> startup_ids(program->startup_functions.begin(),program->startup_functions.end());
+            for (usize slot=0;slot<context.globals.size();++slot) {
+                if (!intermediate::source_global_projection_eligible(*program,context,sources,slot,false)) continue;
+                bool valid=true;unsigned initializers=0;
+                for (const auto& function:program->functions) {
+                    if (!function.id || omitted_private_functions.contains(function.id.index())) continue;
+                    for (const auto& block:function.blocks) for (const auto& ins:block.instructions) {
+                        if (ins.kind==Kind::RegisterDestruction && ins.field_index==slot) valid=false;
+                        if (ins.kind!=Kind::GlobalAddress || ins.field_index!=slot) continue;
+                        if (!startup_ids.contains(function.id) || !ins.boolean || !ins.result || ++initializers!=1) {valid=false;continue;}
+                        unsigned stores=0;
+                        for (const auto& use_block:function.blocks) {
+                            if (use_block.terminator.value==ins.result || use_block.terminator.condition==ins.result) valid=false;
+                            for (const auto& use:use_block.instructions) for (usize arg=0;arg<use.arguments.size();++arg)
+                                if (use.arguments[arg]==ins.result) {
+                                    if (use.kind==Kind::Store && arg==0 && use.arguments.size()==2) ++stores;
+                                    else valid=false;
+                                }
+                        }
+                        if (!stores) valid=false;
+                    }
+                }
+                if (valid && initializers==1) program->omitted_source_global_slots.insert(slot);
+            }
+        }
         if (source_interface && !proof.cancelled && proof.diagnostics.empty())
             proof.report="{\"status\":\"deferred_source_interface\","
                 "\"reason\":\"source-only CBI carries no native bodies; executable transitions are verified in the consuming target\","
@@ -1008,6 +1055,27 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
     // body before native emission. A bodyless ordinary declaration retains
     // the original mangled identity only for type bookkeeping; it cannot
     // supply callable native code or be exported by this target's CBI.
+    // Remove exactly the proved-unused default initializer stores and their
+    // storage designations from producer startup. Default scalar/null
+    // initializer values have no side effects; unrelated startup remains.
+    // A backend attempt to access an omitted slot is rejected, not emitted.
+    if (!program->omitted_source_global_slots.empty()) for (auto id:program->startup_functions) {
+        auto& startup=program->functions.at(id.index());
+        using Kind=intermediate::Function::Instruction::Kind;
+        std::set<intermediate::Value::ID> omitted_addresses;
+        for (const auto& block:startup.blocks) for (const auto& ins:block.instructions)
+            if (ins.kind==Kind::GlobalAddress && program->omitted_source_global_slots.contains(ins.field_index))
+                omitted_addresses.insert(ins.result);
+        if (omitted_addresses.empty()) continue;
+        for (auto& block:startup.blocks) std::erase_if(block.instructions,[&](const auto& ins) {
+            return (ins.kind==Kind::GlobalAddress && omitted_addresses.contains(ins.result)) ||
+                (ins.kind==Kind::Store && !ins.arguments.empty() && omitted_addresses.contains(ins.arguments.front()));
+        });
+        // Debug/proof-only indices referred to the pre-projection startup;
+        // proof was already completed, and startup is compiler-generated.
+        startup.debug_bindings.clear();startup.debug_scopes.clear();
+        startup.lifetime_ends.clear();startup.lifetime_transitions.clear();
+    }
     const intermediate::NativeMangler mangler(*program, interner);
     for (auto index : omitted_private_functions) {
         auto& fn = program->functions.at(index);

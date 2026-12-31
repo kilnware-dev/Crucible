@@ -1,4 +1,5 @@
 #include "intermediate/ast_lowerer.hpp"
+#include "intermediate/source_global_projection.hpp"
 #include "intermediate/attribute_value.hpp"
 #include "frontend/ast/decl/variable.hpp"
 #include "frontend/ast/expr/binary.hpp"
@@ -965,6 +966,7 @@ core::Result<void> ast_lowerer::promote_program_storage(FunctionBuild& build, Lo
 core::Result<void> ast_lowerer::lower_global_variables() {
     program.globals.resize(context.globals.size());
     program.named_storage.reserve(context.globals.size());
+    std::set<std::pair<std::string,std::string>> matched_source_globals;
     for (usize index = 0; index < context.globals.size(); ++index) {
         const auto& global = context.globals[index];
         const auto& variable = context.declarations.get<frontend::ast::decl::Variable>(global.declaration);
@@ -982,6 +984,14 @@ core::Result<void> ast_lowerer::lower_global_variables() {
             auto type = resolve_type(variable.type, {}, global.declaration.span);
             if (!type) return std::unexpected(type.error());
             program.globals[index] = *type;
+        }
+        const auto source_identity=std::pair{source.library_owner,std::string(sources.identifier_table().find(global.name))};
+        if (imported && program.source_global_declarations.contains(source_identity)) {
+            if (!matched_source_globals.insert(source_identity).second ||
+                !source_global_projection_eligible(program,context,sources,index,true))
+                return std::unexpected(core::Error{core::ErrorCode::SemanticError,global.declaration.span,
+                    "source-owned global must designate one private explicitly typed default storage object"});
+            if (program.materialize_source_globals) program.materialized_source_global_slots.insert(index);
         }
         if (!native_symbol.empty() && (program.globals[index] == Type{} || program.globals[index].reference_access))
             return std::unexpected(core::Error {core::ErrorCode::SemanticError, global.declaration.span,
@@ -1015,6 +1025,8 @@ core::Result<void> ast_lowerer::lower_global_variables() {
                     "duplicate foreign variable definition"});
         }
     }
+    if (matched_source_globals!=program.source_global_declarations)
+        return std::unexpected(core::Error{core::ErrorCode::SemanticError,{},"source-owned global declaration missing from retained source"});
     if (context.globals.empty()) return {};
     // Reserve all accessor IDs before lowering any initializer: an initializer
     // can refer to an explicitly typed TLS declared elsewhere.
@@ -1048,13 +1060,17 @@ core::Result<void> ast_lowerer::lower_global_variables() {
     std::vector<usize> order;
     for (usize index = 0; index < context.globals.size(); ++index) order.push_back(index);
     std::stable_sort(order.begin(), order.end(), [&](usize left, usize right) {
+        const bool l_source=program.materialized_source_global_slots.contains(left);
+        const bool r_source=program.materialized_source_global_slots.contains(right);
+        if (l_source!=r_source) return l_source; // dependency default storage before own source startup
         const auto l = context.globals[left].declaration.span;
         const auto r = context.globals[right].declaration.span;
         return l.file == r.file ? l.offset < r.offset : l.file.index() < r.file.index();
     });
     for (auto index : order) {
         const auto& global = context.globals[index];
-        const bool imported = !program.named_storage[index].import_library.empty();
+        const bool imported = !program.named_storage[index].import_library.empty() &&
+            !program.materialized_source_global_slots.contains(index);
         if (global.external || (imported && program.globals[index] != Type{})) continue;
         startup.function.name = global.name;
         startup.owner_class = {};

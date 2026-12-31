@@ -62,7 +62,12 @@ core::Result<Interface> build(std::string name, backend::ArtifactKind kind, cons
                 context.type_syntax.get(context.types.dependent(id).syntax).qualifier == Token::Kind::kw_auto;
         });
     };
-    bool rich = contract || std::any_of(program.functions.begin(),program.functions.end(),[&](const auto& fn) {
+    for (auto slot:program.omitted_source_global_slots) {
+        if (slot>=program.named_storage.size()) return fail("invalid source-only global declaration");
+        value.source_owned_globals.insert(std::string(sources.identifier_table().find(program.named_storage[slot].name)));
+    }
+    if (!value.source_owned_globals.empty()) value.source_replay_requires_proofs=true;
+    bool rich = contract || !value.source_owned_globals.empty() || std::any_of(program.functions.begin(),program.functions.end(),[&](const auto& fn) {
         return (fn.source_replayed_atomic_fence || fn.source_replayed_caller_requirements) && sources.contains(fn.span.file) && own_source(sources.get(fn.span.file));
     });
     for (const auto& literal : context.literal_functions)

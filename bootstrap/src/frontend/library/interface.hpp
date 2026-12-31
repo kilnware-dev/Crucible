@@ -3,6 +3,7 @@
 #include "frontend/ast/context.hpp"
 #include "frontend/source.hpp"
 #include <map>
+#include <set>
 #include <span>
 
 namespace frontend::library {
@@ -31,6 +32,7 @@ struct Interface {
     std::string link_fingerprint, runtime_fingerprint;
     bool foreign{};
     bool source_replay_requires_proofs{}; // source-only deferred caller obligations may not enter legacy unchecked consumers
+    std::set<std::string> source_owned_globals; // qualified declaration names, producer archive has no corresponding native symbol
     std::vector<std::string> dependencies, native_packages;
     std::vector<Function> functions;
     std::map<std::string, std::vector<usize>> modules;
@@ -54,6 +56,7 @@ Interface decode(std::string_view bytes);
 std::filesystem::path interface_path(const std::filesystem::path& output, std::string_view name);
 std::filesystem::path link_path(const std::filesystem::path& output, backend::ArtifactKind kind);
 std::string artifact_fingerprint(std::string_view contents);
+bool archive_excludes_source_globals(std::string_view archive,const std::set<std::string>& forbidden_symbols);
 std::string file_fingerprint(const std::filesystem::path& file);
 bool valid_library_name(std::string_view name);
 

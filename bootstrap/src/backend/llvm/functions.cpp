@@ -379,6 +379,7 @@ core::Result<void> llvm_lowerer::lower(std::stop_token stop) {
 
     for (usize index = 0; index < program.globals.size(); ++index) {
         if (stop.stop_requested()) return cancelled();
+        if (program.omitted_source_global_slots.contains(index)) {storage.push_back(nullptr);continue;}
         auto* type = lower_type(program.globals[index]);
         if (!type || !type->isSized())
             return std::unexpected(core::Error{core::ErrorCode::SemanticError, {}, "invalid program storage type"});
@@ -404,6 +405,10 @@ core::Result<void> llvm_lowerer::lower(std::stop_token stop) {
                 }
             } else if (imported || exported)
                 symbol = (imported ? named.import_library : program.library_name) + "::storage::" + std::string(identifiers.find(named.name));
+        }
+        if (program.materialized_source_global_slots.contains(index)) {
+            imported=false;exported=false;dynamic=false;
+            symbol="cinnabar.source.storage."+std::to_string(index);
         }
         // The accessor owns TLS initialization and is the cross-module ABI.
         // Never import or export a raw Windows TLS data symbol.
