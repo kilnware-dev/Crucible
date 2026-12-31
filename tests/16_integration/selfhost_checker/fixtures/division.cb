@@ -1,0 +1,14 @@
+fn divide(i32 value) -> i32 { return value / 2; }
+fn main(i32 argc, char** argv) -> i32 {
+    if (divide(-9) != -4) { return 1; }
+    i32 signed_value = -9;
+    signed_value /= 2;
+    if (signed_value != -4) { return 1; }
+    signed_value %= 3;
+    if (signed_value != -1) { return 2; }
+    u32 unsigned_value = 19;
+    u32 quotient = unsigned_value / 3;
+    u32 remainder = unsigned_value % 3;
+    if (quotient != 6 || remainder != 1) { return 3; }
+    return 42;
+}

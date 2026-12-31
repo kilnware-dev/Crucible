@@ -92,6 +92,14 @@ export fn llvm_binary(frontend::token_kind operation, frontend::semantic_type ty
         if (signed_integer) { return "mul nsw"; }
         return "mul";
     }
+    if (operation == frontend::token_kind::punc_slash) {
+        if (signed_integer) { return "sdiv"; }
+        return "udiv";
+    }
+    if (operation == frontend::token_kind::punc_percent) {
+        if (signed_integer) { return "srem"; }
+        return "urem";
+    }
     if (operation == frontend::token_kind::punc_ampersand) { return "and"; }
     if (operation == frontend::token_kind::punc_pipe) { return "or"; }
     if (operation == frontend::token_kind::punc_caret) { return "xor"; }
@@ -120,10 +128,25 @@ export fn llvm_compound(frontend::token_kind operation) -> frontend::token_kind 
     if (operation == frontend::token_kind::punc_plusequal) { return frontend::token_kind::punc_plus; }
     if (operation == frontend::token_kind::punc_minusequal) { return frontend::token_kind::punc_minus; }
     if (operation == frontend::token_kind::punc_starequal) { return frontend::token_kind::punc_star; }
+    if (operation == frontend::token_kind::punc_slashequal) { return frontend::token_kind::punc_slash; }
+    if (operation == frontend::token_kind::punc_percentequal) { return frontend::token_kind::punc_percent; }
     if (operation == frontend::token_kind::punc_ampersandequal) { return frontend::token_kind::punc_ampersand; }
     if (operation == frontend::token_kind::punc_pipeequal) { return frontend::token_kind::punc_pipe; }
     if (operation == frontend::token_kind::punc_caretequal) { return frontend::token_kind::punc_caret; }
     return frontend::token_kind::end_of_file;
+}
+
+// LLVM integer division/remainder are defined for a nonzero divisor,
+// excluding the signed minimum divided by -1. Until the native checker
+// supplies relational proofs, only a folded constant which excludes both
+// hazards is sufficient for emission. No runtime guard is introduced.
+export fn llvm_division(frontend::token_kind operation) -> bool {
+    return operation == frontend::token_kind::punc_slash || operation == frontend::token_kind::punc_percent;
+}
+
+export fn llvm_divisor_safe(frontend::semantic_type type, frontend::semantic_role role, i128 value) -> bool {
+    return role == frontend::semantic_role::folded && value != 0
+        && (!llvm_signed(type) || value != -1);
 }
 
 export fn llvm_logical(frontend::token_kind operation) -> bool {
