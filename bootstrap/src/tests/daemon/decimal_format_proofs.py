@@ -23,6 +23,19 @@ fn main(i32 argc, char** argv) -> i32 {
     return 0;
 }
 """
+append = """include <std>;
+import <std::numbers>;
+import <std::string>;
+import <std::error>;
+fn main(i32 argc, char** argv) -> i32 {
+    std::decimal_text words=std::format(NUMBER);
+    std::string message;
+    @message.append(words.view().data(), words.view().size()) ?? { case void: yield; default: return 0; };
+    if (message.size()==0) { return 1; }
+    return 0;
+}
+"""
+
 invalid = """include <std>;
 import <std::numbers>;
 import <std::string_view>;
@@ -59,6 +72,8 @@ with tempfile.TemporaryDirectory() as directory:
     fixtures = {
         "boundaries": (repo / "tests/15_library/formatting/decimal_text.cb").read_text(encoding="utf-8"),
         "runtime magnitude": symbolic,
+        "runtime native-width append": append.replace("NUMBER", "argc"),
+        "runtime full-width append": append.replace("NUMBER", "((u128)(u64)argc << 96) | (u128)(u64)argc"),
     }
     artifact = root / ".build/checked" / ("app.exe" if sys.platform == "win32" else "app")
     for name, source in fixtures.items():
@@ -72,5 +87,5 @@ with tempfile.TemporaryDirectory() as directory:
     (root / "main.cb").write_text(invalid, encoding="utf-8")
     rejected = subprocess.run([compiler, "--batch", "check", "cinnabar.yaml", "app"],
                               cwd=root, capture_output=True, text=True, timeout=60)
-    assert rejected.returncode != 0 and "access ends at byte 41" in rejected.stdout + rejected.stderr, rejected
+    assert rejected.returncode != 0 and "pointer offset is outside the proven region" in rejected.stdout + rejected.stderr, rejected
 print("PASS proof-enabled full-width decimal values, runtime magnitude and inline array boundary")
