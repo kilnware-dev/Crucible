@@ -675,7 +675,52 @@ std::vector<Outcome> Engine::invoke(const Function& fn, State state, const std::
                     return closed_scalar_function(*helper);
                 });
             });
-        if ((!state.child_first_id && state.has_children() && !thread_model && !address_model && !synchronous_model) ||
+        // Abnormal process termination cannot return to Cinnabar or leave
+        // a child outstanding. Admit precisely the no-argument native
+        // observation followed unconditionally by the literal false cleanup
+        // claim. Do not waive the gate for conditional termination, normal
+        // cleanup, a child callback, or any other observable body action.
+        const bool parent_abnormal_termination=[&] {
+            if (state.child_first_id || !state.has_children() || opaque_model || !fn.external ||
+                !fn.parameters.empty() || !args.empty() || fn.return_type.pointer_depth ||
+                fn.return_type.reference_access || builtin(fn.return_type)!=K::kw_void ||
+                fn.blocks.empty() || !fn.lifetime_ends.empty() || !fn.lifetime_transitions.empty())
+                return false;
+            std::set<usize> seen;
+            auto current=fn.blocks.front().id;
+            bool observed=false;
+            intermediate::Value::ID cleanup_false;
+            while (current && current.index()<fn.blocks.size() && seen.insert(current.index()).second) {
+                const auto& block=fn.blocks.at(current.index());
+                for (const auto& ins:block.instructions) {
+                    if (ins.kind==I::Kind::Boolean && !ins.boolean && ins.result && !cleanup_false &&
+                        !ins.type.pointer_depth && !ins.type.reference_access && builtin(ins.type)==K::kw_bool) {
+                        cleanup_false=ins.result;
+                        continue;
+                    }
+                    if (ins.kind==I::Kind::Call && ins.callee==fn.id && !observed &&
+                        ins.arguments.empty() && !ins.result) {
+                        observed=true;
+                        continue;
+                    }
+                    if (ins.kind==I::Kind::Call && observed && ins.boolean && !ins.result &&
+                        cleanup_false && ins.arguments.size()==1 && ins.arguments[0]==cleanup_false) {
+                        const auto* operation=program.find(ins.callee);
+                        // The executor treats this checked operation as an
+                        // immediately terminating outcome, so no later IR
+                        // instruction or normal return is reachable.
+                        return operation && operation->function_abi==core::intrinsic_binding &&
+                            core::find_intrinsic(identifiers.find(operation->name))==core::Intrinsic::AbstractObserveTermination;
+                    }
+                    return false;
+                }
+                if (block.terminator.kind!=Term::Kind::Branch) return false;
+                current=block.terminator.target;
+            }
+            return false;
+        }();
+        if ((!state.child_first_id && state.has_children() && !thread_model && !address_model && !synchronous_model &&
+                !parent_abnormal_termination) ||
             (state.child_first_id && !child_release && !address_model && !synchronous_model) || (state.independent_library_globals && opaque_model))
             fail(call_span,"abstract foreign contract requires an exclusive calling context");
     }
