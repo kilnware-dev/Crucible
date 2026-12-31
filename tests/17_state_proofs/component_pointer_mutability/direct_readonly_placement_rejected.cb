@@ -1,0 +1,10 @@
+include <clib>; import <clib>;
+fn main(i32 argc,char** argv)->i32 {
+    mut i32* raw=(mut i32*)clib::malloc(#sizeof(i32));
+    if(raw==nullptr) { return 0; }
+    i32* readonly=raw;
+    new i32(42) @ (readonly);
+    discard $raw[0];
+    clib::free(raw);
+    return 0;
+}

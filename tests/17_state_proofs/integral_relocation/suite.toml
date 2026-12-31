@@ -40,7 +40,7 @@ reject = { code = "CAT1010", excludes = ["loop did not converge"], line = 20 }
 source = "readonly_destination_no_family_authority.cb"
 basis = "implementation"
 state-proofs = true
-reject = { code = "CAT1010", message = "loop did not converge", line = 143 }
+reject = { code = "CAT1006", message = "placement construction requires a mutable storage designation", line = 143 }
 
 [retired_source_base_cannot_be_recovered]
 source = "retired_source_base_cannot_be_recovered.cb"
@@ -52,4 +52,4 @@ reject = { code = "CAT1010", message = "invalidated lifetime", line = 145 }
 source = "explicit_readonly_destination_cast_no_family_authority.cb"
 basis = "implementation"
 state-proofs = true
-reject = { code = "CAT1010", message = "loop did not converge", line = 142 }
+reject = { code = "CAT1006", message = "placement construction requires a mutable storage designation", line = 142 }

@@ -101,3 +101,15 @@ source = "dependent_readonly_pointer_reference_rejects_mutation.cb"
 basis = "implementation"
 state-proofs = true
 reject = { code = "CAT1006" }
+
+[direct_readonly_placement_rejected]
+source = "direct_readonly_placement_rejected.cb"
+basis = "implementation"
+state-proofs = true
+reject = { code = "CAT1006", message = "placement construction requires a mutable storage designation", line = 6 }
+
+[readonly_pointer_object_in_mutable_storage]
+source = "readonly_pointer_object_in_mutable_storage.cb"
+basis = "implementation"
+state-proofs = true
+check = true
