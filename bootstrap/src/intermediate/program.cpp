@@ -747,6 +747,14 @@ core::Result<Program> ast_lowerer::lower(std::stop_token stop, const RootFilter&
                 "duplicate abstract memory space"});
         program.abstract_spaces.push_back(space.name);
     }
+    for (const auto& global : context.globals)
+        if (abstract_space_names.contains(global.name.index()))
+            return std::unexpected(core::Error{core::ErrorCode::SemanticError, global.declaration.span,
+                "runtime global conflicts with an abstract memory space"});
+    for (const auto& constant : context.qualified_constants)
+        if (abstract_space_names.contains(constant.name.index()))
+            return std::unexpected(core::Error{core::ErrorCode::SemanticError, constant.span,
+                "constant conflicts with an abstract memory space"});
     // A native model must not disappear through ordinary declaration
     // coalescing or a proof-disabled compilation.
     const auto& contract_declarations = context.declarations.pool<frontend::ast::decl::Function>();

@@ -37,6 +37,18 @@ core::Result<Value::ID> ast_lowerer::lower_binary_expression(FunctionBuild& buil
             std::optional<usize> selected;
             for (;;) {
                 const auto candidate = scope + std::string(spelling);
+                // Ordinary declarations in a nearer lexical scope hide an
+                // enclosing proof-only space; never redirect a native write.
+                const bool runtime_shadow = std::any_of(context.globals.begin(),context.globals.end(),
+                    [&](const auto& global) {
+                        return sources.identifier_table().find(global.name)==candidate &&
+                            frontend::declaration_visible_at(sources,global.declaration.span,global.exported,expression.span,true);
+                    }) || std::any_of(context.qualified_constants.begin(),context.qualified_constants.end(),
+                    [&](const auto& constant) {
+                        return sources.identifier_table().find(constant.name)==candidate &&
+                            frontend::declaration_visible_at(sources,constant.span,constant.exported,expression.span,true);
+                    });
+                if (runtime_shadow) break;
                 for (usize index = 0; index < context.abstract_spaces.size(); ++index) {
                     const auto& space = context.abstract_spaces[index];
                     if (sources.identifier_table().find(space.name) == candidate &&

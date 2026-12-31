@@ -803,6 +803,11 @@ core::Result<std::optional<LValue>> ast_lowerer::lookup_global(FunctionBuild& bu
     scope = separator == std::string::npos ? "" : scope.substr(0, separator + 2);
     for (;;) {
         const auto candidate = scope + spelling;
+        for (const auto& space : context.abstract_spaces)
+            if (names.find(space.name)==candidate &&
+                frontend::declaration_visible_at(sources,space.span,space.exported,span,true))
+                return std::unexpected(core::Error{core::ErrorCode::SemanticError,span,
+                    "abstract memory is not addressable runtime storage"});
         // A nearer meta constant is not storage and hides an outer variable.
         for (const auto& constant : context.qualified_constants)
             if (names.find(constant.name) == candidate &&
