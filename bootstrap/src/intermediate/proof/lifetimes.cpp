@@ -493,7 +493,10 @@ void Engine::lifetime_transition(State& state, Frame& frame, const Function::Lif
             const auto& enclosing=state.regions.at(parent);
             if (enclosing.alive==Liveness::Live && !enclosing.read_only) {
                 const auto occupant=root.occupant?root.occupant:backing;
-                for (const auto& [index,member]:enclosing.fields) if (member==occupant) {slot=index;break;}
+                for (const auto& [index,member]:enclosing.fields) if (member==occupant) {
+            if (slot) fail(event.span,"scalar member placement requires one unique current storage slot");
+            slot=index;
+        }
             }
         }
         const bool available=parent?slot.has_value():(root.kind==RegionKind::Stack && root.storage_frame==frame.id);
@@ -539,7 +542,10 @@ void Engine::lifetime_transition(State& state, Frame& frame, const Function::Lif
         const auto occupant=root.occupant?root.occupant:backing;
         const auto& previous=state.regions.at(occupant);
         std::optional<usize> slot;
-        for (const auto& [index,member]:enclosing.fields) if (member==occupant) {slot=index;break;}
+        for (const auto& [index,member]:enclosing.fields) if (member==occupant) {
+            if (slot) fail(event.span,"scalar member placement requires one unique current storage slot");
+            slot=index;
+        }
         if (!slot || !cls || !record(enclosing.object_type) || cls->result_type || cls->untagged_union ||
             *slot>=cls->fields.size() || cls->fields[*slot].type!=event.type ||
             previous.parent!=parent || previous.object_type!=event.type || previous.alive!=Liveness::Dead ||
@@ -554,14 +560,37 @@ void Engine::lifetime_transition(State& state, Frame& frame, const Function::Lif
                 owner.discarded_range || owner.foreign_consumed || owner.read_only || owner.kind==RegionKind::Parameter ||
                 owner.kind==RegionKind::External)
                 fail(event.span,"scalar member placement requires live writable enclosing storage");
-            if (owner.backing && !owner.parent) {
+            if (owner.parent) {
+                const auto& containing=state.regions.at(owner.parent);
+                const auto* containing_class=program.find(containing.object_type.class_type);
+                std::optional<usize> current_slot;
+                for (const auto& [index,member]:containing.fields) if (member==ancestor) {
+                    if (current_slot) fail(event.span,"scalar member placement requires one unique current enclosing slot");
+                    current_slot=index;
+                }
+                if (!current_slot || !containing_class || !record(containing.object_type) ||
+                    containing_class->result_type || containing_class->untagged_union ||
+                    *current_slot>=containing_class->fields.size() || containing_class->fields[*current_slot].type!=owner.object_type)
+                    fail(event.span,"scalar member placement requires its current enclosing subobject identity");
+            } else if (owner.backing) {
                 const auto& physical=state.regions.at(owner.backing);
-                if (physical.kind==RegionKind::Resource) {
-                    if (physical.alive!=Liveness::Live || physical.nullness!=Nullness::NonNull ||
-                        physical.foreign_consumed || physical.discarded_range || physical.read_only)
+                if (physical.kind==RegionKind::Resource || physical.object_regions.contains(owner.backing_offset)) {
+                    const auto object=physical.object_regions.find(owner.backing_offset);
+                    const auto layout=physical.objects.find(owner.backing_offset);
+                    const auto owner_width=size(owner.object_type),owner_alignment=native_alignment(owner.object_type);
+                    const auto finish=owner_width?add(owner.backing_offset,*owner_width):std::optional<i64>{};
+                    const auto alignment=proved_alignment(state,physical);
+                    if (physical.alive!=Liveness::Live || physical.nullness!=Nullness::NonNull || physical.storage_ended ||
+                        physical.foreign_consumed || physical.discarded_range || physical.read_only ||
+                        object==physical.object_regions.end() || object->second!=ancestor ||
+                        layout==physical.objects.end() || layout->second!=owner.object_type ||
+                        !owner_width || !owner_alignment || *owner_alignment<=0 || owner.backing_offset<0 || !finish ||
+                        !proven_extent_at_least(state,physical,*finish) || !alignment || *alignment<*owner_alignment ||
+                        owner.backing_offset%*owner_alignment!=0)
                         fail(event.span,"scalar member placement requires live writable allocation backing");
                 } else if (physical.storage_ended || physical.foreign_consumed || physical.read_only ||
-                    physical.occupant!=ancestor) fail(event.span,"scalar member placement requires live writable enclosing storage");
+                    physical.occupant!=ancestor || physical.object_type!=owner.object_type)
+                    fail(event.span,"scalar member placement requires live writable enclosing storage");
             }
             ancestor=owner.parent;
         }

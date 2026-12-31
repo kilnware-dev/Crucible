@@ -27,3 +27,15 @@ source = "ended_parent_storage.cb"
 basis = "implementation"
 state-proofs = true
 reject = { code = "CAT1010", message = "live writable enclosing storage", line = 8 }
+
+[allocated_nested_member]
+source = "allocated_nested_member.cb"
+basis = "implementation"
+state-proofs = true
+check = true
+
+[orphaned_member_of_replaced_parent]
+source = "orphaned_member_of_replaced_parent.cb"
+basis = "implementation"
+state-proofs = true
+reject = { code = "CAT1010", message = "live writable enclosing storage", line = 10 }

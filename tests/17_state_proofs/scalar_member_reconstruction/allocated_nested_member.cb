@@ -1,0 +1,17 @@
+include <clib>; import <clib>;
+class Pair { public: i32 left; i32 right; fn Pair(i32 l,i32 r): this.left=l,this.right=r {} }
+class Outer { public: Pair pair; fn Outer(): this.pair=Pair(10,20) {} }
+fn main(i32 argc,char** argv)->i32 {
+    mut void* bytes=clib::malloc(#sizeof(Outer));
+    if(bytes==nullptr) { return 0; }
+    mut Outer* outer=(mut Outer*)bytes;
+    new Outer() @ (outer);
+    mut i32* slot=&outer->pair.left;
+    i32* sibling=&outer->pair.right;
+    discard $outer->pair.left;
+    new i32(77) @ (slot);
+    i32 result=outer->pair.left+*sibling;
+    discard $outer[0];
+    clib::free(bytes);
+    return result;
+}
