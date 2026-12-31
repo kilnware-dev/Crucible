@@ -27,7 +27,13 @@ namespace win32 {
 
     export using desktop_dpi_context = class desktop_dpi_context_t*;
 
-    export extern "system" fn SetThreadDpiAwarenessContext(desktop_dpi_context context) -> desktop_dpi_context;
+    // The DPI awareness context is an OS token, not a dereferenceable
+    // Cinnabar address. This operation changes only the calling thread's
+    // native DPI context; preserve exactly the observed previous token
+    // (or null on failure), with no backing or ownership guarantee.
+    export extern "system" abstract fn SetThreadDpiAwarenessContext(desktop_dpi_context context) -> desktop_dpi_context {
+        return SetThreadDpiAwarenessContext(context);
+    }
     // These queries inspect the window manager's state, not caller storage.
     // An invalid HWND is allowed to fail; no ownership or lifetime of an
     // HWND is inferred from its bit pattern or the returned scalar.
@@ -61,14 +67,39 @@ namespace win32 {
         else { abstract_observe_output<desktop_rect>(rect, true); }
         return status;
     }
-    export extern "system" fn LoadCursorW(HINSTANCE instance, LPCWSTR name) -> HCURSOR;
+    // Only the predefined system arrow cursor is modeled here. Its name
+    // is a MAKEINTRESOURCE ordinal, not a Cinnabar pointer to text, and
+    // the returned shared cursor is not an acquired ownership identity.
+    export extern "system" abstract fn LoadCursorW(HINSTANCE instance, LPCWSTR name) -> HCURSOR {
+        if (instance != nullptr || (usize)name != 32512) {
+            raise "only the predefined system arrow cursor is modeled";
+        }
+        return LoadCursorW(instance, name);
+    }
     export extern "system" fn SetWindowLongPtrW(HWND window, i32 index, ptrdiff value) -> ptrdiff;
     export extern "system" fn GetWindowLongPtrW(HWND window, i32 index) -> ptrdiff;
     // The setter changes the current thread's OS last-error value only.
     // The matching GetLastError observation remains unconstrained.
     export extern "system" abstract fn SetLastError(DWORD error) { SetLastError(error); }
-    export extern "system" fn MsgWaitForMultipleObjectsEx(u32 count, HANDLE* handles, u32 milliseconds, u32 wake_mask, u32 flags) -> u32;
-    export extern "system" fn PostThreadMessageW(u32 thread, UINT message, WPARAM w_param, LPARAM l_param) -> BOOL;
+    // A finite queue-only wait, without alertable APC execution, does
+    // not dispatch messages or read a caller-provided handle array.
+    export extern "system" abstract fn MsgWaitForMultipleObjectsEx(u32 count, HANDLE* handles, u32 milliseconds, u32 wake_mask, u32 flags) -> u32 {
+        if (count != 0 || handles != nullptr || milliseconds == 0xffffffff ||
+            (flags != 0 && flags != 4)) {
+            raise "only a finite non-alertable queue-only wait is modeled";
+        }
+        return MsgWaitForMultipleObjectsEx(count, handles, milliseconds, wake_mask, flags);
+    }
+    // Posting a payload-free application thread message enqueues an
+    // event without dispatching user code on the sending thread or
+    // transferring a pointer. The receiver's lifetime and synchronization
+    // are not established by this observation.
+    export extern "system" abstract fn PostThreadMessageW(u32 thread, UINT message, WPARAM w_param, LPARAM l_param) -> BOOL {
+        if ((u32)message < 0x8000 || (u32)message > 0xbfff || w_param != 0 || l_param != 0) {
+            raise "only payload-free application thread messages are modeled";
+        }
+        return PostThreadMessageW(thread, message, w_param, l_param);
+    }
     export extern "system" abstract fn GetKeyState(i32 key) -> i16 {
         return GetKeyState(key);
     }
@@ -81,7 +112,11 @@ namespace win32 {
         else { abstract_observe_output<POINT>(point, true); }
         return status;
     }
-    export extern "system" fn GetCapture() -> HWND;
+    // Observe the current captured native handle, without assuming
+    // ownership or that the association will remain valid.
+    export extern "system" abstract fn GetCapture() -> HWND {
+        return GetCapture();
+    }
     export extern "system" fn SetCapture(HWND window) -> HWND;
     export extern "system" fn ReleaseCapture() -> BOOL;
 }
