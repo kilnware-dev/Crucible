@@ -414,6 +414,8 @@ core::Result<Value::ID> ast_lowerer::lower_expression_raw(FunctionBuild& build, 
             return loaded;
         }
     }
+    if (expression.kind == member_kind && build.function.abstract_contract)
+        return lower_abstract_field(build, expression);
     if (expression.kind == member_kind || expression.kind == subscript_kind) {
         auto lvalue = lower_lvalue(build, expression, {}, expression.kind == subscript_kind ? &subscript_receiver : nullptr);
         if (!lvalue) {

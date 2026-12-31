@@ -9,6 +9,7 @@
 #include "frontend/ast/expr/conversion.hpp"
 #include "frontend/ast/expr/integer.hpp"
 #include "frontend/ast/expr/reference.hpp"
+#include "frontend/ast/expr/member_access.hpp"
 #include "frontend/ast/expr/initializer_list.hpp"
 #include "frontend/ast/expr/string.hpp"
 #include "frontend/ast/expr/size.hpp"
@@ -21,11 +22,59 @@
 
 namespace intermediate {
 
+core::Result<Value::ID> ast_lowerer::lower_abstract_field(FunctionBuild& build,
+    frontend::ast::Expression::ID member_expression, frontend::ast::Expression::ID assigned) {
+    const auto member = context.expressions.get<frontend::ast::expr::MemberAccess>(member_expression);
+    const auto invalid = [&](std::string message) {
+        return std::unexpected(core::Error{core::ErrorCode::SemanticError, member_expression.span, std::move(message)});
+    };
+    if (!build.function.abstract_contract || member.indirect || member.name_expression.kind)
+        return invalid("abstract fields require direct access within a native abstract contract");
+    auto receiver = lower_expression(build, member.object);
+    if (!receiver) return receiver;
+    if (!*receiver) return invalid("abstract field requires an opaque handle value");
+    const auto type = build.value_types.at(*receiver);
+    if (type.pointer_depth != 1 || type.reference_access)
+        return invalid("abstract field requires an opaque handle value");
+    usize index = 0;
+    for (; index < program.abstract_fields.size(); ++index) {
+        const auto& field = program.abstract_fields[index];
+        if (field.owner == type.class_type && field.name == member.member &&
+            frontend::declaration_visible_at(sources, field.span, field.exported, member_expression.span, true)) break;
+    }
+    if (index == program.abstract_fields.size())
+        return invalid("no visible abstract field for this opaque handle type");
+    const auto field_type = program.abstract_fields[index].type;
+    Function::Instruction effect{};
+    effect.kind = assigned.kind ? Function::Instruction::Kind::AbstractFieldWrite : Function::Instruction::Kind::AbstractFieldRead;
+    effect.type = field_type;
+    effect.operand_type = type;
+    effect.span = member_expression.span;
+    effect.field_index = index;
+    effect.arguments.push_back(*receiver);
+    if (assigned.kind) {
+        auto value = lower_expression(build, assigned, field_type);
+        if (!value) return value;
+        if (!*value || build.value_types.at(*value) != field_type)
+            return invalid("abstract field assignment requires the declared field type");
+        effect.arguments.push_back(*value);
+        append_instruction(build, std::move(effect));
+        return Value::ID{};
+    }
+    effect.result = make_value(build, field_type, member_expression.span);
+    const auto result = effect.result;
+    append_instruction(build, std::move(effect));
+    return result;
+}
+
 core::Result<Value::ID> ast_lowerer::lower_binary_expression(FunctionBuild& build, frontend::ast::Expression::ID expression, Type expected) {
     const auto integer_kind = context.expressions.kind<frontend::ast::expr::Integer>();
     const auto nullptr_kind = context.expressions.kind<frontend::ast::expr::Nullptr>();
     const auto binary = context.expressions.get<frontend::ast::expr::Binary>(expression);
     using K = frontend::Token::Kind;
+    if (build.function.abstract_contract && binary.operation == K::punc_equal &&
+        binary.left.kind == context.expressions.kind<frontend::ast::expr::MemberAccess>())
+        return lower_abstract_field(build, binary.left, binary.right);
     if ((binary.operation == K::punc_plusequal || binary.operation == K::punc_minusequal) &&
         binary.left.kind == context.expressions.kind<frontend::ast::expr::Reference>()) {
         const auto name = context.expressions.get<frontend::ast::expr::Reference>(binary.left).name;

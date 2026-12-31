@@ -94,6 +94,14 @@ struct Program {
     };
     std::vector<NamedStorage> named_storage;
     std::vector<IdentifierTable::Symbol> abstract_spaces; // proof-only, never emitted as named storage
+    struct AbstractField {
+        Class::ID owner;
+        IdentifierTable::Symbol name;
+        Type type;
+        SourceSpan span;
+        bool exported{};
+    };
+    std::vector<AbstractField> abstract_fields;
     std::vector<Function::ID> startup_functions;
     std::string library_name;
     std::string optimization{"backend-default"};

@@ -74,9 +74,11 @@ llvm::GlobalVariable* llvm_lowerer::reuse_literal(const intermediate::Function::
 core::Result<llvm::Value*> llvm_lowerer::lower_instruction(const intermediate::Function::Instruction& instruction,
                                                            llvm::IRBuilder<>& builder) {
     if (instruction.kind == intermediate::Function::Instruction::Kind::AbstractMemoryAdd ||
-        instruction.kind == intermediate::Function::Instruction::Kind::AbstractMemoryRemove)
+        instruction.kind == intermediate::Function::Instruction::Kind::AbstractMemoryRemove ||
+        instruction.kind == intermediate::Function::Instruction::Kind::AbstractFieldRead ||
+        instruction.kind == intermediate::Function::Instruction::Kind::AbstractFieldWrite)
         return std::unexpected(core::Error{core::ErrorCode::UnsupportedFeature, instruction.span,
-            "proof-only abstract memory effect reached native lowering"});
+            "proof-only abstract state effect reached native lowering"});
     if (instruction.kind == intermediate::Function::Instruction::Kind::SizeOf ||
         instruction.kind == intermediate::Function::Instruction::Kind::AlignOf) {
         auto* measured = lower_type(instruction.operand_type);
