@@ -21,14 +21,10 @@ namespace win32 {
         fn abstract_observe_transfer_count(pointer_t buffer, u32 requested, mut u32* actual, bool writes_buffer);
     }
 
-    abstract fn require_synchronous_transfer(HANDLE handle, mut u32* actual, mut void* overlapped) {
+    export extern "system" abstract fn ReadFile(HANDLE handle, mut void* buffer, u32 requested, mut u32* actual, mut void* overlapped) -> BOOL {
         if (overlapped != nullptr) { raise "overlapped native I/O is not modeled"; }
         abstract_require_synchronous_handle(handle);
         abstract_require_output_count(actual);
-    }
-
-    export extern "system" abstract fn ReadFile(HANDLE handle, mut void* buffer, u32 requested, mut u32* actual, mut void* overlapped) -> BOOL {
-        require_synchronous_transfer(handle, actual, overlapped);
         abstract_require_writable_bytes(buffer, requested);
         BOOL status = ReadFile(handle, buffer, requested, actual, overlapped);
         // The synchronous output count is initialized even on failure. It
@@ -38,7 +34,9 @@ namespace win32 {
     }
 
     export extern "system" abstract fn WriteFile(HANDLE handle, void* buffer, u32 requested, mut u32* actual, mut void* overlapped) -> BOOL {
-        require_synchronous_transfer(handle, actual, overlapped);
+        if (overlapped != nullptr) { raise "overlapped native I/O is not modeled"; }
+        abstract_require_synchronous_handle(handle);
+        abstract_require_output_count(actual);
         abstract_read_bytes(buffer, requested);
         BOOL status = WriteFile(handle, buffer, requested, actual, overlapped);
         abstract_observe_transfer_count<void*>(buffer, requested, actual, false);
