@@ -1,4 +1,5 @@
 import <std::source_location>;
+import <clib>;
 
 export class assert_failure {}
 
@@ -9,8 +10,6 @@ extern "C" fn __crucible_test_report_failure_v1(char* message, char* file,
     usize line, usize column, char* function_name);
 extern "C" fn printf(char* format, ...) -> discard i32;
 extern "C" fn fflush(void* stream) -> discard i32;
-#["state": {"operation": "terminate"}]
-extern "C" fn abort();
 
 export meta fn assert(bool condition) {
     if (!condition) { #error("assertion failed"); }
@@ -31,7 +30,7 @@ exec fn assert(bool condition, std::source_location location = std::source_locat
         printf("%s:%zu:%zu: assertion failed (%s)\n", location.file_name(),
             location.line(), location.column(), location.function_name());
         fflush(nullptr);
-        abort();
+        clib::abort();
     }
 }
 
