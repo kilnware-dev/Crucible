@@ -297,6 +297,11 @@ void Engine::expose_native_arguments(State& state,const std::vector<Value>& args
         const auto region=[&](auto&& self,Id id)->void {
             if (!id || !seen.insert(id).second || !state.regions.contains(id)) return;
             auto& reached=state.regions.at(id);
+            // Actual automatic-storage exposure is sticky even without the
+            // optional native-borrow domain. Replacing a lexical generation
+            // must never renew an escaped designation at the same address.
+            if (reached.kind==RegionKind::Stack)
+                reached.native_global_publication_blocked=true;
             unknown|=compact_observer(reached);
             self(self,reached.parent);self(self,reached.backing);
             for (const auto& [slot,field]:reached.fields) self(self,field);

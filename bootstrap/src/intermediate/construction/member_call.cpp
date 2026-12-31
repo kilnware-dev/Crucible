@@ -84,6 +84,11 @@ core::Result<Value::ID> ast_lowerer::lower_member_call(FunctionBuild& build,
         receiver_object = receiver_type;
         receiver_object.remove_pointers(receiver_object.pointer_depth);
     }
+    // A receiver is evaluated before arguments. Capture its current lexical
+    // generation even when resolved directly or via an operator fallback.
+    // Construction destinations intentionally retain their owner identity.
+    if (!destination && receiver_argument)
+        receiver_argument = snapshot_owned_local_address(build, receiver_argument, span);
     if (auto completed = complete_class(receiver_object, span); !completed)
         return std::unexpected(completed.error());
     const ClassDefinition* receiver_class = program.find(receiver_type.class_type);
