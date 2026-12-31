@@ -163,6 +163,39 @@ export fn emit_prefix(mut llvm_emitter& state, frontend::syntax_node_id id) -> l
     }
     return state.problem(llvm_emission_error_kind::internal_state, id);
 }
+export fn emit_cast(mut llvm_emitter& state, frontend::syntax_node_id id) -> llvm_value {
+    llvm_operand operand = emit_expression(@state, state.child(id, 1)) ?? llvm_operand;
+    frontend::semantic_type target = state.info(id).type;
+    usize source_width = frontend::integer_width(operand.type);
+    usize target_width = frontend::integer_width(target);
+    if (source_width == 0 || target_width == 0) {
+        return state.problem(llvm_emission_error_kind::internal_state, id);
+    }
+    if (source_width == target_width) {
+        // Equal LLVM integer widths have identical bits; only subsequent
+        // interpretation of those bits changes with source signedness.
+        return llvm_operand(target, operand.register, operand.constant);
+    }
+    std::string_view instruction = "trunc";
+    if (source_width < target_width) {
+        instruction = "zext";
+        if (llvm_signed(operand.type)) { instruction = "sext"; }
+    }
+    llvm_operand result = @state.value(target);
+    @state.text("  ") ?? void;
+    @state.reg(result.register) ?? void;
+    @state.text(" = ") ?? void;
+    @state.text(instruction) ?? void;
+    @state.text(" ") ?? void;
+    @state.type(operand.type) ?? void;
+    @state.text(" ") ?? void;
+    @state.operand(operand) ?? void;
+    @state.text(" to ") ?? void;
+    @state.type(target) ?? void;
+    @state.text("\n") ?? void;
+    return $result;
+}
+
 export fn emit_expression(mut llvm_emitter& state, frontend::syntax_node_id id) -> llvm_value {
     if (!id.valid() || id.value() > state.source->syntax().size() || !state.open) {
         return state.problem(llvm_emission_error_kind::internal_state, id);
@@ -180,6 +213,7 @@ export fn emit_expression(mut llvm_emitter& state, frontend::syntax_node_id id) 
         return emit_expression(@state, state.child(id, 0));
     }
     if (kind == frontend::syntax_kind::call) { return emit_call(@state, id); }
+    if (kind == frontend::syntax_kind::cast) { return emit_cast(@state, id); }
     if (kind == frontend::syntax_kind::prefix) { return emit_prefix(@state, id); }
     if (kind == frontend::syntax_kind::binary) {
         frontend::token_kind op = state.operation(id);

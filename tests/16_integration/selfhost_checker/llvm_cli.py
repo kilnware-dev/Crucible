@@ -94,6 +94,7 @@ with tempfile.TemporaryDirectory() as directory:
     for name, opcodes in (
         ("wide_integer", (b"mul nsw i128", b"mul i128", b"sdiv i128", b"udiv i128", b"srem i128", b"urem i128")),
         ("shifts", (b"shl i8", b"ashr i32", b"shl i128", b"lshr i128", b"lshr i8")),
+        ("casts", (b"sext i8", b"zext i8", b"trunc i128")),
     ):
         (root / f"{name}.cb").write_bytes((fixtures / f"{name}.cb").read_bytes())
         result = invoke(f"{name}.cb", "--emit-llvm", cwd=root)
