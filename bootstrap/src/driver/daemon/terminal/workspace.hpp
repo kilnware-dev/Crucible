@@ -20,8 +20,8 @@ struct TerminalWorkspaceLayout {
     std::size_t body, target_rows{}, diagnostics_heading{}, diagnostics_begin{}, diagnostics_rows{};
     std::size_t compact_status_rows{};
 
-    TerminalWorkspaceLayout(std::size_t width, std::size_t height, std::size_t target_count)
-        : frame(width, height), body(height > 4 ? height - 4 : 0) {
+    TerminalWorkspaceLayout(std::size_t width, std::size_t height, std::size_t target_count, bool allow_split = true)
+        : frame(width, height, allow_split), body(height > 4 ? height - 4 : 0) {
         if (frame.split) {
             // Targets are a compact list, not half the inspection space.
             // After reserving the divider, give diagnostics the majority.
@@ -46,6 +46,13 @@ struct TerminalWorkspaceLayout {
         }
     }
 };
+
+inline std::string terminal_tabs(bool help) {
+    // Both positions have a fixed bracket-or-space slot; switching view
+    // changes the marker, never the neighbouring label's column.
+    return std::string(help ? " Workspace " : "[WORKSPACE]") + "  " +
+        (help ? "[HELP]" : " Help ");
+}
 
 inline std::string terminal_duration(std::chrono::milliseconds elapsed) {
     const auto ms = std::max<std::chrono::milliseconds::rep>(0, elapsed.count());

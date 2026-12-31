@@ -16,6 +16,7 @@ enum class TerminalKeyKind {
 struct TerminalKey {
     TerminalKeyKind kind{TerminalKeyKind::ignored};
     std::string text;
+    bool extend_selection{};
 };
 
 class TerminalInput {

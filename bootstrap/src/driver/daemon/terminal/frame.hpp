@@ -80,8 +80,8 @@ struct TerminalFrame {
     std::size_t width, height, left, right;
     bool split;
 
-    TerminalFrame(std::size_t width, std::size_t height)
-        : width(width), height(height), left(width - 2), right(0), split(width >= 64 && height >= 13) {
+    TerminalFrame(std::size_t width, std::size_t height, bool allow_split = true)
+        : width(width), height(height), left(width - 2), right(0), split(allow_split && width >= 64 && height >= 13) {
         if (split) {
             // Source diagnostics need more cells than the status/log pane.
             // Keep at least a balanced split when the overall width is small.
