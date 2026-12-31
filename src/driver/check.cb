@@ -70,6 +70,8 @@ fn semantic_message(frontend::semantic_error_kind value) -> std::string_view {
     if (value == frontend::semantic_error_kind::missing_definition) { return "selected declaration has no visible definition"; }
     if (value == frontend::semantic_error_kind::invalid_contract) { return "invalid native observation in abstract contract"; }
     if (value == frontend::semantic_error_kind::invalid_contract_context) { return "abstract contract rejected this calling context"; }
+    if (value == frontend::semantic_error_kind::invalid_abstract_memory) { return "invalid abstract memory transition"; }
+    if (value == frontend::semantic_error_kind::leaked_abstract_memory) { return "scope exit leaves an owned abstract memory region unreleased"; }
     return "unrecognized semantic error";
 }
 
@@ -167,7 +169,24 @@ fn report_semantic_failure(
         }
         std::print_text(std::err, type_name(failure.actual)) ?? void;
     }
+    if (failure.reason == frontend::semantic_error_kind::invalid_contract_context) {
+        std::print_text(std::err, "; ") ?? void;
+        std::string_view spelling = source.substr(failure.extent.offset, failure.extent.length) ?? std::string_view;
+        std::print_text(std::err, spelling) ?? void;
+    }
     std::println_text(std::err, "") ?? void;
+    if (failure.related.valid() && failure.related_extent.file == failure.extent.file) {
+        if (failure.reason == frontend::semantic_error_kind::invalid_abstract_memory
+            || failure.reason == frontend::semantic_error_kind::leaked_abstract_memory
+            || failure.reason == frontend::semantic_error_kind::invalid_contract_context) {
+            report_source_prefix(path, source, failure.related_extent.offset, failure.related_extent.length, "note") ?? void;
+            if (failure.reason == frontend::semantic_error_kind::invalid_contract_context) {
+                std::println_text(std::err, "contract instantiated here") ?? void;
+            } else {
+                std::println_text(std::err, "abstract memory state established here") ?? void;
+            }
+        }
+    }
 }
 
 fn report_unsupported_semantics(

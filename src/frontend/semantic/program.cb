@@ -56,6 +56,7 @@ namespace frontend {
         semantic_binding_id binding;
         semantic_function_id callee;
         bool completes;
+        usize abstract_effect;
 
         fn node_semantics()
             : this.type = semantic_type::unknown, this.role = semantic_role::unset {}
@@ -152,7 +153,7 @@ namespace frontend {
         not_designation, invalid_condition, unused_value, missing_return_operand,
         reachable_end, invalid_entry, duplicate_definition, invalid_type,
         meta_division_by_zero, no_matching_overload, ambiguous_overload, missing_definition,
-        invalid_contract, invalid_contract_context
+        invalid_contract, invalid_contract_context, invalid_abstract_memory, leaked_abstract_memory
     }
 
     export enum class unsupported_semantics_kind : u08 {
@@ -167,6 +168,7 @@ namespace frontend {
         syntax_node_id node;
         syntax_node_id related;
         source_extent extent;
+        source_extent related_extent;
         semantic_type expected;
         semantic_type actual;
 
@@ -178,10 +180,11 @@ namespace frontend {
             usize length,
             semantic_type expected,
             semantic_type actual,
-            source_file_id file
+            source_file_id file,
+            source_extent related_extent
         ) : this.reason = reason, this.node = node,
             this.related = related, this.extent = source_extent(offset, length, file),
-            this.expected = expected, this.actual = actual {}
+            this.expected = expected, this.actual = actual, this.related_extent = related_extent {}
     }
 
     export class unsupported_semantics {
@@ -286,8 +289,12 @@ namespace frontend {
         fn abstract_space_data(this) -> abstract_space* { return this.abstract_spaces.data(); }
 
         fn add_abstract_effect(mut this, abstract_memory_effect effect) -> void | std::allocation_failure | std::overflow {
-            return @this.abstract_effects.push_back($effect);
+            syntax_node_id statement = effect.statement;
+            @this.abstract_effects.push_back($effect) ?? void;
+            @this.annotations.data()[statement.value() - 1].abstract_effect = this.abstract_effects.size();
         }
+
+        fn abstract_effect_data(this) -> abstract_memory_effect* { return this.abstract_effects.data(); }
 
         fn dependency_head(this, source_file_id file, bool registration) -> usize {
             if (registration) { return this.registration_heads.data()[file.value() - 1]; }

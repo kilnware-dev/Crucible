@@ -46,10 +46,36 @@ with tempfile.TemporaryDirectory() as directory:
     run("--emit-llvm", "abstract_contract.cb", expected=3, stderr=expected_abstract)
     memory_source = (fixtures / "abstract_memory.cb").read_bytes()
     write("abstract_memory.cb", memory_source)
-    expected_memory = diagnostic("abstract_memory.cb", memory_source, 0, len(b"abstract #memory memory;"),
-                                 "unsupported semantics", b"outside native checker subset: abstract contract requires verifier-only lowering")
-    run("--check", "abstract_memory.cb", expected=3, stderr=expected_memory)
-    run("--emit-llvm", "abstract_memory.cb", expected=3, stderr=expected_memory)
+    run("--check", "abstract_memory.cb")
+    emitted_memory = subprocess.run([executable, "--emit-llvm", "abstract_memory.cb"], cwd=root,
+                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30)
+    assert emitted_memory.returncode == 0 and not emitted_memory.stderr
+    assert b"declare ptr @malloc(" in emitted_memory.stdout and b"declare void @free(ptr)" in emitted_memory.stdout
+    assert b"define ptr @malloc" not in emitted_memory.stdout
+    prefix = memory_source[:memory_source.index(b"fn main")]
+    cases = (
+        (b"mut void* ptr = malloc(0); free(ptr); return 42;", 0),
+        (b"free(nullptr); return 42;", 0),
+        (b"mut void* ptr = malloc(1); if (ptr == nullptr) { return 0; } free(ptr); return 42;", 0),
+        (b"mut void* ptr = malloc(1); mut void* alias = ptr; free(ptr); free(alias); return 42;", 1),
+        (b"mut void* ptr = malloc(1); return 42;", 1),
+        (b"mut void* ptr = malloc(1); mut void* second = malloc(2); free(ptr); free(second); return 42;", 0),
+    )
+    for body, expected in cases:
+        write("memory-case.cb", prefix + b"fn main(i32 argc, char** argv) -> i32 { " + body + b" }")
+        outcome = subprocess.run([executable, "--check", "memory-case.cb"], cwd=root, capture_output=True, timeout=30)
+        assert outcome.returncode == expected, (body, outcome)
+    renamed = memory_source.replace(b"malloc", b"acquire_backing").replace(b"free", b"release_backing")
+    write("renamed-memory.cb", renamed)
+    run("--check", "renamed-memory.cb")
+    wrong_space = memory_source.replace(b"abstract #memory memory;", b"abstract #memory memory; abstract #memory other;").replace(b"memory -= ptr;", b"other -= ptr;")
+    write("wrong-space.cb", wrong_space)
+    wrong = subprocess.run([executable, "--check", "wrong-space.cb"], cwd=root, capture_output=True, timeout=30)
+    assert wrong.returncode == 1 and b"invalid abstract memory transition" in wrong.stderr, wrong
+    unguarded = memory_source.replace(b"    if (ptr == nullptr) {\n        return ptr;\n    }\n", b"")
+    write("unguarded-memory.cb", unguarded)
+    unsafe = subprocess.run([executable, "--check", "unguarded-memory.cb"], cwd=root, capture_output=True, timeout=30)
+    assert unsafe.returncode == 1 and b"invalid abstract memory transition" in unsafe.stderr, unsafe
     bad_memory = memory_source.replace(b"{ ptr, size }", b"{ ptr, false }")
     write("bad-memory.cb", bad_memory)
     run("--check", "bad-memory.cb", expected=1,

@@ -156,6 +156,10 @@ export class llvm_emitter {
 
     fn operand(mut this, llvm_operand& value) -> llvm_status {
         if (value.register.valid()) { return @this.reg(value.register); }
+        if (frontend::opaque_pointer_type(value.type)) {
+            if (value.constant == 0) { return @this.text("null"); }
+            return this.problem(llvm_emission_error_kind::internal_state, this.current_node);
+        }
         if (value.type == frontend::semantic_type::argument_vector) {
             return this.problem(llvm_emission_error_kind::internal_state, this.current_node);
         }

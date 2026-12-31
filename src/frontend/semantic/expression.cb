@@ -61,8 +61,8 @@ namespace frontend {
             check_boolean_constant(@state, id, kind == token_kind::kw_true);
             return;
         }
-        if (kind == token_kind::kw_nullptr && state.in_abstract_contract()) {
-            @state.record(id, semantic_type::abstract_null_pointer, semantic_role::value);
+        if (kind == token_kind::kw_nullptr && (state.in_abstract_contract() || state.program->abstract_space_count() != 0)) {
+            @state.record(id, semantic_type::abstract_null_pointer, semantic_role::folded, 0);
             return;
         }
         if (kind == token_kind::number_literal) {
@@ -313,11 +313,14 @@ namespace frontend {
         }
         semantic_type type = state.info(left).type;
         semantic_type right_type = state.info(right).type;
-        if (state.in_abstract_contract() && equality(operation)
-            && (type == semantic_type::abstract_void_pointer || type == semantic_type::abstract_mutable_void_pointer
-                || type == semantic_type::abstract_null_pointer)
-            && (right_type == semantic_type::abstract_void_pointer || right_type == semantic_type::abstract_mutable_void_pointer
-                || right_type == semantic_type::abstract_null_pointer)) {
+        if (equality(operation) && opaque_pointer_type(type) && opaque_pointer_type(right_type)) {
+            if (type == semantic_type::abstract_null_pointer) {
+                @state.require_type(left, right_type) ?? void;
+            } else if (right_type == semantic_type::abstract_null_pointer) {
+                @state.require_type(right, type) ?? void;
+            } else if (type != right_type) {
+                return state.fail(semantic_error_kind::type_mismatch, id, type, right_type);
+            }
             @state.record(id, semantic_type::boolean, semantic_role::value);
             return;
         }

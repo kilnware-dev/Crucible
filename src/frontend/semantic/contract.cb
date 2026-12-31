@@ -36,7 +36,18 @@ namespace frontend {
     class proof_interval {
         i128 low;
         i128 high;
+        usize space;
+        bool live;
+        proof_atom extent;
+        syntax_node_id origin;
+        syntax_node_id invalidation;
         fn proof_interval() : this.low = (i128)i32::min, this.high = (i128)i32::max {}
+        fn proof_interval(semantic_type type) : this.low = (i128)i32::min, this.high = (i128)i32::max {
+            if (opaque_pointer_type(type) || type == semantic_type::abstract_size) {
+                this.low = 0;
+                this.high = (i128)usize::max;
+            }
+        }
     }
 
     class proof_exclusion {
@@ -60,6 +71,7 @@ namespace frontend {
         usize first_binding;
         usize step;
         usize observation;
+        syntax_node_id call_site;
         bool observed;
         bool returned;
         bool caller;
@@ -137,6 +149,7 @@ namespace frontend {
         copy.caller = source.caller;
         copy.observed = source.observed;
         copy.observation = source.observation;
+        copy.call_site = source.call_site;
         copy.returned = source.returned;
         copy.result = source.result;
         for (usize index = 0; index < source.arguments.size(); ++index) {
@@ -253,7 +266,8 @@ namespace frontend {
             }
             if (argument.valid() || instance.observed) { return checker.fail(semantic_error_kind::invalid_contract, node); }
             instance.observed = true;
-            @instance.machine.ranges.push_back(proof_interval()) ?? void;
+            semantic_type type = checker.program->function_data()[instance.function.value() - 1].result;
+            @instance.machine.ranges.push_back(proof_interval(type)) ?? void;
             instance.observation = instance.machine.ranges.size();
             return proof_atom(instance.observation, true);
         }
@@ -294,12 +308,52 @@ namespace frontend {
         return checker.omit(unsupported_semantics_kind::abstract_contract, node);
     }
 
+    fn memory_transition(mut semantic_checker& checker, mut contract_instance& instance,
+        abstract_memory_effect& effect) -> check_status {
+        if (!instance.observed) { return checker.fail(semantic_error_kind::invalid_abstract_memory, effect.statement); }
+        proof_atom pointer = evaluate_contract(@checker, @instance, effect.pointer, 0) ?? proof_atom;
+        if (pointer.exact || pointer.predicate || pointer.identity == 0 || pointer.identity > instance.machine.ranges.size()) {
+            return checker.fail(semantic_error_kind::invalid_abstract_memory, effect.statement);
+        }
+        mut proof_interval& region = @instance.machine.ranges.data()[pointer.identity - 1];
+        // An addition establishes backing for a fresh observed native address,
+        // never for an arbitrary input or an already claimed generation.
+        if (effect.extent.valid()) {
+            if (pointer.identity != instance.observation || region.space != 0
+                || (region.low <= 0 && !excluded_value(instance, pointer.identity, 0))) {
+                return checker.fail(semantic_error_kind::invalid_abstract_memory, effect.statement);
+            }
+            proof_atom extent = evaluate_contract(@checker, @instance, effect.extent, 0) ?? proof_atom;
+            if (extent.predicate || (extent.exact && extent.value < 0)) {
+                return checker.fail(semantic_error_kind::invalid_abstract_memory, effect.statement);
+            }
+            if (!extent.exact && (extent.identity == 0 || extent.identity > instance.machine.ranges.size()
+                || instance.machine.ranges.data()[extent.identity - 1].low < 0)) {
+                return checker.fail(semantic_error_kind::invalid_abstract_memory, effect.statement);
+            }
+            region.space = effect.space;
+            region.live = true;
+            region.extent = extent;
+            region.origin = instance.call_site;
+            return;
+        }
+        if (!region.live || region.space != effect.space) {
+            syntax_node_id origin = region.origin;
+            if (region.invalidation.valid()) { origin = region.invalidation; }
+            return checker.fail(semantic_error_kind::invalid_abstract_memory, effect.statement,
+                semantic_type::unknown, semantic_type::unknown, origin);
+        }
+        region.live = false;
+        region.invalidation = instance.call_site;
+    }
+
     fn execute_contract(mut semantic_checker& checker, mut contract_instance& instance,
         syntax_node_id node, usize depth) -> check_status {
         checker.depth_check(node, depth) ?? void;
         syntax_kind kind = checker.node(node).kind;
         if (kind == syntax_kind::raise_statement) {
-            return checker.fail(semantic_error_kind::invalid_contract_context, node);
+            return checker.fail(semantic_error_kind::invalid_contract_context, node,
+                semantic_type::unknown, semantic_type::unknown, instance.call_site);
         }
         if (kind == syntax_kind::variable) {
             syntax_node_id initializer = checker.child(node, 2);
@@ -326,6 +380,11 @@ namespace frontend {
             return;
         }
         if (kind == syntax_kind::expression_statement || kind == syntax_kind::discard_statement) {
+            syntax_node_id expression = checker.child(node, 0);
+            usize effect_index = checker.info(expression).abstract_effect;
+            if (effect_index != 0) {
+                return memory_transition(@checker, @instance, checker.program->abstract_effect_data()[effect_index - 1]);
+            }
             discard evaluate_contract(@checker, @instance, checker.child(node, 0), depth + 1) ?? proof_atom;
             return;
         }
@@ -340,8 +399,12 @@ namespace frontend {
         syntax_node_id call, proof_machine& machine, std::vector<proof_atom>& arguments) -> contract_outcomes {
         function_semantics& function = checker.program->function_data()[target.value() - 1];
         contract_instance instance(target);
+        instance.call_site = call;
         instance.first_binding = function.first_binding;
         @instance.bindings.resize(function.binding_count) ?? void;
+        if (arguments.size() != function.parameter_count) {
+            return checker.fail(semantic_error_kind::invalid_contract, call);
+        }
         copy_machine(@instance.machine, machine) ?? void;
         for (usize index = 0; index < arguments.size(); ++index) {
             @instance.arguments.push_back(arguments.data()[index]) ?? void;
@@ -408,7 +471,7 @@ namespace frontend {
             if (checker.info(argument).role == semantic_role::folded) {
                 value = proof_atom(checker.info(argument).constant);
             } else {
-                @machine.ranges.push_back(proof_interval()) ?? void;
+                @machine.ranges.push_back(proof_interval(checker.program->parameter_data()[function.first_parameter + index].type)) ?? void;
                 value = proof_atom(machine.ranges.size(), true);
             }
             @arguments.push_back(value) ?? void;
@@ -527,8 +590,17 @@ namespace frontend {
                 bind_caller_result(@checker, @path, step.node, value) ?? void;
                 path.step = step.next;
             }
-            if (!transferred && !path.returned) {
-                return checker.omit(unsupported_semantics_kind::abstract_contract, function.declaration);
+            if (!transferred) {
+                if (!path.returned) {
+                    return checker.omit(unsupported_semantics_kind::abstract_contract, function.declaration);
+                }
+                for (usize index = 0; index < path.machine.ranges.size(); ++index) {
+                    proof_interval& region = path.machine.ranges.data()[index];
+                    if (region.live) {
+                        return checker.fail(semantic_error_kind::leaked_abstract_memory, function.body,
+                            semantic_type::unknown, semantic_type::unknown, region.origin);
+                    }
+                }
             }
         }
     }
@@ -540,6 +612,16 @@ namespace frontend {
             case void: return;
             case unsupported_semantics failure: {
                 if (state.program->abstract_space_count() != 0) { return failure; }
+                for (usize index = 0; index < state.program->function_count(); ++index) {
+                    function_semantics& candidate = state.program->function_data()[index];
+                    if (!candidate.abstract_contract) { continue; }
+                    if (candidate.result != semantic_type::signed_32 && candidate.result != semantic_type::void_value) { return failure; }
+                    for (usize parameter = 0; parameter < candidate.parameter_count; ++parameter) {
+                        if (state.program->parameter_data()[candidate.first_parameter + parameter].type != semantic_type::signed_32) {
+                            return failure;
+                        }
+                    }
+                }
                 yield;
             }
             default failure: return $failure;

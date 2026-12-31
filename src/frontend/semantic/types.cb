@@ -47,7 +47,18 @@ namespace frontend {
         return semantic_type::unknown;
     }
 
+    export fn opaque_pointer_type(semantic_type type) -> bool {
+        return type == semantic_type::abstract_void_pointer || type == semantic_type::abstract_mutable_void_pointer
+            || type == semantic_type::abstract_null_pointer;
+    }
+
+    export fn contract_abi_type(semantic_type type) -> bool {
+        return type == semantic_type::signed_32 || type == semantic_type::abstract_size
+            || type == semantic_type::abstract_void_pointer || type == semantic_type::abstract_mutable_void_pointer;
+    }
+
     export fn integer_width(semantic_type type) -> usize {
+        if (type == semantic_type::abstract_size) { return #sizeof(usize) * 8; }
         if (type == semantic_type::signed_8 || type == semantic_type::unsigned_8) { return 8; }
         if (type == semantic_type::signed_16 || type == semantic_type::unsigned_16) { return 16; }
         if (type == semantic_type::signed_32 || type == semantic_type::unsigned_32) { return 32; }
@@ -67,6 +78,7 @@ namespace frontend {
     }
 
     export fn representable(semantic_type type, i128 value) -> bool {
+        if (type == semantic_type::abstract_size) { return value >= 0 && value <= (i128)usize::max; }
         if (type == semantic_type::signed_8) { return value >= (i128)i08::min && value <= (i128)i08::max; }
         if (type == semantic_type::signed_16) { return value >= (i128)i16::min && value <= (i128)i16::max; }
         if (type == semantic_type::signed_32) { return value >= (i128)i32::min && value <= (i128)i32::max; }

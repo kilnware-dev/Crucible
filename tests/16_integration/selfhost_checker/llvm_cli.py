@@ -56,6 +56,24 @@ with tempfile.TemporaryDirectory() as directory:
     invalid = invoke("invalid-contract.cb", "--emit-llvm", cwd=root)
     assert invalid.returncode == 1 and not invalid.stdout and b"abstract contract rejected this calling context" in invalid.stderr, invalid
 
+    (root / "memory.cb").write_bytes((fixtures / "abstract_memory.cb").read_bytes())
+    memory = invoke("memory.cb", "--emit-llvm", cwd=root)
+    assert memory.returncode == 0 and not memory.stderr, memory
+    assert b"declare ptr @malloc(" in memory.stdout and b"declare void @free(ptr)" in memory.stdout
+    assert b"define ptr @malloc" not in memory.stdout and b"define void @free" not in memory.stdout
+    (root / "memory.ll").write_bytes(memory.stdout)
+    subprocess.run(["llvm-as", "memory.ll", "-o", "memory.bc"], cwd=root, check=True, timeout=30)
+    subprocess.run(["opt", "-passes=verify", "-disable-output", "memory.bc"], cwd=root, check=True, timeout=30)
+    subprocess.run(["llc", "-filetype=obj", "-relocation-model=pic", "memory.bc", "-o", "memory.o"], cwd=root, check=True, timeout=30)
+    subprocess.run([os.environ.get("CC", "cc"), "memory.o", "-o", "memory"], cwd=root, check=True, timeout=30)
+    outcome = subprocess.run([root / "memory"], cwd=root, capture_output=True, timeout=10)
+    assert (outcome.returncode, outcome.stdout, outcome.stderr) == (42, b"", b""), outcome
+    original = (root / "memory.cb").read_bytes()
+    (root / "double-free.cb").write_bytes(original.replace(b"free(ptr);\n    return 42;", b"free(ptr);\n    free(ptr);\n    return 42;"))
+    double_free = invoke("double-free.cb", "--emit-llvm", cwd=root)
+    assert double_free.returncode == 1 and not double_free.stdout and b"invalid abstract memory transition" in double_free.stderr
+    assert b"abstract memory state established here" in double_free.stderr, double_free
+
     # Reopened namespace blocks and out-of-line qualified definitions share
     # stable function IDs; LLVM receives one real definition for each body.
     (root / "namespaces.cb").write_bytes((fixtures / "namespaces.cb").read_bytes())
