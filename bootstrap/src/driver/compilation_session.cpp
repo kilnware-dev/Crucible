@@ -707,10 +707,29 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
             if (!static_body || !source_module || !file.library_owner.empty()) continue;
             if (address_taken.contains(fn.id.index())) continue;
             const bool exposed=fn.exported || frontend::symbol_context(file,fn.span.offset);
+            // The rich-interface writer cannot bind template owners,
+            // deduced mutability instances or nonordinary declarations to
+            // these callable contract formats. Keep their exact source
+            // instead of inferring an unpublished concrete symbol.
+            using SourceFunction=frontend::ast::decl::Function;
+            using SourceClass=frontend::ast::decl::Class;
+            bool callable_declaration=false;
+            if (fn.declaration.kind==context.declarations.kind<SourceFunction>()) {
+                const auto& declaration=context.declarations.pool<SourceFunction>().at(fn.declaration.index.index());
+                const auto& types=context.parameter_lists.at(declaration.parameters.index()).types;
+                const bool deduced=declaration.receiver_deduced || std::any_of(types.begin(),types.end(),[&](auto id) {
+                    return context.types.get(id).kind==frontend::ast::TypeKind::Dependent &&
+                        context.type_syntax.get(context.types.dependent(id).syntax).qualifier==frontend::Token::Kind::kw_auto;
+                });
+                callable_declaration=declaration.kind==SourceFunction::Kind::Ordinary && !deduced &&
+                    context.template_parameter_lists.at(declaration.template_parameters.index()).parameters.empty() &&
+                    (!declaration.owner_class || context.template_parameter_lists.at(context.declarations.pool<SourceClass>().at(
+                        declaration.owner_class.index()).template_parameters.index()).parameters.empty());
+            }
             const bool byte_candidate=std::any_of(fn.parameters.begin(),fn.parameters.end(),[](const auto& parameter) {
                 return parameter.type.pointer_depth || parameter.type.reference_access;
             });
-            if (exposed && (standalone_source_contracts || byte_candidate)) {
+            if (exposed && callable_declaration && (standalone_source_contracts || byte_candidate)) {
                 fn.source_defer_candidate=true;
                 fn.source_standalone_contracts_allowed=standalone_source_contracts;
             } else fn.source_replayed_caller_requirements=true;
