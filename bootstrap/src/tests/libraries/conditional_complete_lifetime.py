@@ -130,10 +130,13 @@ export fn release_if_last(mut Counted* item) {
 with tempfile.TemporaryDirectory(prefix='crucible-conditional-complete-lifetime-') as directory:
     root = Path(directory)
     (root / 'cinnabar.yaml').write_text(manifest, encoding='utf-8')
-    (root / 'producer.cb').write_text('export fn unused() {}', encoding='utf-8')
+    (root / 'producer.cb').write_text(
+        'module producer { include "producer_api.cb"; import "producer_api.cb"; }',
+        encoding='utf-8')
+    (root / 'producer_api.cb').write_text('export fn unused() {}', encoding='utf-8')
     (root / 'app.cb').write_text(main('return 0;'), encoding='utf-8')
     for name, target, source, expected in cases:
-        entry = 'producer.cb' if target == 'producer' else 'app.cb'
+        entry = 'producer_api.cb' if target == 'producer' else 'app.cb'
         (root / entry).write_text(source, encoding='utf-8')
         result = subprocess.run([compiler, '--batch', 'check', 'cinnabar.yaml', target],
                                 cwd=root, capture_output=True, text=True, timeout=60)
