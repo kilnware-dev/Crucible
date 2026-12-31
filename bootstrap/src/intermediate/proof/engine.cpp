@@ -1195,8 +1195,11 @@ bool Engine::exact_nonretaining_utf8_conversion(const Function& fn) const {
         return false;
     const auto exact_value=[&](usize index,K kind){const auto t=fn.parameters[index].type;return !t.pointer_depth && !t.reference_access && builtin(t)==kind;};
     const auto exact_pointer=[&](usize index,K kind,bool writable) {
-        const auto t=fn.parameters[index].type;
-        return t.pointer_depth==1 && !t.reference_access && t.mutable_pointee()==writable && builtin(t)==kind;
+        auto t=fn.parameters[index].type;
+        if (t.pointer_depth!=1 || t.reference_access || t.mutable_pointee()!=writable) return false;
+        // builtin() deliberately returns none for pointer designations.
+        t.remove_pointers();
+        return builtin(t)==kind;
     };
     if (!exact_value(0,K::kw_u32) || !exact_value(1,K::kw_u32) || !exact_pointer(2,K::kw_char,false) ||
         !exact_value(3,K::kw_i32) || !exact_pointer(4,K::kw_wchar,true) || !exact_value(5,K::kw_i32) ||
