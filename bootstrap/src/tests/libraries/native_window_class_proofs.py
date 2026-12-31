@@ -222,6 +222,14 @@ namespace registration_demo {
         description.lpszClassName = name;
         return win32::RegisterClassW(&description);
     }
+    export fn register_and_return_record(win32::HINSTANCE instance, wchar* name) -> win32::WNDCLASSW {
+        win32::WNDCLASSW description;
+        description.lpfnWndProc = &callback;
+        description.hInstance = instance;
+        description.lpszClassName = name;
+        discard win32::RegisterClassW(&description);
+        return $description;
+    }
     export fn callback_address() -> win32::WNDPROC { return &callback; }
     export fn invoke_direct() -> win32::LRESULT {
         return callback(nullptr, (win32::WindowMessage)0, 0, 0);
@@ -257,6 +265,7 @@ with tempfile.TemporaryDirectory(prefix='crucible-window-context-') as directory
         ('private-registration-does-not-invoke-callback', '', None),
         ('direct-invocation-proves-callback', 'discard registration_demo::invoke_direct();', 'CAT1010'),
         ('unclassified-address-still-requires-proof', 'win32::WNDPROC escaped = registration_demo::callback_address();', 'CAT1010'),
+        ('consumed-record-load-still-requires-proof', 'win32::WNDCLASSW escaped = registration_demo::register_and_return_record(instance, L"OtherClass");', 'CAT1010'),
         ('unmodeled-native-dispatch-still-rejected', 'win32::MSG msg; discard win32::PeekMessageW(&msg, nullptr, (win32::UINT)0, (win32::UINT)0, 0);', 'CAT1010'),
     ):
         (root / 'app.cb').write_text(registration_main.replace('BODY', body), encoding='utf-8')

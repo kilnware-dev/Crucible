@@ -6501,6 +6501,14 @@ Verification Engine::run(const std::set<usize>& disconnected_providers,
                     if (use.argument!=0) return trace_reject("record or field nonzero argument escape");
                     if (qualification(ins)) {pending_values.emplace_back(ins.result,is_field);continue;}
                     if (ins.kind==I::Kind::Store && ins.arguments.size()==2) continue;
+                    // Default class construction materializes a designation
+                    // load even when the object remains solely in this local
+                    // storage. The actual checked read is unchanged; only an
+                    // exact whole-record SSA value with no instruction,
+                    // terminator or lifetime consumer cannot publish the
+                    // callback. Any consumed aggregate still rejects.
+                    if (!is_field && ins.kind==I::Kind::Load && ins.arguments.size()==1 &&
+                        ins.type==allocation->operand_type && ins.result && !uses.contains(ins.result.index())) continue;
                     if (!is_field && ins.kind==I::Kind::FieldAddress && ins.arguments.size()==1 &&
                         ins.operand_type==allocation->operand_type) {pending_values.emplace_back(ins.result,true);continue;}
                     if (!is_field && ins.kind==I::Kind::Call && ins.arguments.size()==1) {
