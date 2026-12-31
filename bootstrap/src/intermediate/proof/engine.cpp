@@ -623,15 +623,20 @@ std::vector<Outcome> Engine::invoke(const Function& fn, State state, const std::
                     return instruction.kind==I::Kind::AbstractMemoryAdd;
                 });
             });
-        const bool thread_model=std::any_of(fn.blocks.begin(),fn.blocks.end(),[&](const auto& block) {
-            return std::any_of(block.instructions.begin(),block.instructions.end(),[&](const auto& ins) {
-                if (ins.kind!=I::Kind::Call || !ins.callee) return false;
-                const auto* helper=program.find(ins.callee);
-                return helper && helper->function_abi==core::intrinsic_binding &&
-                    core::abstract_thread_intrinsic(core::find_intrinsic(identifiers.find(helper->name)));
+        const auto contains_operation=[&](auto predicate) {
+            return std::any_of(fn.blocks.begin(),fn.blocks.end(),[&](const auto& block) {
+                return std::any_of(block.instructions.begin(),block.instructions.end(),[&](const auto& ins) {
+                    if (ins.kind!=I::Kind::Call || !ins.callee) return false;
+                    const auto* helper=program.find(ins.callee);
+                    return helper && helper->function_abi==core::intrinsic_binding &&
+                        predicate(core::find_intrinsic(identifiers.find(helper->name)));
+                });
             });
-        });
-        if ((!state.child_first_id && state.has_children() && !thread_model) || (state.child_first_id && !child_release) || (state.independent_library_globals && opaque_model))
+        };
+        const bool address_model=contains_operation(core::abstract_address_intrinsic) && !opaque_model;
+        const bool thread_model=contains_operation(core::abstract_thread_intrinsic);
+        if ((!state.child_first_id && state.has_children() && !thread_model && !address_model) ||
+            (state.child_first_id && !child_release && !address_model) || (state.independent_library_globals && opaque_model))
             fail(call_span,"abstract foreign contract requires an exclusive calling context");
     }
     if (fn.external && !fn.abstract_contract) {
@@ -2572,6 +2577,13 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                 for (usize i=first;i<ins.arguments.size();++i) args.push_back(lookup(frame,ins.arguments[i]));
                 const auto proof_operation=callee->function_abi==core::intrinsic_binding
                     ? core::find_intrinsic(identifiers.find(callee->name)) : core::Intrinsic::None;
+                if (core::abstract_address_intrinsic(proof_operation)) {
+                    if (!fn.abstract_contract || !ins.boolean)
+                        fail(ins.span,"native address synchronization requires an abstract native contract");
+                    abstract_address_sync(*callee,state,frame,args,ins.span);
+                    point(fn,state,frame,ins,true);
+                    continue;
+                }
                 if (core::abstract_thread_intrinsic(proof_operation)) {
                     if (!fn.abstract_contract || !ins.boolean)
                         fail(ins.span,"thread proof operation requires an abstract native contract");

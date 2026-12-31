@@ -48,7 +48,9 @@ enum class Intrinsic {
     AbstractReleaseHandle,
     AbstractReadTerminatedElements,
     AbstractRequireWritableTerminatedElements,
-    AbstractObserveTerminatedMutation
+    AbstractObserveTerminatedMutation,
+    AbstractWaitAddress,
+    AbstractNotifyAddress
 };
 
 inline constexpr std::string_view intrinsic_binding = "\"intrinsic\"";
@@ -99,6 +101,8 @@ inline constexpr Intrinsic find_intrinsic(std::string_view name) {
     if (name == "abstract_read_terminated_elements") return Intrinsic::AbstractReadTerminatedElements;
     if (name == "abstract_require_writable_terminated_elements") return Intrinsic::AbstractRequireWritableTerminatedElements;
     if (name == "abstract_observe_terminated_mutation") return Intrinsic::AbstractObserveTerminatedMutation;
+    if (name == "abstract_wait_address") return Intrinsic::AbstractWaitAddress;
+    if (name == "abstract_notify_address") return Intrinsic::AbstractNotifyAddress;
     return Intrinsic::None;
 }
 
@@ -110,6 +114,9 @@ inline constexpr bool source_location_intrinsic(Intrinsic operation) {
 inline constexpr bool abstract_thread_intrinsic(Intrinsic operation) {
     return operation == Intrinsic::AbstractThreadSpawn || operation == Intrinsic::AbstractThreadJoin ||
         operation == Intrinsic::AbstractThreadClose || operation == Intrinsic::AbstractAcquireHandle || operation == Intrinsic::AbstractReleaseHandle;
+}
+inline constexpr bool abstract_address_intrinsic(Intrinsic operation) {
+    return operation == Intrinsic::AbstractWaitAddress || operation == Intrinsic::AbstractNotifyAddress;
 }
 inline constexpr bool abstract_proof_intrinsic(Intrinsic operation) {
     return operation == Intrinsic::AbstractReadBytes || operation == Intrinsic::AbstractObserveOutput ||
@@ -126,7 +133,8 @@ inline constexpr bool abstract_proof_intrinsic(Intrinsic operation) {
         operation == Intrinsic::AbstractObserveFill || operation == Intrinsic::AbstractObserveCompare ||
         operation == Intrinsic::AbstractObserveTermination ||
         operation == Intrinsic::AbstractReadTerminatedElements ||
-        operation == Intrinsic::AbstractRequireWritableTerminatedElements || operation == Intrinsic::AbstractObserveTerminatedMutation;
+        operation == Intrinsic::AbstractRequireWritableTerminatedElements || operation == Intrinsic::AbstractObserveTerminatedMutation ||
+        abstract_address_intrinsic(operation);
 }
 
 inline constexpr bool source_location_text(Intrinsic operation) {

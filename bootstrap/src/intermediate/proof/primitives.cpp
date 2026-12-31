@@ -1574,6 +1574,51 @@ std::vector<Outcome> Engine::report_test_diagnostic(const Function& fn, State st
     return single_outcome({std::move(state),std::move(result)});
 }
 
+void Engine::abstract_address_sync(const Function& helper,State& state,Frame& frame,
+    const std::vector<Value>& args,SourceSpan span) {
+    const bool wait=core::find_intrinsic(identifiers.find(helper.name))==core::Intrinsic::AbstractWaitAddress;
+    if (frame.abstract_observation || args.size()!=(wait?3:1))
+        fail(span,"native address synchronization requires original inputs before observation");
+    for (const auto& value:args)
+        if (std::none_of(frame.arguments.begin(),frame.arguments.end(),[&](const auto& original) {
+            return value.type==original.type && compare(state,K::punc_equalequal,value,original).value_or(false);
+        })) fail(span,"native address synchronization must designate original native arguments");
+    const auto exact_scalar=[&](Value pointer,AccessMode mode,bool read)->i64 {
+        const auto& address=pointer.address;
+        if (address.kind!=AddressKind::Region || address.sum_member || address.offset_symbol ||
+            !address.offset.exact() || address.offset.low!=0)
+            fail(span,"native address synchronization requires an exact live integral object");
+        const auto& region=state.regions.at(address.region);
+        const auto type=region.object_type;
+        const auto width=size(type);
+        const auto alignment=proved_alignment(state,region);
+        if (!type.class_type || type.pointer_depth || type.reference_access || !scalar(type) ||
+            !integer_width(builtin(type),program.target_layout.pointer_size) ||
+            !width || (*width!=1 && *width!=2 && *width!=4 && *width!=8) || !alignment || *alignment<*width)
+            fail(span,"native address synchronization requires an aligned integral object of 1, 2, 4 or 8 bytes");
+        pointer.type=type;++pointer.type.pointer_depth;
+        access(state,pointer,type,false,span,mode);
+        if (read) (void)load(state,pointer,type,span,mode);
+        return *width;
+    };
+    if (wait) {
+        const auto count=state.interval(args[2]);
+        if (!count.exact() || (count.low!=1 && count.low!=2 && count.low!=4 && count.low!=8))
+            fail(span,"native wait address size must be proved 1, 2, 4 or 8 bytes");
+        const auto target=exact_scalar(args[0],AccessMode::Atomic,true);
+        const auto expected=exact_scalar(args[1],AccessMode::Ordinary,true);
+        if (target!=count.low || expected!=count.low)
+            fail(span,"native wait requires two initialized objects of its actual requested width");
+        // The native API may wake spuriously. No new value, ordering,
+        // lock ownership or actual change fact is established.
+        state.effects.push_back("observe native synchronized wait on an exact live scalar address");
+    } else {
+        // Notification uses the address as a key and does not read bytes.
+        (void)exact_scalar(args[0],AccessMode::Binding,false);
+        state.effects.push_back("notify exact live native address without publishing a value");
+    }
+}
+
 std::vector<Outcome> Engine::abstract_thread_call(const Function& helper,State state,Frame& frame,
     const std::vector<Value>& args,SourceSpan span) {
     if (!frame.abstract_observation || frame.abstract_thread_transition || state.child_first_id)
