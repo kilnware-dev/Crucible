@@ -133,6 +133,31 @@ void Engine::check_generated_sum_payload_destination(State& state,Id source,cons
     if (target==state.regions.end() || target->second.kind!=RegionKind::Stack || target->second.parent || target->second.backing ||
         target->second.owner_frame!=frame || !generated_sum_payload_record(original.object_type))
         fail(span,"generated nested payload relocation needs its actual live construction storage");
+    // Equality of machine addresses alone is not evidence that relocation
+    // preserved the same owned pointer capability. Compare its designation
+    // identity (including every generation witness) and the function target.
+    // Floating representations likewise require copied identity or exact bits,
+    // not numerical comparison (NaNs and signed zeros differ there).
+    const auto copied_scalar=[&](const Value& from,const Value& into) {
+        if (from.type!=into.type) return false;
+        const bool same_symbol=from.symbol && from.symbol==into.symbol;
+        if (from.type.pointer_depth) {
+            const auto& a=from.address;const auto& b=into.address;
+            const bool same_prefix=(!a.prefix_origin && !b.prefix_origin) ||
+                (a.prefix_origin && b.prefix_origin && *a.prefix_origin==*b.prefix_origin);
+            if (from.function!=into.function || a.kind!=b.kind || a.region!=b.region || a.offset!=b.offset ||
+                a.sum_member!=b.sum_member || a.sum_generation!=b.sum_generation || a.offset_symbol!=b.offset_symbol ||
+                a.scalar_lifetime!=b.scalar_lifetime || a.scalar_origin!=b.scalar_origin || !same_prefix) return false;
+            return same_symbol || a.kind==AddressKind::Null ||
+                (a.kind==AddressKind::Region && (a.offset.exact() || a.offset_symbol)) || bool(from.function);
+        }
+        if (same_symbol) return true;
+        if (from.float_bits && into.float_bits) return *from.float_bits==*into.float_bits;
+        if (builtin(from.type)==K::kw_f32 || builtin(from.type)==K::kw_f64) return false;
+        if (from.integer_bits && into.integer_bits) return *from.integer_bits==*into.integer_bits;
+        const auto a=state.interval(from),b=state.interval(into);
+        return a.exact() && b.exact() && a.low==b.low;
+    };
     std::set<Id> sources,targets;
     usize nodes=0;
     const auto verify=[&](auto&& self,Id from,Id into,Type type,usize depth)->void {
@@ -155,7 +180,7 @@ void Engine::check_generated_sum_payload_destination(State& state,Id source,cons
             const auto prior=before.cells.find(0),next=after.cells.find(0);
             if (!before.fields.empty() || !after.fields.empty() || prior==before.cells.end() || next==after.cells.end() ||
                 !same_object_type(prior->second.type,type) || !same_object_type(next->second.type,type) ||
-                !compare(state,K::punc_equalequal,prior->second.value,next->second.value).value_or(false))
+                !copied_scalar(prior->second.value,next->second.value))
                 fail(span,"generated payload relocation destination must contain the actual transferred scalar member value");
             return;
         }
