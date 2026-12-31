@@ -48,6 +48,9 @@ namespace std::desktop {
         // Intrusive owner-thread registry links. No native scalar is ever
         // converted into a pointer to a window_state.
         win32::HWND registered_window;
+        // Native USERDATA stores an opaque nonreused generation, not this
+        // object's pointer representation. The typed registry owns identity.
+        ptrdiff registration_token;
         mut window_state* registry_next;
 
         fn set_framebuffer(mut this, u32 width, u32 height) {

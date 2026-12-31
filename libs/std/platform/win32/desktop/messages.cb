@@ -15,6 +15,7 @@ namespace std::desktop {
     // Native USERDATA is only an additional identity token, never backing.
     thread_local mut window_state* registered_states;
     thread_local mut window_state* pending_state;
+    thread_local mut ptrdiff registration_serial;
 
     fn registered_for(win32::HWND window) -> mut window_state* {
         mut window_state* current = registered_states;
@@ -28,7 +29,7 @@ namespace std::desktop {
     export fn state_for(win32::HWND window) -> mut window_state* {
         mut window_state* current = registered_for(window);
         if (current == nullptr) { return nullptr; }
-        if (win32::GetWindowLongPtrW(window, user_data_index) != (ptrdiff)current) { return nullptr; }
+        if (current->registration_token == 0 || win32::GetWindowLongPtrW(window, user_data_index) != current->registration_token) { return nullptr; }
         return current;
     }
 
@@ -39,7 +40,8 @@ namespace std::desktop {
     }
 
     export fn begin_creation(mut window_state& expected) -> bool {
-        if (pending_state != nullptr || expected.registered_window != nullptr || expected.registry_next != nullptr) {
+        if (pending_state != nullptr || expected.registered_window != nullptr || expected.registry_next != nullptr ||
+            expected.registration_token != 0) {
             return false;
         }
         pending_state = &expected;
@@ -62,6 +64,7 @@ namespace std::desktop {
                 else { previous->registry_next = current->registry_next; }
                 expected.registry_next = nullptr;
                 expected.registered_window = nullptr;
+                expected.registration_token = 0;
                 return true;
             }
             previous = current;
@@ -98,13 +101,19 @@ namespace std::desktop {
         // the matched pointer is the already retained pending identity.
         if (win32::match_desktop_create_parameter<window_state>(opaque_message, @*expected) != expected) { return false; }
         win32::SetLastError((win32::DWORD)0);
-        ptrdiff previous = win32::SetWindowLongPtrW(window, user_data_index, (ptrdiff)expected);
+        // A per-owner-thread monotonic generation prevents a recycled HWND
+        // from matching an old registration just because address bits recur.
+        if (registration_serial == ptrdiff::max) { return false; }
+        ++registration_serial;
+        ptrdiff token = registration_serial;
+        ptrdiff previous = win32::SetWindowLongPtrW(window, user_data_index, token);
         if (previous != 0) {
             discard win32::SetWindowLongPtrW(window, user_data_index, previous);
             return false;
         }
         if ((u32)win32::GetLastError() != 0) { return false; }
         expected->registered_window = window;
+        expected->registration_token = token;
         expected->registry_next = registered_states;
         registered_states = expected;
         return true;
