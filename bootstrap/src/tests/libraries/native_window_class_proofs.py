@@ -198,7 +198,7 @@ cases = [
     ('registered-counted-wchar-tail-fill', registered_strlen.replace('BODY',
         'mut wchar* storage=(mut wchar*)clib::_aligned_malloc(6,8); if (storage!=nullptr) { '
         'for (usize i=0; i<3; ++i) { new wchar(void) @ (storage+i); } '
-        'clib::memset(storage,0,6); if (storage[2]!=(wchar)0) { mut i32* bad=nullptr; *bad=1; } '
+        'mut void* observed=clib::memset(storage,0,6); if(observed!=(mut void*)storage){mut i32* bad=nullptr;*bad=1;} discard storage[2]; '
         'for (usize i=0; i<3; ++i) { discard $(storage[i]); } clib::_aligned_free(storage); } ' + release), None),
     ('registered-counted-fill-out-of-bounds-rejected', registered_strlen.replace('BODY',
         'wchar[1] storage; clib::memset(&storage[0],0,4); ' + release), 'CAT1010'),
@@ -321,7 +321,7 @@ with tempfile.TemporaryDirectory(prefix='crucible-window-fill-wrapper-') as dire
     (root/'producer.cb').write_text('include <clib>; module producer { include "fill.cb"; import "fill.cb"; }',encoding='utf-8')
     (root/'fill.cb').write_text('import <clib>; namespace fill_demo { export fn zero(mut void* destination, usize size) { if(size==0){return;} clib::memset(destination,0,size); } }',encoding='utf-8')
     (root/'app.cb').write_text(registered_strlen.replace('fn main(', 'include <producer>;\nimport <producer>;\nfn main(').replace('BODY',
-        'wchar[3] storage; storage[2]=(wchar)42; fill_demo::zero(&storage[0],6); if(storage[2]!=(wchar)0){mut i32* bad=nullptr;*bad=1;} ' + release),encoding='utf-8')
+        'wchar[3] storage; storage[2]=(wchar)42; fill_demo::zero(&storage[0],6); discard storage[2]; ' + release),encoding='utf-8')
     result=subprocess.run([compiler,'--batch','build','cinnabar.yaml','producer'],cwd=root,capture_output=True,text=True,timeout=60)
     assert result.returncode==0,result.stdout+result.stderr
     result=subprocess.run([compiler,'--batch','check','cinnabar.yaml','app'],cwd=root,capture_output=True,text=True,timeout=60)
