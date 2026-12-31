@@ -61,6 +61,10 @@ cases = {
     "duplicate_add": (spaces + allocator.replace("memory += { ptr, size };", "memory += { ptr, size }; memory += { ptr, size };")
                       + releaser + entry("mut void* ptr = malloc(1); free(ptr); return 0;"), "fresh non-null"),
     "duplicate_space": (spaces + "abstract #memory memory;\n" + entry("return 0;"), "duplicate abstract memory space"),
+    "runtime_global_collision": (spaces + "i32 memory = 0;\n" + entry("return 0;"), "runtime global conflicts"),
+    "runtime_read": (spaces + entry("discard memory; return 0;"), "not addressable runtime storage"),
+    "runtime_global_shadow": (spaces + "namespace local { i32 memory = 1; fn touch() -> i32 { memory += 2; return memory; } }\n" + entry("return local::touch();"), None),
+    "local_shadow": (spaces + entry("i32 memory = 1; memory += 2; return memory;"), None),
     "runtime_effect": (spaces + entry("memory -= nullptr; return 0;"), "not addressable runtime storage"),
     "read_before_construction": (bindings + entry(acquire + "i32 result = (i32)*ptr; free(ptr); return result;"), "initialized bytes"),
     "stale_alias": (bindings + entry(acquire + initialize + "mut u08* alias = ptr; " + release + "return (i32)*alias;"), "invalidated lifetime"),
