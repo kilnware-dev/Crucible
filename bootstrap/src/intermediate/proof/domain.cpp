@@ -780,13 +780,37 @@ void Engine::store(State& state, const Value& pointer, const Value& value, Type 
     if (!scalar(type)) {
         const auto* cls = program.find(type.class_type);
         if (!cls || !cls->array_element.class_type || !scalar(cls->array_element) ||
-            pointer.address.kind != AddressKind::Region || !pointer.address.offset.exact() ||
+            pointer.address.kind != AddressKind::Region || pointer.address.offset_symbol || !pointer.address.offset.exact() ||
             pointer.address.offset.low != 0 || !size(type) ||
             (!value.array_initialized && (!value.range.exact() || value.range.low != 0)))
             fail(span, "aggregate store is outside the proof slice");
         auto& region = state.regions.at(pointer.address.region);
-        if ((region.kind != RegionKind::Stack && region.kind!=RegionKind::Global) || region.alive != Liveness::Live ||
-            !same_object_type(region.object_type, type)) fail(span, "array initialization requires its live stack storage");
+        if (!same_object_type(region.object_type,type) || !same_object_type(value.type,type) || region.read_only ||
+            region.alive==Liveness::Dead || region.discarded_range)
+            fail(span,"array initialization requires live writable storage of its exact type");
+        if (region.kind==RegionKind::Parameter && region.parent && region.parameter && state.infer_requirements) {
+            // A typed receiver's array member has an exact layout, but its
+            // incoming lifetime and writability must still be established by
+            // the caller. Construction initializes it rather than assuming
+            // that its elements already contained values.
+            const auto width=size(type);
+            if (!width || !covered(state,region,pointer.address,*width))
+                fail(span,"array initialization exceeds the designated parameter member");
+            for (auto killed:region.possible_releases) if (!state.disjoint.contains(pair(pointer.address.region,killed))) {
+                state.require("distinct allocation identities: "+describe_region(state,killed)+" and "+
+                    describe_region(state,pointer.address.region),span);
+                state.disjoint.insert(pair(pointer.address.region,killed));
+            }
+            state.require(describe_region(state,pointer.address.region)+" requires live writable array storage",span);
+            for (auto& [id,other]:state.regions)
+                if (id!=pointer.address.region && other.kind==RegionKind::Parameter &&
+                    !state.disjoint.contains(pair(id,pointer.address.region))) {
+                    other.cells.clear();other.symbolic_cells.clear();
+                }
+            region.alive=Liveness::Live;region.nullness=Nullness::NonNull;
+            state.effects.push_back("initialize "+describe_region(state,pointer.address.region));
+        } else if ((region.kind!=RegionKind::Stack && region.kind!=RegionKind::Global) || region.alive!=Liveness::Live)
+            fail(span,"array initialization requires live local or global storage");
         region.initialized_all = true;
         region.cells.clear();
         if (value.array_elements)

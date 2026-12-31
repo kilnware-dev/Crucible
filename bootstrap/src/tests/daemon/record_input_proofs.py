@@ -58,7 +58,26 @@ unsafe_library = '''export class view {
 export fn unsafe_read(view value) -> u08 { return value.data[0]; }
 export fn bad() -> u08 { view value; return unsafe_read(value); }
 '''
+# Independent construction of an exported receiver must establish its array
+# member's storage and initialization; it is not an unrelated heap region.
+array_receiver = '''export class number {
+  public:
+    fn number() {}
+    fn first(this) -> char { return this.units[0]; }
+    char[2] units;
+}
+'''
 cases = [
+    ('exported_array_member_construction',array_receiver+'''export fn run() -> i32 { number value; return (i32)value.first(); }
+''',True,None),
+    ('concrete_array_member_construction',array_receiver.replace('export class','class')+'''fn main(i32 argc, char** argv) -> i32 { number value; return (i32)value.first(); }
+''',False,None),
+    ('ended_array_receiver',array_receiver.replace('export class','class')+'''fn main(i32 argc, char** argv) -> i32 {
+    number* ptr;
+    { number value; ptr = &value; }
+    return (i32)ptr->first();
+}
+''',False,'invalidated lifetime'),
     ('by_value_record',body,False,None),
     ('static_record_roots',library,True,None),
     ('static_record_pointer_field',unsafe_library,True,'CAT1010'),
