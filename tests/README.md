@@ -159,9 +159,10 @@ through explicitly declared ordinary function failure sets.
 with a suitable immutable `to_string()` member returning `std::string` plus the
 allocation/overflow alternatives. The generic adapter borrows its argument.
 `usize::to_string` remains available. The decimal formatter handles zero and
-signed minima without signed overflow; it visits decimal places without a
-runtime 128-bit division. Strings are quoted and escape quotes, backslashes,
-NUL, backspace, tab, newline, form feed, and carriage return. Vectors delimit
+signed minima without signed overflow; it extracts digits with native-width
+long division without runtime 128-bit division. Strings are quoted and escape
+quotes, backslashes, NUL, backspace, tab, newline, form feed, and carriage
+return. Vectors delimit
 their elements with comma-space and recursively invoke the same formatter,
 including for nested vectors. Allocation failures propagate through the result.
 
