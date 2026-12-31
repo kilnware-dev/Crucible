@@ -892,7 +892,8 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
             std::all_of(project->native_links.begin(),project->native_links.end(),source_project_link) &&
             std::none_of(sources.all().begin(),sources.all().end(),[](const auto& file){return file->foreign_source;})) {
             using Kind=intermediate::Function::Instruction::Kind;
-            const std::set<intermediate::Function::ID> startup_ids(program->startup_functions.begin(),program->startup_functions.end());
+            std::set<usize> startup_ids;
+            for (auto id:program->startup_functions) if (id) startup_ids.insert(id.index());
             for (usize slot=0;slot<context.globals.size();++slot) {
                 if (!intermediate::source_global_projection_eligible(*program,context,sources,slot,false)) continue;
                 bool valid=true;unsigned initializers=0;
@@ -901,7 +902,7 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
                     for (const auto& block:function.blocks) for (const auto& ins:block.instructions) {
                         if (ins.kind==Kind::RegisterDestruction && ins.field_index==slot) valid=false;
                         if (ins.kind!=Kind::GlobalAddress || ins.field_index!=slot) continue;
-                        if (!startup_ids.contains(function.id) || !ins.boolean || !ins.result || ++initializers!=1) {valid=false;continue;}
+                        if (!startup_ids.contains(function.id.index()) || !ins.boolean || !ins.result || ++initializers!=1) {valid=false;continue;}
                         unsigned stores=0;
                         for (const auto& use_block:function.blocks) {
                             if (use_block.terminator.value==ins.result || use_block.terminator.condition==ins.result) valid=false;
