@@ -153,6 +153,72 @@ for name,(code,diagnostic) in output_cases.items():
         assert (result.returncode==0 if diagnostic is None else result.returncode!=0 and diagnostic in result.stdout),(name,result.stdout)
         print(name,"PASS",flush=True)
 
+# Concrete heap handoff through the native pthread trampoline. The parent
+# retains destruction responsibility on spawn failure, and the child retires
+# both linked resources on the successful path. No new trusted primitive.
+heap_bindings=r"""abstract #memory heap;
+extern "C" abstract fn malloc(usize size) -> mut void* {
+    mut void* pointer = malloc(size);
+    if (pointer == nullptr) { return pointer; }
+    heap += { pointer, size, 8 };
+    return pointer;
+}
+extern "C" abstract fn free(mut void* pointer) {
+    free(pointer);
+    if (pointer == nullptr) { return; }
+    heap -= pointer;
+}
+"""
+heap_source=heap_bindings+source[:source.index('extern "C" fn worker')]+r"""
+class packet { mut i32* data; };
+extern "C" fn worker(mut void* context) -> mut void* {
+    mut packet* work = (mut packet*)context;
+    mut i32* data = work->data;
+    *data = 7;
+    discard $*data;
+    free(data);
+    discard $*work;
+    free(context);
+    return nullptr;
+}
+fn main(i32 argc, char** argv) -> i32 {
+    mut i32* data = (mut i32*)malloc(4);
+    if (data == nullptr) { return 0; }
+    new i32(2) @ (data);
+    mut packet* work = (mut packet*)malloc(#sizeof(packet));
+    if (work == nullptr) { discard $*data; free(data); return 0; }
+    new packet() @ (work);
+    work->data = data;
+    usize thread;
+    if (pthread_create(&thread, nullptr, &worker, work) != 0) {
+        discard $*work; free(work); discard $*data; free(data); return 0;
+    }
+    if (pthread_join(thread, nullptr) != 0) { abort(); }
+    return 0;
+}
+"""
+heap_borrow=heap_source.replace("    discard $*data;\n    free(data);\n    discard $*work;\n    free(context);\n","").replace("    return 0;\n}","    i32 result = *data; discard $*work; free(work); discard $*data; free(data); return result - 7;\n}")
+# The pointer conversion through a void context preserves region provenance.
+heap_cases={
+    "heap_consumed_graph":(heap_source,None),
+    "heap_borrowed_graph":(heap_borrow,None),
+    "heap_read_during_handoff":(heap_source.replace("    if (pthread_join", "    discard *data;\n    if (pthread_join"),"exclusive heap context"),
+    "heap_write_during_handoff":(heap_source.replace("    if (pthread_join", "    *data = 9;\n    if (pthread_join"),"exclusive heap context"),
+    "heap_cast_alias_during_handoff":(heap_source.replace("    if (pthread_join", "    mut void* erased = data; if (erased == (mut void*)data) { discard *((mut i32*)erased); }\n    if (pthread_join"),"exclusive heap context"),
+    "heap_lifetime_after_join":(heap_source.replace("    return 0;\n}","    return *data;\n}"),"lifetime"),
+    "heap_double_free_after_join":(heap_source.replace("    return 0;\n}","    free(data); return 0;\n}"),"live resource"),
+    "heap_unchecked_join":(heap_source.replace("    if (pthread_join(thread, nullptr) != 0) { abort(); }","    discard pthread_join(thread, nullptr);"),"undiscarded"),
+    "heap_stack_alias":(heap_source.replace("    work->data = data;", "    i32 outside = 1; work->data = &outside;"),"outside its owned graph"),
+    "heap_offset_during_handoff":(heap_source.replace("    if (pthread_join", "    discard (data + 0);\n    if (pthread_join"),"exclusive heap context"),
+    "heap_failed_spawn_discards_ownership":(heap_source.replace("discard $*work; free(work); discard $*data; free(data); return 0;","return 0;"),"undiscarded"),
+    "heap_child_pointer_escape":(heap_borrow.replace("*data = 7;","*data = 7; i32 local = 8; work->data = &local;"),"escaping provenance"),
+    "heap_child_partial_consume":(heap_source.replace("    *data = 7;","    if (*data == 0) { return nullptr; }\n    *data = 7;").replace("new i32(2)","new i32(argc)"),"undiscarded"),
+    "heap_global_alias_before_spawn":(heap_source.replace("class packet", "mut i32* outside = nullptr;\nclass packet").replace("    usize thread;", "    outside = data;\n    usize thread;"),"externally reachable alias"),
+    "heap_global_alias_after_spawn":(heap_source.replace("class packet", "mut i32* outside = nullptr;\nclass packet").replace("    if (pthread_join", "    outside = data;\n    if (pthread_join"),"externally reachable alias"),
+    "heap_callback_escape":(heap_source.replace("    usize thread;","    (extern \"C\" fn(mut void*) -> mut void*)* escaped = &worker;\n    usize thread;"),"live 'packet' object"),
+}
+cases.update(heap_cases)
+
 def build(p):
     return subprocess.run([str(compiler),"--batch","build",str(p/"cinnabar.yaml"),"app"],text=True,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,timeout=30)
 
@@ -169,7 +235,7 @@ for name,(code,diagnostic) in cases.items():
         else:
             assert result.returncode==0,(name,result.stdout)
             assert subprocess.run([str(artifact)],timeout=10).returncode==0,name
-            if name=="joined_write":
+            if name in ("joined_write","heap_consumed_graph","heap_borrowed_graph"):
                 before=hashlib.sha256(artifact.read_bytes()).digest()
                 (p/"cinnabar.yaml").write_text(manifest.replace("proofs: true","proofs: false"))
                 normal=build(p)

@@ -290,6 +290,7 @@ void Engine::thread_access(State& state,Id id,bool write,SourceSpan span,bool li
         const auto& shared=state.regions.at(root);
         if (shared.kind==RegionKind::Literal && shared.read_only && !write && !lifetime) return;
         if (root>=state.child_first_id) return;
+        if (state.child_graph_roots.contains(root) && state.child_graph_regions.contains(id)) return;
         if (root!=state.child_context || id!=root || lifetime)
             fail(span,"child accessed storage outside its supported scalar context");
         if (write) state.child_writes=true; else state.child_reads=true;
@@ -299,6 +300,10 @@ void Engine::thread_access(State& state,Id id,bool write,SourceSpan span,bool li
     const auto kind=state.regions.at(root).kind;
     if (kind==RegionKind::External || kind==RegionKind::Parameter)
         fail(span,"access with unresolved provenance while a child thread is active");
+    if (child.graph_roots.contains(root)) {
+        try {fail(span,"access conflicts with an outstanding child thread holding exclusive heap context; wait for successful join before this operation");}
+        catch (Failure& failure) {failure.error.add_label(child.spawn_span,"heap context handed to child here");throw;}
+    }
     if (root==child.context && (child.reads || child.writes) && (write || lifetime || child.writes)) {
         const std::string action=lifetime?"lifetime-ending":write?"write":"read";
         try {fail(span,action+" access conflicts with an outstanding child thread that "+(child.writes?"writes":"reads")+" the same object; wait for successful join before this operation");}
@@ -782,7 +787,30 @@ Value Engine::load(State& state, const Value& pointer, Type type, SourceSpan spa
 }
 
 void Engine::store(State& state, const Value& pointer, const Value& value, Type type, SourceSpan span) {
-    if (pointer.address.kind==AddressKind::Region) thread_access(state,pointer.address.region,true,span);
+    if (pointer.address.kind==AddressKind::Region) {
+        thread_access(state,pointer.address.region,true,span);
+        if (state.active_child && !state.active_child->graph_roots.empty()) {
+            const auto physical=[&](Id id) {
+                while (state.regions.at(id).backing || state.regions.at(id).parent) {
+                    const auto& item=state.regions.at(id);id=item.backing?item.backing:item.parent;
+                }
+                return id;
+            };
+            const auto& target=state.regions.at(physical(pointer.address.region));
+            // Exclusivity would be lost if the parent published a fresh
+            // alias through arbitrary external/global storage during handoff.
+            if (target.kind==RegionKind::Global || target.kind==RegionKind::External || target.kind==RegionKind::Parameter || !target.owner_frame) {
+                const auto aliases=[&](auto&& self,const Value& source)->bool {
+                    if (source.address.kind==AddressKind::Region && state.active_child->graph_roots.contains(physical(source.address.region))) return true;
+                    if (source.payload && self(self,*source.payload)) return true;
+                    if (source.record_elements) for (const auto& [slot,member]:*source.record_elements) if (self(self,member)) return true;
+                    if (source.array_elements) for (const auto& [offset,element]:*source.array_elements) if (self(self,element)) return true;
+                    return false;
+                };
+                if (aliases(aliases,value)) fail(span,"cannot publish an externally reachable alias to an outstanding child's exclusive heap context");
+            }
+        }
+    }
     if (pointer.address.sum_member) {
         if (*pointer.address.sum_member==0) {
             if (pointer.address.kind!=AddressKind::Region) fail(span,"tag construction requires its exact union storage");

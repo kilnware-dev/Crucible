@@ -153,17 +153,20 @@ struct Region {
 };
 
 struct State {
-    // Initial concurrency slice: exactly one known child, one scalar stack
-    // context, and no opaque child effects. Snapshot is published only on join.
+    // Exactly one known child. Scalar stack context supports conflict-based
+    // borrowing; a heap graph is kept exclusively by the child until join.
     struct ChildEffect {
         Id handle_symbol{}, handle_region{}, context{};
         std::string family;
         bool reads{}, writes{};
         SourceSpan spawn_span{};
         Region after;
+        std::set<Id> graph_roots;
+        std::map<Id,Region> graph_after;
     };
     std::shared_ptr<const ChildEffect> active_child;
     Id child_first_id{}, child_context{};
+    std::set<Id> child_graph_roots, child_graph_regions;
     bool child_reads{}, child_writes{};
     std::map<Id, Region> regions;
     // Opaque facts are separate from physical storage and keyed by the
