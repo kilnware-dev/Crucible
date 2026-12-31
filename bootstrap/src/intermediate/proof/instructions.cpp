@@ -51,7 +51,7 @@ void Engine::instruction(const Function& fn, const I& ins, State& state, Frame& 
             fail(ins.span,"abstract memory addition requires the fresh observed native address");
         auto& region=state.regions.at(address.region);
         if (region.kind!=RegionKind::External || region.owner_frame!=frame.id ||
-            region.alive!=Liveness::Unknown || region.nullness!=Nullness::NonNull)
+            region.alive!=Liveness::Unknown || region.nullness!=Nullness::NonNull || region.all_ones_address.value_or(false))
             fail(ins.span,"abstract memory addition requires a fresh non-null observed address");
         const auto extent_value=arg(1);
         const auto extent=state.interval(extent_value);

@@ -575,7 +575,9 @@ core::Result<void> ast_lowerer::lower_instance(InstanceRequest::ID request, std:
                 break;
             case I::Kind::Conversion:
                 if (!abstract_value(ins.type) || !abstract_value(ins.operand_type) ||
-                    bool(ins.type.pointer_depth) != bool(ins.operand_type.pointer_depth)) return unsupported_model(ins.span);
+                    (bool(ins.type.pointer_depth) != bool(ins.operand_type.pointer_depth) &&
+                        !(ins.type.pointer_depth==1 && !ins.type.reference_access && !ins.operand_type.pointer_depth &&
+                            is_integer_type(ins.operand_type)))) return unsupported_model(ins.span);
                 break;
             case I::Kind::AbstractMemoryAdd: case I::Kind::AbstractMemoryRemove:
                 if (ins.field_index >= program.abstract_spaces.size() ||

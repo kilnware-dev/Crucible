@@ -98,6 +98,7 @@ struct Region {
     RegionKind kind{};
     Liveness alive{Liveness::Unknown};
     Nullness nullness{Nullness::Unknown};
+    std::optional<bool> all_ones_address; // native pointer representation, not a backing or lifetime identity
     std::optional<usize> parameter;
     std::string parameter_path; // semantic path within a root argument, not a byte offset
     bool parameter_typed_lifetime{}; // pointer-range facts alone do not prove a class lifetime

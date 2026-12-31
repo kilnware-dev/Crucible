@@ -318,6 +318,8 @@ bool Engine::contextual(const Function& fn) const {
     });
 }
 void Engine::thread_access(State& state,Id id,bool write,SourceSpan span,bool lifetime,AccessMode mode) {
+    if (state.regions.at(id).all_ones_address.value_or(false))
+        fail(span,"memory access uses an all-ones native address sentinel");
     const auto access_kind=state.regions.at(id).kind;
     if ((write || lifetime) && (access_kind==RegionKind::Parameter || access_kind==RegionKind::Global || access_kind==RegionKind::External))
         state.quantified_read_ok=false;
