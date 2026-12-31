@@ -12,6 +12,7 @@ import "frontend/semantic/types.cb";
 import "frontend/semantic/context.cb";
 import "frontend/semantic/signature.cb";
 import "frontend/semantic/statement.cb";
+import "frontend/semantic/contract.cb";
 
 namespace frontend {
     // File identities have already been resolved by the source provider.
@@ -136,12 +137,50 @@ namespace frontend {
         if (state.program->abstract_space_count() != 0) {
             return state.omit(unsupported_semantics_kind::abstract_contract, state.program->abstract_space_data()[0].declaration);
         }
+        bool contains_contracts = false;
+        // Contracts have been type-checked but never become native bodies.
+        // For each ordinary call, discharge the entry obligations and verify
+        // preservation of the observed native result.
         for (usize index = 0; index < state.program->function_count(); ++index) {
             function_semantics& function = state.program->function_data()[index];
             if (function.abstract_contract) {
-                return state.omit(unsupported_semantics_kind::abstract_contract, function.declaration);
+                contains_contracts = true;
+                if (state.program->syntax().file_count() != 1 || function.scope.valid() || function.exported
+                    || (function.result != semantic_type::signed_32 && function.result != semantic_type::void_value)) {
+                    return state.omit(unsupported_semantics_kind::abstract_contract, function.declaration);
+                }
+                std::string_view spelling = state.program->syntax().spelling(function.name_symbol);
+                if (spelling.starts_with("__crucible_")) {
+                    return state.omit(unsupported_semantics_kind::abstract_contract, function.declaration);
+                }
+                for (usize unit = 0; unit < spelling.size(); ++unit) {
+                    char character = spelling.data()[unit];
+                    if (!((character >= 'A' && character <= 'Z') || (character >= 'a' && character <= 'z')
+                        || (character >= '0' && character <= '9') || character == '_')) {
+                        return state.omit(unsupported_semantics_kind::abstract_contract, function.declaration);
+                    }
+                }
+                for (usize parameter = 0; parameter < function.parameter_count; ++parameter) {
+                    if (state.program->parameter_data()[function.first_parameter + parameter].type != semantic_type::signed_32) {
+                        return state.omit(unsupported_semantics_kind::abstract_contract, function.declaration);
+                    }
+                }
             }
         }
+        if (!contains_contracts) { return; }
+        for (usize index = 1; index <= state.program->syntax().size(); ++index) {
+            syntax_node_id node(index);
+            if (state.node(node).kind != syntax_kind::call || !state.info(node).callee.valid()) { continue; }
+            semantic_function_id target = state.info(node).callee;
+            function_semantics& function = state.program->function_data()[target.value() - 1];
+            if (!function.abstract_contract) { continue; }
+            // The one model-local occurrence is a symbolic observation,
+            // not a real call site requiring recursive instantiation.
+            if (state.node(node).begin >= state.node(function.declaration).begin
+                && state.node(node).end <= state.node(function.declaration).end) { continue; }
+            verify_contract_call(@state, node) ?? void;
+        }
+        @state.program->set_verified_contracts();
     }
 
     export fn check_executable(std::string_view source) -> checked_program

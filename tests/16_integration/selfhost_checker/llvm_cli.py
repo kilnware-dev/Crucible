@@ -38,6 +38,24 @@ with tempfile.TemporaryDirectory() as directory:
         actual = subprocess.run([native, *arguments], cwd=root, capture_output=True, timeout=10)
         assert (actual.returncode, actual.stdout, actual.stderr) == (expected, b"", b""), actual
 
+    # The proof-only native model is not emitted as a recursive body.
+    model = b'extern "C" abstract fn abs(i32 value) -> i32 { if (value < 0) { raise "negative argument"; } i32 result = abs(value); return result; } fn main(i32 argc, char** argv) -> i32 { return abs(42); }'
+    (root / "contract.cb").write_bytes(model)
+    contract = invoke("contract.cb", "--emit-llvm", cwd=root)
+    assert contract.returncode == 0 and not contract.stderr, contract
+    assert b"declare i32 @abs(i32)" in contract.stdout and b"define i32 @abs" not in contract.stdout
+    assert contract.stdout.count(b"call i32 @abs(i32 42)") == 1
+    (root / "contract.ll").write_bytes(contract.stdout)
+    subprocess.run(["llvm-as", "contract.ll", "-o", "contract.bc"], cwd=root, check=True, timeout=30)
+    subprocess.run(["opt", "-passes=verify", "-disable-output", "contract.bc"], cwd=root, check=True, timeout=30)
+    subprocess.run(["llc", "-filetype=obj", "-relocation-model=pic", "contract.bc", "-o", "contract.o"], cwd=root, check=True, timeout=30)
+    subprocess.run([os.environ.get("CC", "cc"), "contract.o", "-o", "contract"], cwd=root, check=True, timeout=30)
+    outcome = subprocess.run([root / "contract"], cwd=root, capture_output=True, timeout=10)
+    assert (outcome.returncode, outcome.stdout, outcome.stderr) == (42, b"", b""), outcome
+    (root / "invalid-contract.cb").write_bytes(model.replace(b"abs(42)", b"abs(-1)"))
+    invalid = invoke("invalid-contract.cb", "--emit-llvm", cwd=root)
+    assert invalid.returncode == 1 and not invalid.stdout and b"abstract contract rejected this calling context" in invalid.stderr, invalid
+
     # Reopened namespace blocks and out-of-line qualified definitions share
     # stable function IDs; LLVM receives one real definition for each body.
     (root / "namespaces.cb").write_bytes((fixtures / "namespaces.cb").read_bytes())

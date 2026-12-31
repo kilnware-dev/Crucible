@@ -1,0 +1,200 @@
+import <std::vector>;
+import <std::error>;
+import "frontend/parser/syntax.cb";
+import "frontend/shared/token.cb";
+import "frontend/semantic/program.cb";
+import "frontend/semantic/namespace.cb";
+import "frontend/semantic/types.cb";
+import "frontend/semantic/context.cb";
+
+namespace frontend {
+    // An atom is either an exact mathematical scalar or an identity-bearing
+    // unknown. A native observation is never replaced by a guessed number.
+    class proof_atom {
+        bool exact;
+        i128 value;
+        usize identity;
+
+        fn proof_atom() {}
+        fn proof_atom(i128 value) : this.exact = true, this.value = value {}
+        fn proof_atom(usize identity, bool symbolic) : this.identity = identity {}
+
+        fn same(this, proof_atom other) -> bool {
+            if (this.exact && other.exact) { return this.value == other.value; }
+            return !this.exact && !other.exact && this.identity != 0 && this.identity == other.identity;
+        }
+    }
+
+    using proof_atom_result = proof_atom | semantic_error | unsupported_semantics | std::allocation_failure | std::overflow;
+
+    class contract_instance {
+        semantic_function_id function;
+        std::vector<proof_atom> arguments;
+        std::vector<proof_atom> bindings;
+        usize first_binding;
+        bool observed;
+        bool returned;
+
+        fn contract_instance(semantic_function_id function) : this.function = function {}
+    }
+
+    fn evaluate_contract(mut semantic_checker& checker, mut contract_instance& instance,
+        syntax_node_id node, usize depth) -> proof_atom_result {
+        checker.depth_check(node, depth) ?? void;
+        semantic_role role = checker.info(node).role;
+        syntax_kind kind = checker.node(node).kind;
+        if (role == semantic_role::folded) { return proof_atom(checker.info(node).constant); }
+        if (kind == syntax_kind::group) {
+            return evaluate_contract(@checker, @instance, checker.child(node, 0), depth + 1);
+        }
+        if (kind == syntax_kind::qualified_name && role == semantic_role::designation) {
+            usize binding = checker.info(node).binding.value();
+            if (binding <= instance.first_binding || binding - instance.first_binding > instance.bindings.size()) {
+                return checker.omit(unsupported_semantics_kind::abstract_contract, node);
+            }
+            proof_atom value = instance.bindings.data()[binding - instance.first_binding - 1];
+            if (!value.exact && value.identity == 0) {
+                return checker.omit(unsupported_semantics_kind::abstract_contract, node);
+            }
+            return value;
+        }
+        if (kind == syntax_kind::call) {
+            if (checker.info(node).callee != instance.function || instance.observed) {
+                return checker.fail(semantic_error_kind::invalid_contract, node);
+            }
+            syntax_node_id argument = checker.child(node, 1);
+            for (usize index = 0; index < instance.arguments.size(); ++index) {
+                proof_atom supplied = evaluate_contract(@checker, @instance, argument, depth + 1) ?? proof_atom;
+                if (!supplied.same(instance.arguments.data()[index])) {
+                    return checker.fail(semantic_error_kind::invalid_contract, argument);
+                }
+                argument = checker.next(argument);
+            }
+            if (argument.valid() || instance.observed) { return checker.fail(semantic_error_kind::invalid_contract, node); }
+            instance.observed = true;
+            return proof_atom(1, true);
+        }
+        if (kind == syntax_kind::prefix && checker.op(node) == token_kind::punc_exclamation) {
+            proof_atom value = evaluate_contract(@checker, @instance, checker.child(node, 0), depth + 1) ?? proof_atom;
+            if (value.exact) {
+                if (value.value == 0) { return proof_atom((i128)1); }
+                return proof_atom((i128)0);
+            }
+            return checker.omit(unsupported_semantics_kind::abstract_contract, node);
+        }
+        if (kind == syntax_kind::binary && comparison(checker.op(node))) {
+            proof_atom left = evaluate_contract(@checker, @instance, checker.child(node, 0), depth + 1) ?? proof_atom;
+            proof_atom right = evaluate_contract(@checker, @instance, checker.child(node, 1), depth + 1) ?? proof_atom;
+            token_kind operation = checker.op(node);
+            bool result;
+            if (left.same(right)) {
+                result = operation == token_kind::punc_equalequal || operation == token_kind::punc_lchevron_equal
+                    || operation == token_kind::punc_rchevron_equal;
+            } else if (left.exact && right.exact) {
+                if (operation == token_kind::punc_equalequal) { result = left.value == right.value; }
+                else if (operation == token_kind::punc_exclamationequal) { result = left.value != right.value; }
+                else if (operation == token_kind::punc_lchevron) { result = left.value < right.value; }
+                else if (operation == token_kind::punc_rchevron) { result = left.value > right.value; }
+                else if (operation == token_kind::punc_lchevron_equal) { result = left.value <= right.value; }
+                else { result = left.value >= right.value; }
+            } else {
+                return checker.omit(unsupported_semantics_kind::abstract_contract, node);
+            }
+            if (result) { return proof_atom((i128)1); }
+            return proof_atom((i128)0);
+        }
+        return checker.omit(unsupported_semantics_kind::abstract_contract, node);
+    }
+
+    fn execute_contract(mut semantic_checker& checker, mut contract_instance& instance,
+        syntax_node_id node, usize depth) -> check_status {
+        checker.depth_check(node, depth) ?? void;
+        syntax_kind kind = checker.node(node).kind;
+        if (kind == syntax_kind::block) {
+            syntax_node_id current = checker.child(node, 0);
+            while (current.valid() && !instance.returned) {
+                execute_contract(@checker, @instance, current, depth + 1) ?? void;
+                current = checker.next(current);
+            }
+            return;
+        }
+        if (kind == syntax_kind::raise_statement) {
+            return checker.fail(semantic_error_kind::invalid_contract_context, node);
+        }
+        if (kind == syntax_kind::conditional_statement) {
+            proof_atom condition = evaluate_contract(@checker, @instance, checker.child(node, 0), depth + 1) ?? proof_atom;
+            if (!condition.exact) { return checker.omit(unsupported_semantics_kind::abstract_contract, node); }
+            syntax_node_id selected = checker.child(node, 1);
+            if (condition.value == 0) { selected = checker.child(node, 2); }
+            if (selected.valid()) { execute_contract(@checker, @instance, selected, depth + 1) ?? void; }
+            return;
+        }
+        if (kind == syntax_kind::variable) {
+            syntax_node_id initializer = checker.child(node, 2);
+            if (!initializer.valid()) { return checker.omit(unsupported_semantics_kind::abstract_contract, node); }
+            proof_atom value = evaluate_contract(@checker, @instance, initializer, depth + 1) ?? proof_atom;
+            usize binding = checker.info(node).binding.value();
+            if (binding <= instance.first_binding || binding - instance.first_binding > instance.bindings.size()) {
+                return checker.omit(unsupported_semantics_kind::abstract_contract, node);
+            }
+            @instance.bindings.data()[binding - instance.first_binding - 1] = value;
+            return;
+        }
+        if (kind == syntax_kind::return_statement) {
+            syntax_node_id expression = checker.child(node, 0);
+            if (expression.valid()) {
+                proof_atom value = evaluate_contract(@checker, @instance, expression, depth + 1) ?? proof_atom;
+                if (value.exact || value.identity != 1) {
+                    return checker.fail(semantic_error_kind::invalid_contract, expression);
+                }
+            }
+            if (!instance.observed) { return checker.fail(semantic_error_kind::invalid_contract, node); }
+            instance.returned = true;
+            return;
+        }
+        if (kind == syntax_kind::expression_statement || kind == syntax_kind::discard_statement) {
+            discard evaluate_contract(@checker, @instance, checker.child(node, 0), depth + 1) ?? proof_atom;
+            return;
+        }
+        if (kind != syntax_kind::empty_statement) {
+            return checker.omit(unsupported_semantics_kind::abstract_contract, node);
+        }
+    }
+
+    export fn verify_contract_call(mut semantic_checker& checker, syntax_node_id call) -> check_status {
+        semantic_function_id target = checker.info(call).callee;
+        function_semantics& function = checker.program->function_data()[target.value() - 1];
+        // The native ABI slice is deliberately explicit. Pointer and memory
+        // contracts remain checked by the bootstrap until their proof port.
+        if (function.scope.valid() || function.exported ||
+            (function.result != semantic_type::signed_32 && function.result != semantic_type::void_value)) {
+            return checker.omit(unsupported_semantics_kind::abstract_contract, call);
+        }
+        contract_instance instance(target);
+        instance.first_binding = function.first_binding;
+        @instance.bindings.resize(function.binding_count) ?? void;
+        syntax_node_id argument = checker.child(call, 1);
+        for (usize index = 0; index < function.parameter_count; ++index) {
+            if (checker.program->parameter_data()[function.first_parameter + index].type != semantic_type::signed_32) {
+                return checker.omit(unsupported_semantics_kind::abstract_contract, call);
+            }
+            proof_atom value(index + 2, true);
+            if (checker.info(argument).role == semantic_role::folded) {
+                value = proof_atom(checker.info(argument).constant);
+            }
+            @instance.arguments.push_back(value) ?? void;
+            argument = checker.next(argument);
+        }
+        for (usize index = 0; index < function.binding_count; ++index) {
+            binding_semantics& binding = checker.program->binding_data()[function.first_binding + index];
+            if (binding.function != target) { return checker.omit(unsupported_semantics_kind::abstract_contract, call); }
+            if (binding.parameter != 0) {
+                @instance.bindings.data()[index] = instance.arguments.data()[binding.parameter - 1];
+            }
+        }
+        execute_contract(@checker, @instance, function.body, 0) ?? void;
+        if (!instance.observed || (!instance.returned && function.result != semantic_type::void_value)) {
+            return checker.fail(semantic_error_kind::invalid_contract, call);
+        }
+    }
+}

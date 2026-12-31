@@ -19,6 +19,7 @@ include "frontend/semantic/context.cb";
 include "frontend/semantic/signature.cb";
 include "frontend/semantic/expression.cb";
 include "frontend/semantic/statement.cb";
+include "frontend/semantic/contract.cb";
 include "frontend/semantic/main.cb";
 include "backend/llvm/operation.cb";
 include "backend/llvm/context.cb";
