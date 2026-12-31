@@ -1062,14 +1062,14 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
     if (!program->omitted_source_global_slots.empty()) for (auto id:program->startup_functions) {
         auto& startup=program->functions.at(id.index());
         using Kind=intermediate::Function::Instruction::Kind;
-        std::set<intermediate::Value::ID> omitted_addresses;
+        std::set<usize> omitted_addresses;
         for (const auto& block:startup.blocks) for (const auto& ins:block.instructions)
             if (ins.kind==Kind::GlobalAddress && program->omitted_source_global_slots.contains(ins.field_index))
-                omitted_addresses.insert(ins.result);
+                omitted_addresses.insert(ins.result.index());
         if (omitted_addresses.empty()) continue;
         for (auto& block:startup.blocks) std::erase_if(block.instructions,[&](const auto& ins) {
-            return (ins.kind==Kind::GlobalAddress && omitted_addresses.contains(ins.result)) ||
-                (ins.kind==Kind::Store && !ins.arguments.empty() && omitted_addresses.contains(ins.arguments.front()));
+            return (ins.kind==Kind::GlobalAddress && ins.result && omitted_addresses.contains(ins.result.index())) ||
+                (ins.kind==Kind::Store && !ins.arguments.empty() && ins.arguments.front() && omitted_addresses.contains(ins.arguments.front().index()));
         });
         // Debug/proof-only indices referred to the pre-projection startup;
         // proof was already completed, and startup is compiler-generated.
