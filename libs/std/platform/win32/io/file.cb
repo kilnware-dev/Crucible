@@ -8,7 +8,6 @@ import "../../../io.cb";
 
 // Native declarations stay behind the standard-library platform selector.
 namespace win32 {
-    extern "system" fn CreateFileW(wchar* path, u32 access, u32 sharing, mut void* security, u32 creation, u32 attributes, HANDLE template_file) -> HANDLE;
     extern "system" fn ReadFile(HANDLE handle, mut void* buffer, u32 requested, mut u32* actual, mut void* overlapped) -> BOOL;
     extern "system" fn WriteFile(HANDLE handle, void* buffer, u32 requested, mut u32* actual, mut void* overlapped) -> BOOL;
     extern "system" fn SetFilePointerEx(HANDLE handle, i64 offset, mut i64* position, u32 origin) -> BOOL;
@@ -148,7 +147,10 @@ namespace std {
             }
             if (converted != required) { raise error("UTF-8 path conversion returned an inconsistent length"); }
         }
-        // resize default-initializes the extra UTF-16 terminator.
+        // Native counted conversion does not append a terminator. Keep the
+        // extra code unit explicitly zero for the native terminated path.
+        mut wchar* terminated_path = @wide_path.data();
+        terminated_path[(usize)required] = (wchar)0;
         mut u32 access = 0;
         if (readable) { access = access | native_file_access_read; }
         if (writable) { access = access | native_file_access_write; }
