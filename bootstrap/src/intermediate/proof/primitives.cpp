@@ -1240,8 +1240,43 @@ void Engine::observe_element_output(State& state,const Value& pointer,const Valu
         Value unknown;unknown.type=type;unknown.range=numeric_type_range(type);
         cell.value=state.remember(std::move(unknown));return true;
     };
+    // For a large fixed scalar array, every exact cell offset is a
+    // nonnegative constant. The same affine_order(finish, offset) solver
+    // is monotone in this constant when normalized subtraction cannot
+    // overflow: direct-edge and pair/endpoints proofs add the offset as
+    // a constant; the fallback compares an upper endpoint with it.
+    // If even the largest offset has no such proof, repeatedly asking
+    // the solver for smaller offsets establishes no extra preservation.
+    //
+    // During this fixed-cell pass the only State mutations are fresh
+    // full-domain scalar symbols with no origin, exact value or order
+    // edge. They cannot change prior normalized expressions or establish
+    // a new comparison with them; the bounded reverse symbol scan can
+    // only lose old candidates. Check the fresh-id ordering explicitly.
+    // Otherwise (including any successful maximum-offset proof) retain
+    // the original per-cell queries, including all symbolic cells.
+    bool no_fixed_tail=false;
+    const auto unknown_range=numeric_type_range(type);
+    if (region.cells.size()>=64 && !type.pointer_depth && !type.reference_access &&
+        !unknown_range.exact() && region.cells.begin()->first>=0 &&
+        start->terms.empty() && start->constant>=0 &&
+        (state.symbols.empty() || state.next_id>state.symbols.rbegin()->first) &&
+        region.cells.size()<=std::numeric_limits<Id>::max()-state.next_id) {
+        const auto normalized_finish=affine_normalize(state,*finish);
+        if (!normalized_finish.terms.empty() && normalized_finish.constant>=0) {
+            // Difference constant = offset - normalized_finish.constant;
+            // both are nonnegative i64, so every queried difference fits.
+            no_fixed_tail=!affine_order(state,*finish,AffineBound{{},region.cells.rbegin()->first});
+        }
+    }
+    const auto fixed_unaffected=[&](i64 raw_offset) {
+        const AffineBound offset{{},raw_offset};
+        if (!no_fixed_tail) return unaffected(offset);
+        const auto end=affine_add(offset,AffineBound{{},stride});
+        return end && affine_order(state,*end,*start);
+    };
     for (auto it=region.cells.begin();it!=region.cells.end();)
-        if (unaffected(AffineBound{{},it->first}) || forget_value(it->second)) ++it;
+        if (fixed_unaffected(it->first) || forget_value(it->second)) ++it;
         else it=region.cells.erase(it);
     for (auto it=region.symbolic_cells.begin();it!=region.symbolic_cells.end();) {
         const auto offset=affine_interval(state,{},it->first);
