@@ -54,8 +54,15 @@ namespace frontend {
     }
 
     export fn check_run(mut semantic_checker& state) -> check_status {
-        @state.program->prepare() ?? void;
         syntax_node_id root = state.program->syntax().root();
+        if (!root.valid()) {
+            return unsupported_semantics(unsupported_semantics_kind::dependency, root, 0, 0, source_file_id());
+        }
+        if (state.program->syntax().file_count() > 1) {
+            // Multi-source parsing must not silently skip unbound source files.
+            return state.omit(unsupported_semantics_kind::dependency, root);
+        }
+        @state.program->prepare() ?? void;
         register_namespaces(@state, root, semantic_namespace_id(), 0) ?? void;
         check_declarations(@state, root, semantic_namespace_id(), 0) ?? void;
         check_entry(state, root) ?? void;

@@ -53,9 +53,10 @@ namespace frontend {
     export class source_extent {
         usize offset;
         usize length;
+        source_file_id file;
 
-        fn source_extent(usize offset, usize length)
-            : this.offset = offset, this.length = length {}
+        fn source_extent(usize offset, usize length, source_file_id file)
+            : this.offset = offset, this.length = length, this.file = file {}
     }
 
     export enum class parse_error_kind : u08 {
@@ -75,10 +76,11 @@ namespace frontend {
             bool has_expected,
             token_kind expected,
             usize offset,
-            usize length
+            usize length,
+            source_file_id file
         ) : this.reason = reason, this.actual = actual,
             this.has_expected = has_expected, this.expected = expected,
-            this.extent = source_extent(offset, length) {}
+            this.extent = source_extent(offset, length, file) {}
     }
 
     // Valid Cinnabar outside the native parser's current slice is not
@@ -87,18 +89,47 @@ namespace frontend {
         token_kind actual;
         source_extent extent;
 
-        fn unsupported_syntax(token_kind actual, usize offset, usize length)
-            : this.actual = actual, this.extent = source_extent(offset, length) {}
+        fn unsupported_syntax(token_kind actual, usize offset, usize length, source_file_id file)
+            : this.actual = actual, this.extent = source_extent(offset, length, file) {}
+    }
+
+    export class parsed_file {
+        syntax_node_id root;
+        usize first_token;
+        usize end_token;
+
+        fn parsed_file(syntax_node_id root, usize first_token, usize end_token)
+            : this.root = root, this.first_token = first_token, this.end_token = end_token {}
     }
 
     // One owner for token spelling bytes and the structural node arena.
     // Arena references never survive append; data() borrows the frozen tree.
     export class parsed_source {
       public:
-        fn parsed_source(token_buffer tokens) : this.tokens = $tokens {}
+        fn parsed_source() {}
         delete fn parsed_source(parsed_source& source);
 
-        fn root(this) -> syntax_node_id { return this.root_index; }
+        fn root(this) -> syntax_node_id {
+            if (this.files.empty()) { return syntax_node_id(); }
+            return this.files.data()[0].root;
+        }
+        fn file_count(this) -> usize { return this.files.size(); }
+        fn file_data(this) -> parsed_file* { return this.files.data(); }
+
+        fn append_tokens(mut this, std::string_view source, source_file_id file)
+            -> void | std::allocation_failure | std::overflow {
+            return @this.tokens.append_source(source, file);
+        }
+
+        fn discard_pending(mut this, usize token_count, usize node_count) {
+            while (this.nodes.size() > node_count) { @this.nodes.pop_back(); }
+            @this.tokens.truncate(token_count);
+        }
+
+        fn register_file(mut this, syntax_node_id root, usize first_token, usize end_token)
+            -> void | std::allocation_failure | std::overflow {
+            return @this.files.push_back(parsed_file(root, first_token, end_token));
+        }
         fn size(this) -> usize { return this.nodes.size(); }
         fn data(this) -> syntax_node* { return this.nodes.data(); }
 
@@ -120,10 +151,10 @@ namespace frontend {
             syntax_node& item = this.node(id) ?? syntax_node&;
             usize offset = this.tokens.data()[item.begin].offset;
             if (item.begin == item.end) {
-                return source_extent(offset, 0);
+                return source_extent(offset, 0, this.tokens.data()[item.begin].file);
             }
             token& last = this.tokens.data()[item.end - 1];
-            return source_extent(offset, last.offset + last.length - offset);
+            return source_extent(offset, last.offset + last.length - offset, last.file);
         }
 
         // Construction operations are used only by the native parser.
@@ -162,13 +193,9 @@ namespace frontend {
             @this.nodes.data()[id.value() - 1].end = end;
         }
 
-        fn set_root(mut this, syntax_node_id& id) {
-            this.root_index = id;
-        }
-
       private:
         token_buffer tokens;
         std::vector<syntax_node> nodes;
-        syntax_node_id root_index;
+        std::vector<parsed_file> files;
     }
 }

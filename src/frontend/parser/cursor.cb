@@ -106,14 +106,16 @@ namespace frontend {
     // The cursor always identifies a physical token, including final EOF.
     export class syntax_parser {
       public:
-        fn syntax_parser(mut parsed_source* tree) : this.tree = tree, this.cursor = 0 {}
+        fn syntax_parser(mut parsed_source* tree, usize first_token)
+            : this.tree = tree, this.cursor = first_token, this.end_token = tree->token_count() {}
 
       public:
         mut parsed_source* tree;
         usize cursor;
+        usize end_token;
 
         fn at(this, usize index) -> token_kind {
-            if (index >= this.tree->token_count()) {
+            if (index >= this.end_token) {
                 return token_kind::end_of_file;
             }
             return this.tree->token_data()[index].kind;
@@ -132,14 +134,14 @@ namespace frontend {
             if (current.kind == token_kind::end_of_file) {
                 reason = parse_error_kind::unexpected_eof;
             }
-            return parse_error(reason, current.kind, has_expected, expected, current.offset, current.length);
+            return parse_error(reason, current.kind, has_expected, expected, current.offset, current.length, current.file);
         }
 
         fn unexpected(this) -> parse_error { return this.fail(token_kind::end_of_file, false); }
 
         fn omitted(this) -> unsupported_syntax {
             token& current = this.tree->token_data()[this.cursor];
-            return unsupported_syntax(current.kind, current.offset, current.length);
+            return unsupported_syntax(current.kind, current.offset, current.length, current.file);
         }
 
         fn depth_check(this, usize depth) -> void | parse_error {
@@ -148,7 +150,7 @@ namespace frontend {
             }
             token& current = this.tree->token_data()[this.cursor];
             return parse_error(parse_error_kind::nesting_limit, current.kind, false,
-                token_kind::end_of_file, current.offset, current.length);
+                token_kind::end_of_file, current.offset, current.length, current.file);
         }
 
         fn expect(mut this, token_kind kind) -> void | parse_error {

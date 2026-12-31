@@ -14,8 +14,9 @@ export class llvm_emission_error {
     llvm_emission_error_kind reason;
     frontend::source_extent extent;
 
-    fn llvm_emission_error(llvm_emission_error_kind reason, usize offset, usize length)
-        : this.reason = reason, this.extent = frontend::source_extent(offset, length) {}
+    fn llvm_emission_error(llvm_emission_error_kind reason, usize offset, usize length,
+        frontend::source_file_id file)
+        : this.reason = reason, this.extent = frontend::source_extent(offset, length, file) {}
 }
 
 export using llvm_status = void

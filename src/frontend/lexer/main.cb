@@ -352,28 +352,34 @@ namespace frontend {
         fn token_buffer() {}
 
         fn token_buffer(std::string_view source) ! std::allocation_failure | std::overflow {
+            @this.append_source(source, source_file_id(1)) ?? {
+                case void: yield;
+                default failure: raise $failure;
+            };
+        }
+
+        // Each source is scanned independently, with its own physical EOF
+        // and byte offsets. Only spelling identity is shared across files.
+        fn append_source(mut this, std::string_view source, source_file_id file)
+            -> void | std::allocation_failure | std::overflow {
             scanner scan(source);
             while (true) {
-                token next = @scan.next();
+                token next = @scan.next() ?? { default failure: return $failure; };
+                next.file = file;
                 token_kind kind = next.kind;
                 if (kind == token_kind::identifier || kind == token_kind::number_literal ||
                     kind == token_kind::string_literal || kind == token_kind::character_literal ||
                     kind == token_kind::illegal) {
                     std::string_view spelling = scan.slice(next.offset, next.length);
-                    next.symbol = @this.strings.intern(spelling) ?? {
-                        case identifier<usize> symbol:
-                            yield symbol;
-                        default failure: raise $failure;
-                    };
+                    next.symbol = @this.strings.intern(spelling) ?? identifier<usize>;
                 }
-                @this.tokens.push_back($next) ?? {
-                    case void: yield;
-                    default failure: raise $failure;
-                };
-                if (kind == token_kind::end_of_file) {
-                    break;
-                }
+                @this.tokens.push_back($next) ?? void;
+                if (kind == token_kind::end_of_file) { break; }
             }
+        }
+
+        fn truncate(mut this, usize size) {
+            while (this.tokens.size() > size) { @this.tokens.pop_back(); }
         }
 
         delete fn token_buffer(token_buffer& other);

@@ -311,3 +311,55 @@ fn explicit_integer_casts() -> void ! assert_failure {
         && omitted("fn main(i32 argc, char** argv) -> i32 { discard (void*)argc; return 0; }", frontend::unsupported_semantics_kind::type_shape)
         && omitted("fn main(i32 argc, char** argv) -> i32 { discard (f32)argc; return 0; }", frontend::unsupported_semantics_kind::type_shape));
 }
+
+#[ "test" ]
+fn source_arena_identity() -> void ! assert_failure {
+    frontend::parsed_source tree;
+    frontend::source_file_id first = frontend::parse_file(@tree, "fn shared_name() -> i32 { return 1; }") ?? {
+        case frontend::source_file_id file: yield file;
+        default: raise assert_failure();
+    };
+    usize first_tokens = tree.token_count();
+    usize first_nodes = tree.size();
+    frontend::parse_file(@tree, "fn broken() {") ?? {
+        case frontend::parse_error failure:
+            exec assert(failure.extent.file.value() == 2 && failure.extent.offset == 13);
+            yield;
+        default: raise assert_failure();
+    };
+    exec assert(tree.file_count() == 1 && tree.token_count() == first_tokens && tree.size() == first_nodes);
+    frontend::source_file_id second = frontend::parse_file(@tree, "fn shared_name() -> i32 { return 2; }") ?? {
+        case frontend::source_file_id file: yield file;
+        default: raise assert_failure();
+    };
+    exec assert(first.value() == 1 && second.value() == 2 && tree.file_count() == 2);
+    frontend::parsed_file* files = tree.file_data();
+    frontend::token* tokens = tree.token_data();
+    exec assert(files[0].root == tree.root()
+        && files[0].end_token == files[1].first_token
+        && files[1].end_token == tree.token_count()
+        && tokens[files[0].end_token - 1].kind == frontend::token_kind::end_of_file
+        && tokens[files[1].end_token - 1].kind == frontend::token_kind::end_of_file
+        && tokens[files[0].first_token + 1].symbol == tokens[files[1].first_token + 1].symbol
+        && tokens[files[0].first_token + 1].file == first
+        && tokens[files[1].first_token + 1].file == second);
+    frontend::source_extent extent = tree.extent(files[1].root) ?? {
+        case frontend::source_extent value: yield value;
+        default: raise assert_failure();
+    };
+    exec assert(extent.file == second && extent.offset == 0 && extent.length == 37);
+    // Reallocation of either arena must not change earlier file or symbol IDs.
+    for (usize index = 2; index < 130; ++index) {
+        frontend::source_file_id appended = frontend::parse_file(@tree, "fn shared_name() {}") ?? {
+            case frontend::source_file_id file: yield file;
+            default: raise assert_failure();
+        };
+        exec assert(appended.value() == index + 1);
+    }
+    frontend::parsed_file* grown = tree.file_data();
+    frontend::token* grown_tokens = tree.token_data();
+    exec assert(tree.file_count() == 130
+        && grown[0].root == tree.root()
+        && grown_tokens[grown[0].first_token + 1].symbol == grown_tokens[grown[129].first_token + 1].symbol
+        && grown_tokens[grown[129].first_token].file.value() == 130);
+}

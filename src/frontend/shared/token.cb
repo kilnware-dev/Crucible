@@ -141,11 +141,26 @@ namespace frontend {
         punc_hash
     };
 
+    // File identity is independent of spelling and syntax-node identities.
+    export class source_file_id {
+      public:
+        fn source_file_id() : this.index = 0 {}
+        fn source_file_id(usize index) : this.index = index {}
+        implicit fn source_file_id(source_file_id& other) : this.index = other.index {}
+        fn valid(this) -> bool { return this.index != 0; }
+        fn value(this) -> usize { return this.index; }
+        fn operator==(this, source_file_id other) -> bool { return this.index == other.index; }
+        fn operator!=(this, source_file_id other) -> bool { return this.index != other.index; }
+      private:
+        usize index;
+    }
+
     export class token {
       public:
         token_kind kind;
         usize offset;
         usize length;
+        source_file_id file;
         // Zero means no interned spelling. Nonzero IDs belong to the owning token buffer's interner.
         identifier<usize> symbol;
 
