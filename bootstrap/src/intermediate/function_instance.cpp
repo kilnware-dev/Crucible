@@ -471,11 +471,12 @@ core::Result<void> ast_lowerer::lower_instance(InstanceRequest::ID request, std:
                             (operation==I::AbstractReadElements?!pointer.mutable_pointee():pointer.mutable_pointee());
                         if (observe) valid &= parameters[2].type==count && parameters[3].type==builtin_type(K::kw_bool);
                     }
-                } else if (operation==I::AbstractReadCString || operation==I::AbstractObserveCString) {
+                } else if (operation==I::AbstractReadCString || operation==I::AbstractRequireNonretainingCStringRead || operation==I::AbstractObserveCString) {
                     valid &= parameters.size()==1 || (operation==I::AbstractObserveCString && parameters.size()==3);
                     if (valid) {
                         const auto pointer=parameters[0].type;
-                        valid = pointer.pointer_depth==1 && !pointer.reference_access && builtin_kind(pointer)==K::kw_char;
+                        valid = pointer.pointer_depth==1 && !pointer.reference_access && builtin_kind(pointer)==K::kw_char &&
+                            (operation!=I::AbstractRequireNonretainingCStringRead || !pointer.mutable_pointee());
                         if (parameters.size()==3) valid &= parameters[1].type==builtin_type(K::kw_usize) && parameters[2].type==builtin_type(K::kw_bool);
                     }
                 } else if (operation==I::AbstractRequireOutput) {

@@ -1133,9 +1133,10 @@ void Engine::check_call_result(const Function& fn,Outcome& outcome,Id frame_id) 
     }
 }
 
-// The C runtime strlen operation neither dispatches callbacks nor retains
-// its argument. Only the exact native ABI plus a closed, ordered proof body
-// using the checked string primitives can claim that property.
+// A trusted provider explicitly claims its native observation does not
+// dispatch callbacks or retain its checked C string argument. The exact
+// supported strlen ABI and ordered proof body are also required; a name
+// or ordinary read/length guarantee alone never confers this effect.
 bool Engine::exact_nonretaining_strlen(const Function& fn) const {
     auto name=identifiers.find(fn.name);
     if (const auto sep=name.rfind("::");sep!=std::string_view::npos) name.remove_prefix(sep+2);
@@ -1162,7 +1163,7 @@ bool Engine::exact_nonretaining_strlen(const Function& fn) const {
                 if (!helper || helper->function_abi!=core::intrinsic_binding || !ins.boolean || ins.result)
                     return false;
                 const auto operation=core::find_intrinsic(identifiers.find(helper->name));
-                if ((stage==0 && operation==core::Intrinsic::AbstractReadCString && ins.arguments.size()==1) ||
+                if ((stage==0 && operation==core::Intrinsic::AbstractRequireNonretainingCStringRead && ins.arguments.size()==1) ||
                     (stage==2 && operation==core::Intrinsic::AbstractObserveCStringLength && ins.arguments.size()==2)) {
                     ++stage;continue;
                 }
@@ -5695,7 +5696,9 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                     } else if (proof_operation==core::Intrinsic::AbstractAcquireScalarResource || proof_operation==core::Intrinsic::AbstractRequireScalarResource ||
                         proof_operation==core::Intrinsic::AbstractReleaseScalarResource || proof_operation==core::Intrinsic::AbstractAccessScalarResource) {
                         native_scalar_resource(state,frame,*callee,args,ins.span);
-                    } else if (proof_operation==core::Intrinsic::AbstractReadCString) {
+                    } else if (proof_operation==core::Intrinsic::AbstractReadCString || proof_operation==core::Intrinsic::AbstractRequireNonretainingCStringRead) {
+                        if (proof_operation==core::Intrinsic::AbstractRequireNonretainingCStringRead && !exact_nonretaining_strlen(fn))
+                            fail(ins.span,"nonretaining C string read requires its exact ordered native observation and closed effect provider");
                         if (args.size()!=1 || frame.abstract_observation) fail(ins.span,"string read requirement must precede native observation");
                         bool original=false;
                         for (usize index=0;index<frame.abstract_native_arguments.size();++index) {

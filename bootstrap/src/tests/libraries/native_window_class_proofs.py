@@ -152,6 +152,9 @@ cases = [
         'char[1] text; text[0] = (char)65; discard clib::strlen(&text[0]); ' + release), 'CAT1010'),
     ('registered-foreign-string-lookalike-rejected', base.replace('fn main(', foreign_strlen_model + '\nfn main(')
         .replace('BODY', 'discard unrelated_strlen("abc"); ' + release), 'native operation while a window callback is retained'),
+    ('registered-explicit-string-effect-wrong-native-role', base.replace('fn main(',
+        foreign_strlen_model.replace('abstract_read_cstring', '__abstract_require_nonretaining_cstring_read') + '\nfn main(')
+        .replace('BODY', 'discard unrelated_strlen("abc"); ' + release), 'CAT1010'),
     ('registered-pure-thread-id-query', base.replace('BODY', 'discard win32::GetCurrentThreadId(); ' + release), None),
     ('registered-pure-last-error-query', base.replace('BODY', 'discard win32::GetLastError(); ' + release), None),
     ('old-unprefixed-window-intrinsic-rejected', old_intrinsic, 'unknown compiler intrinsic'),
@@ -193,6 +196,21 @@ with tempfile.TemporaryDirectory(prefix='crucible-window-class-') as directory:
         assert (result.returncode == 0 if diagnostic is None else
                 result.returncode != 0 and diagnostic in output), (name, output)
 
+
+    # Keep the actual C symbol, exact ABI and original read/length claims,
+    # but omit the explicit trusted nonretention/non-dispatch effect. The
+    # same-symbol replacement must not be admitted under retained callbacks.
+    clib_source = root / 'libs' / 'clib' / 'common.cb'
+    original = clib_source.read_text(encoding='utf-8')
+    replacement = original.replace('__abstract_require_nonretaining_cstring_read(text);', 'abstract_read_cstring(text);')
+    assert replacement != original
+    clib_source.write_text(replacement, encoding='utf-8')
+    (root / 'app.cb').write_text(registered_strlen.replace('BODY', 'discard clib::strlen("abc"); ' + release), encoding='utf-8')
+    result = subprocess.run([compiler, '--batch', 'check', 'cinnabar.yaml', 'app'], cwd=root,
+                            capture_output=True, text=True, timeout=60)
+    output = result.stdout + result.stderr
+    print('registered-same-native-strlen-without-effect-rejected', 'exit', result.returncode, flush=True)
+    assert result.returncode != 0 and 'native operation while a window callback is retained' in output, output
 
 # Materialization receipts preserve a private source-owned global in the
 # final executable even though its declared owner is an imported library.
