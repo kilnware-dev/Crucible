@@ -182,8 +182,13 @@ namespace frontend {
             }
         }
         function = selected;
-        if (state.in_abstract_contract() && function != state.checking_function) {
-            function_semantics& helper = state.program->function_data()[function.value() - 1];
+        function_semantics& callee_semantics = state.program->function_data()[function.value() - 1];
+        if (callee_semantics.abstract_helper) {
+            if (!state.in_abstract_contract() || function == state.checking_function) {
+                return state.fail(semantic_error_kind::invalid_contract_context, id);
+            }
+        } else if (state.in_abstract_contract() && function != state.checking_function) {
+            function_semantics& helper = callee_semantics;
             if (helper.abstract_contract || !contract_scalar_helper_type(helper.result)) {
                 return state.omit(unsupported_semantics_kind::abstract_contract, id);
             }

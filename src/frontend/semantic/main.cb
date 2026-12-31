@@ -147,7 +147,7 @@ namespace frontend {
                     }
                     @state.program->define_abstract_space(previous, current);
                 }
-            } else if (kind == syntax_kind::function || kind == syntax_kind::abstract_function) {
+            } else if (kind == syntax_kind::function || kind == syntax_kind::abstract_function || kind == syntax_kind::abstract_helper) {
                 check_signature(@state, current, scope) ?? void;
             } else if (kind == syntax_kind::source_registration || kind == syntax_kind::symbol_import) {
                 if (depth != 0 || !state.program->syntax().directive_target(current).valid()) {

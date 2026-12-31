@@ -25,7 +25,8 @@ namespace frontend {
             return state.omit(unsupported_semantics_kind::ambiguous_binding, name);
         }
         bool main_function = !owner.valid() && state.symbol_is(name_part, "main");
-        bool abstract_contract = state.node(declaration).kind == syntax_kind::abstract_function;
+        bool abstract_helper = state.node(declaration).kind == syntax_kind::abstract_helper;
+        bool abstract_contract = abstract_helper || state.node(declaration).kind == syntax_kind::abstract_function;
         if (abstract_contract && main_function) { return state.fail(semantic_error_kind::invalid_entry, declaration); }
         syntax_node_id parameters = state.child(declaration, 1);
         syntax_node_id body = state.child(declaration, 2);
@@ -35,6 +36,9 @@ namespace frontend {
             result = returned.type;
             @state.record(body, result, semantic_role::type);
             body = state.next(body);
+        }
+        if (abstract_helper && result != semantic_type(semantic_type_kind::void_value)) {
+            return state.fail(semantic_error_kind::invalid_contract, declaration);
         }
         usize first = state.program->parameter_count();
         usize count = 0;
@@ -105,7 +109,7 @@ namespace frontend {
             previous = earlier.next_overload;
         }
         semantic_function_id id = @state.program->add_function(function_semantics(name_symbol, owner, declaration,
-            body, first, count, result, state.node(declaration).exported, abstract_contract), tail) ?? semantic_function_id;
+            body, first, count, result, state.node(declaration).exported, abstract_contract, abstract_helper), tail) ?? semantic_function_id;
         @state.record(declaration, result, semantic_role::function_name, 0, semantic_binding_id(), id);
         @state.record(name, result, semantic_role::function_name, 0, semantic_binding_id(), id);
         if (main_function) {
