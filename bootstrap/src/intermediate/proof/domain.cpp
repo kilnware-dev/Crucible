@@ -420,11 +420,11 @@ void Engine::native_retained_storage(State& state,Id id,bool write,bool lifetime
     const auto& startup=state.regions.at(id);
     if (startup.native_entry_argv_count || startup.native_entry_string_source) {
         if (write || lifetime) fail(span,"native executable argument storage is borrowed readonly startup input, not owned mutable storage");
-        if (startup.native_exposed || startup.native_global_publication_blocked)
+        if (startup.native_entry_argv_invalidated || startup.native_exposed || startup.native_global_publication_blocked)
             fail(span,"native executable argument storage escaped its readonly startup contract");
         if (startup.native_entry_string_source) {
             const auto vector=state.regions.find(startup.native_entry_string_source);
-            if (vector==state.regions.end() || !vector->second.native_entry_argv_count || vector->second.native_exposed ||
+            if (vector==state.regions.end() || !vector->second.native_entry_argv_count || vector->second.native_entry_argv_invalidated || vector->second.native_exposed ||
                 vector->second.native_global_publication_blocked)
                 fail(span,"native executable argument string lost its original readonly argv contract");
         }
@@ -1155,7 +1155,7 @@ Value Engine::load(State& state, const Value& pointer, Type type, SourceSpan spa
     access(state, pointer, type, false, span,mode);
     auto& region = state.regions.at(pointer.address.region);
     if (region.native_entry_argv_count) {
-        if (!region.typed_prefix || region.native_exposed || region.native_global_publication_blocked ||
+        if (!region.typed_prefix || region.native_entry_argv_invalidated || region.native_exposed || region.native_global_publication_blocked ||
             !same_object_type(region.typed_prefix->type,type) || type.pointer_depth!=1 || type.reference_access || type.mutable_pointee() ||
             builtin(Type{type.class_type})!=K::kw_char)
             fail(span,"native executable argument vector no longer has its exact borrowed readonly pointer representation");

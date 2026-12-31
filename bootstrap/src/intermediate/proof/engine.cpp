@@ -3416,7 +3416,7 @@ bool Engine::summarize_readonly_retry_loop(const Function& fn,State& state,Frame
                 before.initialized_all!=after.initialized_all || before.native_exposed!=after.native_exposed || before.native_global_publication!=after.native_global_publication ||
                         before.native_global_publication_blocked!=after.native_global_publication_blocked || before.compact_array_blocked!=after.compact_array_blocked ||
                 before.all_ones_address!=after.all_ones_address || before.family!=after.family ||
-                before.native_synchronous!=after.native_synchronous || before.native_inheritable!=after.native_inheritable || before.native_thread_dpi_context!=after.native_thread_dpi_context || before.native_entry_argv_count!=after.native_entry_argv_count || before.native_entry_string_source!=after.native_entry_string_source ||
+                before.native_synchronous!=after.native_synchronous || before.native_inheritable!=after.native_inheritable || before.native_thread_dpi_context!=after.native_thread_dpi_context || before.native_entry_argv_count!=after.native_entry_argv_count || before.native_entry_string_source!=after.native_entry_string_source || before.native_entry_argv_invalidated!=after.native_entry_argv_invalidated ||
                 before.requires_explicit_backing!=after.requires_explicit_backing || before.cells.size()!=after.cells.size())
                 return false;
             for (const auto& [offset,cell]:before.cells) {
@@ -4783,7 +4783,7 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
                         before.native_global_publication_blocked!=after.native_global_publication_blocked || before.compact_array_blocked!=after.compact_array_blocked || before.borrowed_value!=after.borrowed_value ||
                         before.foreign_consumed!=after.foreign_consumed || before.failure_storage!=after.failure_storage ||
                         before.failure_released!=after.failure_released || before.native_synchronous!=after.native_synchronous ||
-                        before.native_inheritable!=after.native_inheritable || before.native_thread_dpi_context!=after.native_thread_dpi_context || before.native_entry_argv_count!=after.native_entry_argv_count || before.native_entry_string_source!=after.native_entry_string_source || before.possible_releases!=after.possible_releases ||
+                        before.native_inheritable!=after.native_inheritable || before.native_thread_dpi_context!=after.native_thread_dpi_context || before.native_entry_argv_count!=after.native_entry_argv_count || before.native_entry_string_source!=after.native_entry_string_source || before.native_entry_argv_invalidated!=after.native_entry_argv_invalidated || before.possible_releases!=after.possible_releases ||
                         before.objects!=after.objects || before.object_regions!=after.object_regions ||
                         before.ended_objects!=after.ended_objects || before.scalar_lifetimes!=after.scalar_lifetimes ||
                         before.retired_typed_prefix!=after.retired_typed_prefix ||
@@ -4925,7 +4925,7 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
                         before.declared_bytes!=after.declared_bytes || before.native_exposed!=after.native_exposed || before.native_global_publication!=after.native_global_publication ||
                         before.native_global_publication_blocked!=after.native_global_publication_blocked || before.compact_array_blocked!=after.compact_array_blocked ||
                         before.native_module_lease!=after.native_module_lease ||
-                        before.native_synchronous!=after.native_synchronous || before.native_inheritable!=after.native_inheritable || before.native_thread_dpi_context!=after.native_thread_dpi_context || before.native_entry_argv_count!=after.native_entry_argv_count || before.native_entry_string_source!=after.native_entry_string_source ||
+                        before.native_synchronous!=after.native_synchronous || before.native_inheritable!=after.native_inheritable || before.native_thread_dpi_context!=after.native_thread_dpi_context || before.native_entry_argv_count!=after.native_entry_argv_count || before.native_entry_string_source!=after.native_entry_string_source || before.native_entry_argv_invalidated!=after.native_entry_argv_invalidated ||
                         before.read_only!=after.read_only || before.readable!=after.readable ||
                         before.parameter_typed_lifetime!=after.parameter_typed_lifetime ||
                         before.borrowed_value!=after.borrowed_value || before.initialization_forgotten!=after.initialization_forgotten ||
@@ -5224,7 +5224,7 @@ std::optional<Engine::Json> Engine::preservation_region(const State& state, cons
         !region.symbolic_cells.empty() || !region.initialized_ranges.empty()) return {};
     Json result = Json::array({static_cast<int>(region.kind),static_cast<int>(region.nullness),
         region.all_ones_address.has_value()?(*region.all_ones_address?2:1):0,
-        region.native_synchronous,region.native_inheritable,region.native_thread_dpi_context,region.native_entry_argv_count,region.native_entry_string_source,
+        region.native_synchronous,region.native_inheritable,region.native_thread_dpi_context,region.native_entry_argv_count,region.native_entry_string_source,region.native_entry_argv_invalidated,
         region.owner_frame,region.storage_frame,region.backing,region.backing_offset,region.occupant,
         region.storage_ended,region.placement_object,region.parent,region.sum_generation,
         region.object_type.class_type ? region.object_type.class_type.index()+1 : 0,

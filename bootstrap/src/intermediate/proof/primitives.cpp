@@ -272,6 +272,17 @@ void Engine::expose_native_arguments(State& state,const std::vector<Value>& args
             (!reached.read_only && !compact_array_shape(reached));
     };
     const auto block_compact=[&](Region& reached) {
+        // Startup strings may alias one another even when separate loads
+        // generated fresh abstract regions. Any actual exposure (including
+        // lost pointer bits) invalidates the original vector receipt and
+        // thereby all previously loaded and future string witnesses. This
+        // sticky relation is independent of optional native-borrow flags.
+        if (reached.native_entry_argv_count) reached.native_entry_argv_invalidated=true;
+        if (reached.native_entry_string_source) {
+            reached.native_entry_argv_invalidated=true;
+            const auto vector=state.regions.find(reached.native_entry_string_source);
+            if (vector!=state.regions.end()) vector->second.native_entry_argv_invalidated=true;
+        }
         if (compact_array_shape(reached)) reached.compact_array_blocked=true;
         if (const auto marker=reached.cells.find(0);marker!=reached.cells.end() &&
             marker->second.value.integral_array_run) reached.cells.erase(marker);
@@ -3272,6 +3283,7 @@ std::vector<Outcome> Engine::apply_primitive(const Function& fn,const Primitive&
                     cell.value=state.remember(std::move(cell.value));
                 }
                 after.compact_array_blocked|=state.regions.at(child->context).compact_array_blocked;
+                after.native_entry_argv_invalidated|=state.regions.at(child->context).native_entry_argv_invalidated;
                 if (state.compact_array_unknown_observer || after.compact_array_blocked)
                     if (const auto marker=after.cells.find(0);marker!=after.cells.end() &&
                         marker->second.value.integral_array_run) after.cells.erase(marker);
@@ -3297,6 +3309,7 @@ std::vector<Outcome> Engine::apply_primitive(const Function& fn,const Primitive&
                     auto after=snapshot;
                     for (auto& [offset,cell]:after.cells) cell.value=rebind(rebind,std::move(cell.value));
                     after.compact_array_blocked|=state.regions.at(id).compact_array_blocked;
+                    after.native_entry_argv_invalidated|=state.regions.at(id).native_entry_argv_invalidated;
                     if (state.compact_array_unknown_observer || after.compact_array_blocked)
                         if (const auto marker=after.cells.find(0);marker!=after.cells.end() &&
                             marker->second.value.integral_array_run) after.cells.erase(marker);
@@ -3542,8 +3555,10 @@ std::vector<Outcome> Engine::apply_primitive(const Function& fn,const Primitive&
             parent.native_abort_observer|=child.state.native_abort_observer;
             parent.compact_array_unknown_observer|=child.state.compact_array_unknown_observer;
             for (auto& [id,region]:parent.regions) {
-                if (const auto newer=child.state.regions.find(id);newer!=child.state.regions.end())
+                if (const auto newer=child.state.regions.find(id);newer!=child.state.regions.end()) {
                     region.compact_array_blocked|=newer->second.compact_array_blocked;
+                    region.native_entry_argv_invalidated|=newer->second.native_entry_argv_invalidated;
+                }
                 if (parent.compact_array_unknown_observer || region.compact_array_blocked)
                     if (const auto marker=region.cells.find(0);marker!=region.cells.end() &&
                         marker->second.value.integral_array_run) region.cells.erase(marker);

@@ -218,6 +218,7 @@ struct Region {
     // for the supported readonly main signature.
     Id native_entry_argv_count{};
     Id native_entry_string_source{}; // actual argv vector identity
+    bool native_entry_argv_invalidated{}; // sticky even without optional native-borrow tracking
     std::vector<RetiredPrefix> retired_prefixes;
     bool retired_typed_prefix{};
     // Contiguous live class range [first,end). Materialized elements
