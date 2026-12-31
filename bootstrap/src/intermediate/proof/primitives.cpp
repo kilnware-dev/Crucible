@@ -530,11 +530,27 @@ void Engine::native_opaque_use(State& state,Frame& frame,const Value& handle,con
         })) fail(span,"opaque handle use must designate an original native argument before observation");
         const auto allow=state.interval(*extra);
         if (!allow.exact() || (allow.low!=0 && allow.low!=1)) fail(span,"opaque borrowed handle permission must be established");
+        // A prior checked non-consuming native operation (e.g. wait)
+        // may expose an already constrained input without ending it.
+        // Strengthen its original incoming capability on a later use
+        // (e.g. wait's owned-or-borrowed -> close's owned requirement),
+        // but never introduce a first resource assumption after exposure.
+        const bool established_input=region.family=="native_handle" &&
+            region.alive==Liveness::Live && region.nullness==Nullness::NonNull &&
+            !state.has_children() && !region.parent && !region.backing && !region.placement_object && !region.storage_ended &&
+            !region.parameter_typed_lifetime && !region.has_objects() && !region.declared_bytes &&
+            !region.initialization_forgotten && !region.foreign_consumed && !region.discarded_range &&
+            !region.quantified_read_origin && region.possible_releases.empty();
         const bool inferred=region.kind==RegionKind::Parameter && region.parameter && state.infer_requirements &&
-            region.alive!=Liveness::Dead && region.nullness!=Nullness::Null && !region.all_ones_address.value_or(false) && !region.native_exposed;
+            region.alive!=Liveness::Dead && region.nullness!=Nullness::Null && !region.all_ones_address.value_or(false) &&
+            (region.family.empty() || region.family=="native_handle") && (!region.native_exposed || established_input);
         if (inferred) {
             state.require(describe_region(state,address.region)+" requires live "+(allow.low?"owned or borrowed":"owned")+" native handle identity",span);
             region.alive=Liveness::Live;region.nullness=Nullness::NonNull;region.family="native_handle";
+            // Preserve the actual pre-observation requirement on this
+            // lexical native call. A symbolic input is not a concrete
+            // acquired/observed handle, and this witness does not create one.
+            if (handle.symbol) frame.abstract_resource_requirements.insert(handle.symbol);
         }
         const bool owned=region.kind==RegionKind::Resource && region.family=="native_handle";
         const bool borrowed=region.kind==RegionKind::External && region.family=="native_borrowed_handle";
@@ -2265,7 +2281,20 @@ std::vector<Outcome> Engine::abstract_thread_call(const Function& helper,State s
                 const auto& region=state.regions.at(address.region);
                 const bool owned=region.kind==RegionKind::Resource && region.family==opaque_handle_family;
                 const bool borrowed=region.kind==RegionKind::External && region.family=="native_borrowed_handle";
-                if ((!owned && !borrowed) || region.alive!=Liveness::Live || region.nullness!=Nullness::NonNull ||
+                // Independent source-body analysis may infer the incoming
+                // handle requirement in the pre-observation contract above.
+                // Keep it a Parameter: actual callers must establish an
+                // owned or borrowed live handle by replaying the native
+                // contract. No concrete child or its permission is inferred.
+                const bool inferred=state.infer_requirements && !state.has_children() &&
+                    region.kind==RegionKind::Parameter && region.parameter &&
+                    region.family==opaque_handle_family && args[0].symbol &&
+                    frame.abstract_resource_requirements.contains(args[0].symbol) &&
+                    !region.parent && !region.backing && !region.placement_object && !region.storage_ended &&
+                    !region.parameter_typed_lifetime && !region.has_objects() && !region.declared_bytes &&
+                    !region.initialization_forgotten && !region.foreign_consumed && !region.discarded_range && !region.quantified_read_origin &&
+                    !region.all_ones_address.value_or(false) && region.possible_releases.empty();
+                if ((!owned && !borrowed && !inferred) || region.alive!=Liveness::Live || region.nullness!=Nullness::NonNull ||
                     (region.object_type.class_type && region.object_type!=args[0].type))
                     fail(span,"native wait requires an exact live owned or observed borrowed opaque handle");
                 if (std::none_of(state.children.begin(),state.children.end(),[&](const auto& child) {
