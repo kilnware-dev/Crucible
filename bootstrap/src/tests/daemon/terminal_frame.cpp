@@ -180,11 +180,12 @@ TEST_CASE("Workspace progress reserves three rows and diagnostics retain a fixed
                 const TerminalWorkspaceLayout layout(width, height, count);
                 if (layout.frame.split) {
                     REQUIRE(layout.detail_begin == layout.bar_row + 1);
-                    REQUIRE(layout.targets_begin == layout.detail_begin + 3);
+                    REQUIRE(layout.targets_begin == layout.detail_begin + 3 + layout.section_gap);
                     REQUIRE(layout.frame.right >= layout.frame.left);
                     if (width >= 92) REQUIRE(layout.frame.right * 100 >= (width - 3) * 55);
                     REQUIRE(layout.diagnostics_rows >= layout.target_rows);
-                    REQUIRE(layout.diagnostics_heading == layout.targets_begin + layout.target_rows);
+                    REQUIRE(layout.diagnostics_heading == layout.targets_begin + layout.target_rows + layout.section_gap);
+                    REQUIRE(layout.operation_row == (layout.body >= 15 ? 2 : 1));
                     REQUIRE(layout.diagnostics_rows >= 1);
                     REQUIRE(layout.diagnostics_begin + layout.diagnostics_rows == layout.body);
                     const TerminalTheme mono{false};
@@ -215,4 +216,22 @@ TEST_CASE("Test tree branches retain severity and indentation across wrapped row
     REQUIRE(deep.front().gutter == "…└── ");
     REQUIRE(deep.back().tone == TerminalTone::failure);
     for (const auto& row : deep) REQUIRE(characters(row.plain()) <= 12);
+}
+
+TEST_CASE("Terminal footer joins a clipped diagnostic gutter and headings retain a rule") {
+    using namespace driver::daemon;
+    const auto joint = utf8_text(u8"\u2534");
+    const auto rule = utf8_text(u8"\u2500");
+    const TerminalFrame frame(90, 24);
+    const auto left = wrap_terminal_log({" 93 " + utf8_text(u8"\u2502") + " source"}, 30);
+    REQUIRE(left.front().diagnostic_column() == 4);
+    auto separator = frame.separator(left.front().diagnostic_column(), 2);
+    REQUIRE(characters(separator) == frame.width);
+    REQUIRE(characters(std::string_view(separator).substr(0, separator.find(joint))) == 6);
+    auto second = separator.find(joint, separator.find(joint) + joint.size());
+    REQUIRE(characters(std::string_view(separator).substr(0, second)) == frame.left + 1);
+    auto third = separator.find(joint, second + joint.size());
+    REQUIRE(characters(std::string_view(separator).substr(0, third)) == frame.left + 5);
+    REQUIRE(TerminalFrame::heading("Diagnostics / very long target name", 20).ends_with(rule));
+    REQUIRE(TerminalFrame::heading("Diagnostics / very long target name", 20).find(utf8_text(u8"\u2026")) != std::string::npos);
 }

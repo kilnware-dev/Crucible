@@ -282,18 +282,19 @@ struct TerminalView::Impl {
 
         std::vector<std::string> right(body, std::string(right_width, ' '));
         std::vector<bool> right_connect(body);
+        std::optional<std::size_t> right_gutter, left_gutter;
         const auto put_right = [&](std::size_t at, std::string_view text, TerminalTone style = TerminalTone::text) {
             if (at < right.size()) right[at] = theme.paint(padded(terminal_ellipsis(text, right_width), right_width), style);
         };
         std::string diagnostic_heading;
         if (layout.split) {
             put_right(TerminalWorkspaceLayout::profile_row, profile_text, TerminalTone::subdued);
-            put_right(TerminalWorkspaceLayout::operation_row, heading, tone);
-            put_right(TerminalWorkspaceLayout::bar_row, bar, tone);
+            put_right(geometry.operation_row, heading, tone);
+            put_right(geometry.bar_row, bar, tone);
             // Exactly three reserved rows under the bar, even when idle.
-            put_right(TerminalWorkspaceLayout::detail_begin, stage, tone);
-            put_right(TerminalWorkspaceLayout::detail_begin + 1, counters, TerminalTone::text);
-            put_right(TerminalWorkspaceLayout::detail_begin + 2, elapsed, TerminalTone::subdued);
+            put_right(geometry.detail_begin, stage, tone);
+            put_right(geometry.detail_begin + 1, counters, TerminalTone::text);
+            put_right(geometry.detail_begin + 2, elapsed, TerminalTone::subdued);
             auto target = targets.begin();
             const auto active_target = targets.find(selected);
             for (std::size_t i = 0; i < geometry.target_rows; ++i) {
@@ -305,7 +306,7 @@ struct TerminalView::Impl {
                 const auto marker = target->first == selected ? "> " : "  ";
                 const auto selected_tone = target->first == selected ? TerminalTone::selected : TerminalTone::text;
                 const auto label = terminal_ellipsis(marker + target->first, right_width - 2);
-                right[TerminalWorkspaceLayout::targets_begin + i] = theme.paint(target_glyph(target->second), target_tone(target->second)) + " " +
+                right[geometry.targets_begin + i] = theme.paint(target_glyph(target->second), target_tone(target->second)) + " " +
                     theme.paint(padded(label, right_width - 2), selected_tone);
                 ++target;
             }
@@ -327,6 +328,7 @@ struct TerminalView::Impl {
                     auto& item = diagnostic_rows[diagnostic_start + i];
                     right[at] = item.paint(theme, right_width);
                     right_connect[at] = item.connect_left;
+                    if (at + 1 == body) right_gutter = item.diagnostic_column();
                 }
             }
         }
@@ -382,7 +384,10 @@ struct TerminalView::Impl {
             const auto index = i >= left.size() ? start + i - left.size() : end;
             std::string first;
             const bool connection = mode != Mode::help && index < end && log[index].connect_left;
-            if (mode != Mode::help && index < end) first = log[index].paint(theme, left_width);
+            if (mode != Mode::help && index < end) {
+                first = log[index].paint(theme, left_width);
+                if (i + 1 == body) left_gutter = log[index].diagnostic_column();
+            }
             else {
                 const auto value = i < left.size() ? std::string_view(left[i]) :
                     index < end ? std::string_view(wrapped_help[index]) : std::string_view{};
@@ -394,7 +399,7 @@ struct TerminalView::Impl {
             else row(i + 2, theme.inset_panes(layout, first, layout.split ? right[i] : std::string{}, connection,
                 layout.split && right_connect[i]));
         }
-        row(height - 2, theme.border(layout.separator()));
+        row(height - 2, theme.border(layout.separator(left_gutter, right_gutter)));
         const auto offset = [&] {
             std::size_t start = 0;
             while (characters(std::string_view(input).substr(start, cursor - start)) + 6 >= width && start < cursor)

@@ -35,8 +35,8 @@ struct TerminalTheme {
     std::string border(std::string_view text) const { return paint(text, TerminalTone::border); }
 
     std::string heading(std::string_view label, std::size_t cells) const {
-        if (cells <= 3 || label.empty()) return border(TerminalFrame::horizontal(cells));
-        auto text = clipped(label, cells - 3);
+        if (cells <= 4 || label.empty()) return border(TerminalFrame::horizontal(cells));
+        auto text = TerminalFrame::heading_label(label, cells);
         return border(TerminalFrame::horizontal(1)) + " " + paint(text, TerminalTone::accent) + " " +
             border(TerminalFrame::horizontal(cells - characters(text) - 3));
     }

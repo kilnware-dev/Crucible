@@ -95,6 +95,10 @@ struct TerminalLogRow {
     std::size_t logical_line{}, logical_row{};
 
     std::string plain() const { return gutter + text; }
+    std::optional<std::size_t> diagnostic_column() const {
+        if (!diagnostic_gutter(gutter)) return {};
+        return characters(std::string_view(gutter).substr(0, gutter.find(utf8_text(u8"\u2502"))));
+    }
     std::string paint(const TerminalTheme& theme, std::size_t width) const {
         const auto prefix = clipped(gutter, width);
         const auto body = clipped(text, width - characters(prefix));

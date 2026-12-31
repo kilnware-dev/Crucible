@@ -12,11 +12,9 @@ namespace driver::daemon {
 // a long stage name nor a new diagnostic can move the targets.
 struct TerminalWorkspaceLayout {
     static constexpr std::size_t profile_row = 0;
-    static constexpr std::size_t operation_row = 1;
-    static constexpr std::size_t bar_row = 2;
-    static constexpr std::size_t detail_begin = 3;
     static constexpr std::size_t detail_count = 3;
-    static constexpr std::size_t targets_begin = detail_begin + detail_count;
+    std::size_t operation_row = 1, bar_row = 2, detail_begin = 3;
+    std::size_t targets_begin = detail_begin + detail_count, section_gap{};
 
     TerminalFrame frame;
     std::size_t body, target_rows{}, diagnostics_heading{}, diagnostics_begin{}, diagnostics_rows{};
@@ -27,10 +25,18 @@ struct TerminalWorkspaceLayout {
         if (frame.split) {
             // Targets are a compact list, not half the inspection space.
             // After reserving the divider, give diagnostics the majority.
-            const auto remaining = body - targets_begin;
+            // Tall consoles can afford real whitespace between the profile,
+            // workspace progress, target rows and diagnostics. Short windows
+            // keep their compact guaranteed minimum diagnostics area.
+            if (body >= 15) {
+                ++operation_row; ++bar_row; ++detail_begin;
+                targets_begin = detail_begin + detail_count + 1;
+                section_gap = 1;
+            }
+            const auto remaining = body - targets_begin - section_gap;
             const auto target_budget = std::max<std::size_t>(1, (remaining - 1) / 3);
             target_rows = std::min(target_count, target_budget);
-            diagnostics_heading = targets_begin + target_rows;
+            diagnostics_heading = targets_begin + target_rows + section_gap;
             diagnostics_begin = diagnostics_heading + 1;
             diagnostics_rows = body - diagnostics_begin;
         } else {
