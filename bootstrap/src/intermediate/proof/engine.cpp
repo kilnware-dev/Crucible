@@ -7861,11 +7861,13 @@ std::vector<Outcome> Engine::run_program(const Function& entry,State state,const
             call_stack.empty() && active_invocations.empty() && args.size()==2 && args[0].symbol &&
             args[1].address.kind==AddressKind::Region && !args[1].address.sum_member && !args[1].address.offset_symbol &&
             args[1].address.offset.exact() && args[1].address.offset.low==0) {
-            // Hosted entry argument storage is installed by the actual
-            // executable CRT contract, never a similarly named source fn.
+            // The original hosted-entry receipt identifies the actual
+            // compiler-owned boundary, not a current memory permission.
+            // Preserve even an invalidated argv region and every existing
+            // exposure flag; actual native publication blocks collection.
             const auto argv=start.state().regions.find(args[1].address.region);
             if (argv!=start.state().regions.end() && argv->second.alive==Liveness::Live &&
-                !argv->second.native_entry_argv_invalidated && argv->second.native_entry_argv_count==args[0].symbol)
+                argv->second.native_entry_argv_count==args[0].symbol)
                 project_closed_call(start,1,args,true);
         }
         guard_native_stack(entry.span);
