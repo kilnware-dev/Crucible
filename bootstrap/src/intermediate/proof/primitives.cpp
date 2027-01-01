@@ -271,6 +271,15 @@ void Engine::note_projection_exposure(const State& state,const std::vector<Value
 void Engine::expose_native_arguments(State& state,const std::vector<Value>& args,Id source_global_publication,
     bool block_publication_only) {
     note_projection_exposure(state,args);
+    const bool window_owner_trace=std::getenv("CRUCIBLE_WINDOW_OWNER_TRACE")!=nullptr;
+    if (window_owner_trace) {
+        const auto* caller=call_stack.empty()?nullptr:program.find(call_stack.back());
+        const auto name=caller?identifiers.find(caller->name):std::string_view{};
+        for (const auto& arg:args) if (arg.address.kind==AddressKind::Region)
+            std::fprintf(stderr,"WINDOW_OWNER_TRACE exposure caller=%.*s region=%llu publication=%llu bits=%d observer=%d\n",
+                static_cast<int>(name.size()),name.data(),static_cast<unsigned long long>(arg.address.region),
+                static_cast<unsigned long long>(source_global_publication),block_publication_only,state.native_unknown_global_observer);
+    }
     // Abort isolation needs a separate monotone observer record even if
     // borrowed-native-value tracking was not instantiated. Its conservative
     // bit does not manufacture ordinary borrow/publication exposure facts.
@@ -1393,6 +1402,20 @@ std::vector<Outcome> Engine::native_window_class_operation(State state,Frame& fr
         if (!backing) fail(span,"native creation context has no independent allocation backing");
         const auto& allocation=state.regions.at(backing);
         const auto found=allocation.object_regions.find(0);
+        if (std::getenv("CRUCIBLE_WINDOW_OWNER_TRACE")) {
+            std::fprintf(stderr,"WINDOW_OWNER_TRACE creation backing=%llu kind=%d alive=%d nullness=%d discarded=%d ended=%d exposed=%d blocked=%d publication=%llu count=%zu found=%d observer=%d\n",
+                static_cast<unsigned long long>(backing),static_cast<int>(allocation.kind),static_cast<int>(allocation.alive),static_cast<int>(allocation.nullness),
+                allocation.discarded_range,allocation.storage_ended,allocation.native_exposed,allocation.native_global_publication_blocked,
+                static_cast<unsigned long long>(allocation.native_global_publication),allocation.object_regions.size(),found!=allocation.object_regions.end(),state.native_unknown_global_observer);
+            for (const auto& [slot,id]:state.global_slots) {
+                if (slot>=program.named_storage.size()) continue;
+                const auto& region=state.regions.at(id);
+                for (const auto& [offset,cell]:region.cells) if (cell.value.address.kind==AddressKind::Region &&
+                    (cell.value.address.region==backing || (found!=allocation.object_regions.end() && cell.value.address.region==found->second)))
+                    std::fprintf(stderr,"WINDOW_OWNER_TRACE exact global alias slot=%zu id=%llu tls=%d exposed=%d blocked=%d\n",slot,static_cast<unsigned long long>(id),
+                        program.thread_local_slots.contains(slot),region.native_exposed,region.native_global_publication_blocked);
+            }
+        }
         if (allocation.kind!=RegionKind::Resource || allocation.alive!=Liveness::Live || allocation.nullness!=Nullness::NonNull ||
             allocation.discarded_range || allocation.storage_ended || allocation.native_exposed || allocation.native_global_publication_blocked || allocation.object_regions.size()!=1 || found==allocation.object_regions.end())
             fail(span,"native creation context must retain one actual live independent placed object");

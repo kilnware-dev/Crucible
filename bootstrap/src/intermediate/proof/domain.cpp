@@ -1,6 +1,8 @@
 #include "intermediate/proof/engine.hpp"
 #include "intermediate/proof/numeric.hpp"
 #include <charconv>
+#include <cstdio>
+#include <cstdlib>
 #include <limits>
 
 namespace intermediate::proof {
@@ -1511,9 +1513,48 @@ void Engine::store(State& state, const Value& pointer, const Value& value, Type 
                 const auto& r=state.regions.at(root);root=r.parent?r.parent:r.backing;
             }
             const auto& r=state.regions.at(root);
-            // Storing a stack address in native-reachable memory exposes
-            // that stack object for subsequent native observations.
-            if (r.native_exposed || r.native_global_publication_blocked || (native_borrows_available &&
+            // The final consumer's compiler-owned private TLS accessor
+            // returns the actual current-thread slot. Retaining a source
+            // alias there is not handing its storage to native code. Keep
+            // the publication witness so later unknown observations revoke
+            // it, and still traverse actual cells if the TLS address escapes.
+            const auto private_tls=[&] {
+                const bool trace=std::getenv("CRUCIBLE_WINDOW_OWNER_TRACE")!=nullptr;
+                if (trace && r.kind==RegionKind::Global) std::fprintf(stderr,"WINDOW_OWNER_TRACE tls candidate root=%llu direct=%d pointerdepth=%d same=%d child=%d borrow=%d exposed=%d blocked=%d\n",
+                    static_cast<unsigned long long>(root),pointer.address.region==root,type.pointer_depth,same_object_type(type,r.object_type),state.has_children(),native_borrows_available,r.native_exposed,r.native_global_publication_blocked);
+                if (!native_borrows_available || !executable_target || !state.running_program || state.independent_library_globals ||
+                    state.child_first_id || state.has_children() || state.native_unknown_global_observer || r.native_exposed ||
+                    r.native_global_publication_blocked || r.kind!=RegionKind::Global || r.alive!=Liveness::Live ||
+                    r.owner_frame || r.storage_ended || r.parent || r.backing || pointer.address.region!=root ||
+                    pointer.address.offset_symbol || pointer.address.sum_member || !pointer.address.offset.exact() || pointer.address.offset.low!=0 ||
+                    type.pointer_depth!=1 || !same_object_type(type,r.object_type)) return false;
+                std::optional<usize> slot;
+                for (const auto& [index,id]:state.global_slots) if (id==root) {
+                    if (slot) return false;
+                    slot=index;
+                }
+                if (!slot || *slot>=program.named_storage.size() || *slot>=program.globals.size() ||
+                    !program.thread_local_slots.contains(*slot) || !program.materialized_source_global_slots.contains(*slot)) return false;
+                const auto& named=program.named_storage[*slot];
+                if (trace) std::fprintf(stderr,"WINDOW_OWNER_TRACE tls named slot=%zu external=%d dynamic=%d symbol=%s import=%s\n",*slot,named.external,named.dynamic_import,named.native_symbol.c_str(),named.import_library.c_str());
+                if (named.external || named.dynamic_import || !named.native_symbol.empty()) return false;
+                const auto at=program.thread_local_accessors.find(*slot);
+                const auto* accessor=at==program.thread_local_accessors.end()?nullptr:program.find(at->second);
+                if (trace) std::fprintf(stderr,"WINDOW_OWNER_TRACE tls accessor slot=%zu private=%d replay=%d external=%d extern=%d ABI=%s symbol=%s blocks=%zu\n",
+                    *slot,accessor?accessor->source_private_tls_accessor:0,accessor?accessor->source_replayed_caller_requirements:0,
+                    accessor?accessor->external:0,accessor?accessor->native_extern:0,accessor?accessor->function_abi.c_str():"none",
+                    accessor?accessor->native_symbol.c_str():"none",accessor?accessor->blocks.size():0);
+                return accessor && accessor->source_private_tls_accessor && accessor->source_replayed_caller_requirements &&
+                    !accessor->external && !accessor->native_extern && !accessor->exported && accessor->function_abi.empty() &&
+                    accessor->native_symbol=="$tls::"+named.import_library+"::"+std::string(identifiers.find(named.name)) &&
+                    !accessor->blocks.empty();
+            }();
+            if (private_tls) {
+                // Record sticky publication provenance without manufacturing
+                // actual native exposure. The existing unknown observer and
+                // exact address traversal paths still invalidate this alias.
+                expose_native_arguments(state,{value},root,true);
+            } else if (r.native_exposed || r.native_global_publication_blocked || (native_borrows_available &&
                 (r.kind==RegionKind::Global || r.kind==RegionKind::Resource || r.kind==RegionKind::External)) ||
                 (!native_borrows_available && (r.kind==RegionKind::External ||
                     (r.kind==RegionKind::Global && !internal_source_global(state,root))))) {

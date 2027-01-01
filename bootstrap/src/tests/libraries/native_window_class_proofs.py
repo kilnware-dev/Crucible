@@ -666,3 +666,64 @@ with tempfile.TemporaryDirectory(prefix='crucible-window-context-') as directory
         assert (result.returncode == 0 if expected is None else result.returncode != 0 and expected in output), (name, output)
         if name == 'consumed-record-load-still-requires-proof':
             assert 'null has no such proof' in output and 'registration_demo::callback' in output, (name, output)
+
+
+# A compiler-owned current-thread source TLS slot may retain an actual
+# source pointer without making it a foreign native pointer. The producer
+# must be genuinely source-materialized, not an ordinary exported TLS ABI.
+# Retention of the slot's address by a native call still poisons the owner.
+tls_source = r'''namespace window_tls {
+    export class Payload { public: i32 value; }
+    thread_local mut Payload* pending;
+    export fn retain(mut Payload* owner) { pending = owner; }
+    export fn read() -> mut Payload* { return pending; }
+    export fn address_of_pending() -> mut Payload mut** { return &pending; }
+}
+'''
+tls_creation = creation_base.replace('class Payload { i32 value; }',
+    'include <producer>; import <producer>;').replace('Payload', 'window_tls::Payload')
+tls_allocation = '''    mut window_tls::Payload* owner = (mut window_tls::Payload*)clib::malloc(#sizeof(window_tls::Payload));
+    if (owner == nullptr) { return 0; }
+    new window_tls::Payload() @ (owner);
+'''
+tls_creation = tls_creation.replace(tls_allocation, '').replace('    wchar[2] name;', tls_allocation +
+    '''    window_tls::retain(owner);
+    if (window_tls::read() != owner) { mut i32* bad = nullptr; *bad = 1; }
+    EXPOSE
+    wchar[2] name;''').replace('BODY',creation_call).replace('if ((u16)atom == 0) { discard', 'if ((u16)atom == 0) { window_tls::retain(nullptr); discard')
+tls_cases = (
+    ('creation-replay-private-tls-owner', tls_creation.replace('EXPOSE',''),
+        'complete creation and reentrant dispatch effects remain unmodeled'),
+    ('creation-replay-private-tls-slot-exposed', tls_creation.replace('extern "system" fn procedure',
+        'extern "C" abstract fn expose_pending(mut void* slot) { expose_pending(slot); }\nextern "system" fn procedure')
+        .replace('EXPOSE','expose_pending((mut void*)window_tls::address_of_pending());'),
+        'native creation context must retain one actual live independent placed object'),
+    ('creation-replay-private-tls-owner-exposed', tls_creation.replace('extern "system" fn procedure',
+        'extern "C" abstract fn expose_pending(mut void* slot) { expose_pending(slot); }\nextern "system" fn procedure')
+        .replace('EXPOSE','expose_pending((mut void*)owner);'),
+        'native creation context must retain one actual live independent placed object'),
+    ('creation-replay-private-tls-owner-address-bits', tls_creation.replace('EXPOSE','usize bits=(usize)owner; discard bits;'),
+        'native creation context must retain one actual live independent placed object'),
+    ('creation-replay-private-tls-unknown-observation', tls_creation.replace('extern "system" fn procedure',
+        'extern "C" abstract fn unknown_pointer() -> mut void* { return unknown_pointer(); }\nextern "C" abstract fn expose_pending(mut void* slot) { expose_pending(slot); }\nextern "system" fn procedure')
+        .replace('EXPOSE','expose_pending(unknown_pointer());'),
+        'native creation context must retain one actual live independent placed object'),
+)
+with tempfile.TemporaryDirectory(prefix='crucible-window-tls-') as directory:
+    root = Path(directory)
+    project = manifest.replace('  app:\n', '  producer:\n    type: static\n    entry: producer.cb\n  app:\n')
+    (root / 'cinnabar.yaml').write_text(project, encoding='utf-8')
+    for lib in ('windows', 'clib', 'runtime'):
+        shutil.copytree(repo / 'libs' / lib, root / 'libs' / lib)
+    (root / 'producer.cb').write_text('module producer { include "tls.cb"; import "tls.cb"; }', encoding='utf-8')
+    (root / 'tls.cb').write_text(tls_source, encoding='utf-8')
+    result = subprocess.run([compiler, '--batch', 'build', 'cinnabar.yaml', 'producer'], cwd=root,
+                            capture_output=True, text=True, timeout=30)
+    assert result.returncode == 0, result.stdout + result.stderr
+    for name, body, expected in tls_cases:
+        (root / 'app.cb').write_text(body, encoding='utf-8')
+        result = subprocess.run([compiler, '--batch', 'build', 'cinnabar.yaml', 'app'], cwd=root,
+                                capture_output=True, text=True, timeout=15)
+        output = result.stdout + result.stderr
+        print(name, 'exit', result.returncode, flush=True)
+        assert result.returncode != 0 and expected in output, (name, output)
