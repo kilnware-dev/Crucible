@@ -6832,7 +6832,7 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                     goto next_path;
                 }
                 if (core::abstract_proof_intrinsic(proof_operation)) {
-                    if (!fn.abstract_contract || !ins.boolean || args.empty())
+                    if (!fn.abstract_contract || !ins.boolean || (args.empty() && proof_operation!=core::Intrinsic::AbstractRequireScopedSynchronousIo))
                         fail(ins.span,"abstract proof intrinsic requires an abstract contract");
                     if (proof_operation==core::Intrinsic::AbstractObserveTermination) {
                         if (!fn.external || !frame.abstract_observation || args.size()!=1 || builtin(frame.abstract_observation->type)!=K::kw_void)
