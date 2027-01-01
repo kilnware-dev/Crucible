@@ -308,7 +308,7 @@ class Coordinator::Impl {
         auto candidate = candidate_dir / ((p.settings.target.debug && !p.target_name.empty() ? p.target_name : "artifact")+artifact_extension(p.kind, p.settings.target.triple));
         if (frontend::library::is_library(p.kind) || p.kind == backend::ArtifactKind::library_interface)candidate = candidate_dir / (p.settings.library_name + artifact_extension(p.kind, p.settings.target.triple));
         if (workspace_builds && p.kind == backend::ArtifactKind::executable)
-            candidate = candidate_dir / executable_generation_name(random_id(), artifact_extension(p.kind, p.settings.target.triple));
+            candidate = candidate_dir / (p.target_name + artifact_extension(p.kind, p.settings.target.triple));
         struct CandidateCleanup {
             std::filesystem::path path;
             ~CandidateCleanup() { if (!path.empty()) { std::error_code ec; std::filesystem::remove_all(path, ec); } }

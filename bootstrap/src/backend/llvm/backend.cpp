@@ -601,7 +601,9 @@ static core::Result<void> compile_impl(const intermediate::Program& program, con
         "/defaultlib:libcmt", "/defaultlib:oldnames"};
     argument_storage.push_back(native_archive ? "/wholearchive:" + object_path.string() : object_path.string());
     if (program.debug) {
-        auto pdb = output; pdb += ".pdb";
+        auto pdb = output;
+        if (artifact == ArtifactKind::executable) pdb.replace_extension(".pdb");
+        else pdb += ".pdb";
         argument_storage.push_back("/DEBUG:FULL");
         argument_storage.push_back("/PDB:" + pdb.string());
         argument_storage.push_back("/PDBALTPATH:%_PDB%");
@@ -650,7 +652,9 @@ static core::Result<void> compile_impl(const intermediate::Program& program, con
         return fail("LLD failed to create the executable");
     }
     if (program.debug) {
-        auto pdb = output; pdb += ".pdb";
+        auto pdb = output;
+        if (artifact == ArtifactKind::executable) pdb.replace_extension(".pdb");
+        else pdb += ".pdb";
         if (!std::filesystem::is_regular_file(pdb)) return fail("LLD did not create the required debug PDB");
     }
 

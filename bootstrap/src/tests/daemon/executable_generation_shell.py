@@ -30,7 +30,7 @@ with tempfile.TemporaryDirectory(prefix="crucible-generation-shell-") as directo
         cold_ms = (time.monotonic() - start) * 1000
         assert canonical.is_file()
         initial = generations()
-        assert len(initial) == 1, initial
+        assert not initial, initial
         prepared = requests(shell)
         start = time.monotonic()
         assert b"Process exited with code 7" in shell.command("run --inline app")
@@ -46,7 +46,7 @@ with tempfile.TemporaryDirectory(prefix="crucible-generation-shell-") as directo
         assert b"Process exited with code 8" in shell.command("run --inline app")
         save_run_ms = (time.monotonic() - start) * 1000
         latest = generations()
-        assert len(latest) == 1 and latest.isdisjoint(initial), latest
+        assert not latest, latest
         assert requests(shell) == prepared + 1
         assert b"Process exited with code 8" in shell.command("run --inline app")
         assert generations() == latest and requests(shell) == prepared + 1
@@ -65,7 +65,7 @@ with tempfile.TemporaryDirectory(prefix="crucible-generation-shell-") as directo
         shell.wait_for(lambda data: b"[app] Build succeeded" in data, start=before)
         assert b"Process exited with code 9" in shell.command("run --inline app")
         last = generations()
-        assert len(last) == 1 and last.isdisjoint(latest)
+        assert not last
         # Save twice while a Run command is queued. A captured superseded
         # revision may fail or launch exactly its resolved image, never the
         # older 9. The next settled Run must use the final disk contents.
@@ -91,16 +91,18 @@ with tempfile.TemporaryDirectory(prefix="crucible-generation-shell-") as directo
         else:
             raise shell.failure("final rapid save did not publish")
         assert b"Process exited with code 11" in shell.command("run --inline app")
-        assert len(generations()) == 1
+        assert not generations()
         settled = requests(shell)
         assert shell.finish().returncode == 0
-    assert not generations(), "all released generations must be reclaimed on shell exit"
+    assert not generations(), "canonical output must never create numbered images"
     assert canonical.is_file()
     with Shell([str(compiler), "--plain", "--no-lsp", str(manifest)], root, 40) as shell:
         shell.wait_for(lambda data: b"[app] Build succeeded" in data)
-        assert requests(shell) == 0, "warm exact receipt must not repeat native emission"
+        # Default proofs must be established afresh after daemon restart;
+        # the persistent receipt cache intentionally is not a proof witness.
+        assert requests(shell) == 1, "proof-enabled reopen must establish one fresh native build"
         assert b"Process exited with code 11" in shell.command("run --inline app")
-        assert requests(shell) == 0
+        assert requests(shell) == 1
         assert shell.finish().returncode == 0
     assert not generations()
 print(f"PASS exact shell publication, no stale launch, warm restore, no duplicate generation. Cold {cold_ms:.2f} ms; idle Run {idle_ms:.2f} ms; active save/Run {save_run_ms:.2f} ms; final native requests {settled}.")

@@ -678,6 +678,7 @@ int run_language_server(const std::filesystem::path& file, Manifest& manifest,
         // A configuration snapshot is not a launch authorization. Only an
         // exact build-revision lease can be passed to a delayed launcher.
         result["launchRequiresLease"] = true;
+        result["launchCurrentSource"] = true;
         result["launchArtifact"] = "";
         result["launchOutputDirectory"] = "";
         result["launchWorkingDirectory"] = "";
@@ -686,6 +687,7 @@ int run_language_server(const std::filesystem::path& file, Manifest& manifest,
             const auto& target = manifest.targets.at(selected);
             if (target.kind == backend::ArtifactKind::executable) {
                 try {
+                    result["launchArtifact"] = path_text(std::filesystem::absolute(artifact_destination(selected)).lexically_normal());
                     result["launchOutputDirectory"] = path_text(std::filesystem::absolute(artifact_destination(selected).parent_path()).lexically_normal());
                     result["launchWorkingDirectory"] = path_text(std::filesystem::absolute(target.manifest_file.parent_path()).lexically_normal());
                     result["launchRunnable"] = true;
@@ -749,6 +751,13 @@ int run_language_server(const std::filesystem::path& file, Manifest& manifest,
         }
         return true;
     };
+    struct PendingLaunch {
+        Json id;
+        std::string target, profile, platform, revision;
+        std::uint64_t configuration{}, input_epoch{};
+        std::map<std::string, std::string> prerequisites;
+        bool waiting_prerequisites{};
+    };
     struct PendingBuild {
         Json id;
         std::string target;
@@ -758,6 +767,7 @@ int run_language_server(const std::filesystem::path& file, Manifest& manifest,
         std::optional<std::string> waiting_revision;
         std::map<std::string, std::string> finished;
         Json diagnostics = Json::array();
+        std::vector<PendingLaunch> fresh_launches;
     };
     struct SaveWatch {
         std::uint64_t configuration{};
@@ -765,13 +775,6 @@ int run_language_server(const std::filesystem::path& file, Manifest& manifest,
         Clock::time_point deadline;
     };
     std::optional<PendingBuild> pending_build;
-    struct PendingLaunch {
-        Json id;
-        std::string target, profile, platform, revision;
-        std::uint64_t configuration{}, input_epoch{};
-        std::map<std::string, std::string> prerequisites;
-        bool waiting_prerequisites{};
-    };
     std::map<std::string, std::uint64_t> launch_input_epochs;
     const auto notify_launch_save = [&](const std::filesystem::path& path) {
         std::map<std::string, std::string> before;
@@ -853,7 +856,42 @@ int run_language_server(const std::filesystem::path& file, Manifest& manifest,
     // the shared disk scheduler; it never compiles or publishes anything.
     std::map<std::string, SaveWatch> pending_save;
     const auto send_build_result = [&](const PendingBuild& build, Json result) {
-        transport.send({{"jsonrpc", "2.0"}, {"id", build.id}, {"result", std::move(result)}});
+        if (!build.id.is_null()) transport.send({{"jsonrpc", "2.0"}, {"id", build.id}, {"result", result}});
+        for (auto launch : build.fresh_launches) {
+            LaunchImage image;
+            auto reason = result.value("message", std::string{});
+            if (result.value("success", false)) try {
+                const auto disk_current = [&](const std::string& target, const Message& state) {
+                    return coordinator.disk_build_revision(target, state.fields[1]) && publication_current(target, state);
+                };
+                if (launch.configuration != configuration_generation || launch.input_epoch != launch_input_epochs[launch.target] ||
+                    pending_editor_inputs.load(std::memory_order_acquire) != 0 || !editor_matches_disk() ||
+                    !manifest_snapshot || capture_manifest(manifest) != manifest_snapshot ||
+                    dependency_order(build.target, false) != build.order)
+                    throw std::runtime_error("Saved sources or build configuration changed; retry Run.");
+                const auto ready = current_build_graph(build.order, request, disk_current);
+                const auto expected = result.value("buildRevision", std::string{});
+                if (!ready || ready->empty() || ready->back().first != build.target ||
+                    ready->back().second.fields[1] != expected || !current_build_graph_matches(*ready, request) ||
+                    pending_editor_inputs.load(std::memory_order_acquire) != 0)
+                    throw std::runtime_error("Build superseded or cancelled; retry Run.");
+                const auto& state = ready->back().second;
+                launch.revision = state.fields[1];
+                image = acquire_launch(launch.target, launch.revision, from_utf8(state.fields[5]));
+                if (image.executable.empty()) throw std::runtime_error("No current verified executable; retry Run.");
+                // A received editor update may be queued while files are
+                // checked. Do not hand out the lease for that obsolete view.
+                if (pending_editor_inputs.load(std::memory_order_acquire) != 0) {
+                    release_launch(image.lease); image = {};
+                    throw std::runtime_error("Saved sources changed; retry Run.");
+                }
+                reason.clear();
+            } catch (const std::exception& e) { reason = e.what(); }
+            auto response = launch_result(launch, true, std::move(image), reason.empty() && !result.value("success", false) ? "Build failed." : reason);
+            response["currentSource"] = response.at("success");
+            response["diagnostics"] = result.value("diagnostics", std::string{});
+            transport.send({{"jsonrpc", "2.0"}, {"id", launch.id}, {"result", std::move(response)}});
+        }
     };
     const auto save_result = [&](const std::string& target, bool success, std::string message,
                                  std::string diagnostics, std::filesystem::path output = {}, bool superseded = false) {
@@ -914,7 +952,8 @@ int run_language_server(const std::filesystem::path& file, Manifest& manifest,
     };
     const auto cancel_build = [&](std::string message) {
         if (!pending_build) return;
-        error_reply(pending_build->id, -32801, message);
+        if (!pending_build->id.is_null()) error_reply(pending_build->id, -32801, message);
+        for (const auto& launch : pending_build->fresh_launches) reply_launch(launch, {}, message);
         pending_build.reset();
     };
     const auto advance_build = [&] {
@@ -967,7 +1006,7 @@ int run_language_server(const std::filesystem::path& file, Manifest& manifest,
                         Json result = {{"success", true}, {"executable", path_text(output)},
                             {"runnable", manifest.targets.at(target).kind == backend::ArtifactKind::executable},
                             {"workingDirectory", path_text(manifest.targets.at(target).manifest_file.parent_path())},
-                            {"target", target}, {"message", state.fields[4]},
+                            {"target", target}, {"message", state.fields[4]}, {"buildRevision", state.fields[1]},
                             {"diagnostics", Json{{"diagnostics", diagnostics}}.dump()}};
                         send_build_result(build, std::move(result));
                         pending_build.reset();
@@ -1018,7 +1057,7 @@ int run_language_server(const std::filesystem::path& file, Manifest& manifest,
                     Json response = {{"success", success}, {"executable", path_text(output)},
                         {"runnable", success && manifest.targets.at(target).kind == backend::ArtifactKind::executable},
                         {"workingDirectory", path_text(manifest.targets.at(target).manifest_file.parent_path())},
-                        {"target", target}, {"message", state.fields[4]},
+                        {"target", target}, {"message", state.fields[4]}, {"buildRevision", state.fields[1]},
                         {"diagnostics", Json{{"diagnostics", build.diagnostics}}.dump()}};
                     send_build_result(build, std::move(response));
                     pending_build.reset();
@@ -1034,7 +1073,10 @@ int run_language_server(const std::filesystem::path& file, Manifest& manifest,
                 ++build.next;
             }
         } catch (const std::exception& e) {
-            if (pending_build) error_reply(pending_build->id, -32603, e.what());
+            if (pending_build) {
+                if (!pending_build->id.is_null()) error_reply(pending_build->id, -32603, e.what());
+                for (const auto& launch : pending_build->fresh_launches) reply_launch(launch, {}, e.what());
+            }
             pending_build.reset();
         }
     };
@@ -1353,10 +1395,12 @@ int run_language_server(const std::filesystem::path& file, Manifest& manifest,
                 reload_configuration(read_manifest(file), next_target, next_profile, next_platform);
                 result = configurations();
             } else if (method == "cinnabar/launchArtifact") {
-                // Capture the existing revision; no pipeline is triggered by
-                // Run. A superseding save or failed build cannot select the
-                // canonical output from an older revision.
+                // Existing clients may observe a ready revision passively.
+                // Fresh Run owns the build continuation and returns a lease
+                // only for its verified current saved source graph.
                 if (!message->contains("id")) continue;
+                const bool fresh = params.value("currentSource", false);
+                if (fresh) reload_if_changed();
                 if (!configuration_error.empty()) throw std::runtime_error(configuration_error);
                 PendingLaunch launch{message->at("id"), selected, profile, platform, {}, configuration_generation,
                     launch_input_epochs[selected], {}, false};
@@ -1365,6 +1409,21 @@ int run_language_server(const std::filesystem::path& file, Manifest& manifest,
                     result = launch_result(launch, false, {}, "Run configuration changed");
                 } else if (manifest.targets.at(selected).kind != backend::ArtifactKind::executable) {
                     result = launch_result(launch, false);
+                } else if (fresh) {
+                    if (!editor_matches_disk()) {
+                        result = launch_result(launch, false, {}, "Save the workspace before Run.");
+                    } else {
+                        open(selected); refresh_order();
+                        auto order = dependency_order(selected, true);
+                        if (pending_build && (pending_build->target != selected || pending_build->configuration != configuration_generation || pending_build->order != order))
+                            cancel_build("Build prerequisites changed");
+                        if (!pending_build)
+                            pending_build = PendingBuild{Json(nullptr), selected, std::move(order), configuration_generation};
+                        if (pending_build->fresh_launches.size() >= 64) throw std::runtime_error("Too many pending Run requests");
+                        pending_build->fresh_launches.push_back(std::move(launch));
+                        advance_build();
+                        continue;
+                    }
                 } else {
                     const auto observed = observe_launch(selected);
                     const auto& state = observed.state;
@@ -1413,8 +1472,19 @@ int run_language_server(const std::filesystem::path& file, Manifest& manifest,
                 if (launch != pending_launches.end()) {
                     error_reply(id, -32800, "Request cancelled"); pending_launches.erase(launch); continue;
                 }
-                if (pending_build && pending_build->id == id) {
-                    error_reply(id, -32800, "Request cancelled"); pending_build.reset(); continue;
+                if (pending_build) {
+                    auto& fresh = pending_build->fresh_launches;
+                    auto launch = std::find_if(fresh.begin(), fresh.end(), [&](const auto& item) { return item.id == id; });
+                    if (launch != fresh.end()) {
+                        error_reply(id, -32800, "Request cancelled"); fresh.erase(launch);
+                        if (fresh.empty() && pending_build->id.is_null()) pending_build.reset();
+                        continue;
+                    }
+                    if (!pending_build->id.is_null() && pending_build->id == id) {
+                        error_reply(id, -32800, "Request cancelled");
+                        if (fresh.empty()) pending_build.reset(); else pending_build->id = nullptr;
+                        continue;
+                    }
                 }
                 for (auto it = editor_requests.begin(); it != editor_requests.end(); ++it) {
                     if (it->id == id) { error_reply(id, -32800, "Request cancelled"); editor_requests.erase(it); break; }

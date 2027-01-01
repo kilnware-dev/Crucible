@@ -317,53 +317,46 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
         const bool generation = workspace_builds && kind == backend::ArtifactKind::executable;
         std::filesystem::path private_pdb;
         if (debug_pdb) {
-            private_pdb = source; private_pdb += ".pdb";
-            if (generation && !std::filesystem::is_regular_file(private_pdb)) {
-                // A verified persistent restore copies the canonical primary
-                // under its canonical name, but keeps the generation PDB's
-                // original basename (the one recorded in the executable).
-                private_pdb.clear();
-                for (const auto& entry : std::filesystem::directory_iterator(source.parent_path())) {
-                    if (entry.is_regular_file() && entry.path().extension() == ".pdb" &&
-                        executable_generation_file(entry.path())) {
-                        if (!private_pdb.empty()) throw std::runtime_error("ambiguous restored debug PDB");
-                        private_pdb = entry.path();
-                    }
-                }
-            }
+            private_pdb = source;
+            if (kind == backend::ArtifactKind::executable) private_pdb.replace_extension(".pdb");
+            else private_pdb += ".pdb";
             if (!std::filesystem::is_regular_file(private_pdb))
                 throw std::runtime_error("missing debug PDB for artifact");
         }
-        struct UnpublishedImage {
-            PublishedBuilds& publications;
-            std::filesystem::path path;
-            ~UnpublishedImage() { if (!path.empty()) publications.discard_image(path); }
-        } rollback{publications, {}};
-        if (generation) {
-            auto reused = publications.reuse_image(target, profile, platform, source, private_pdb);
-            auto image = reused ? *reused : publications.create_image(source, destination, private_pdb);
-            if (!reused) rollback.path = image.executable;
-            receipt.generation = safe_output(image.executable);
-            if (!image.symbol.empty()) receipt.files.emplace_back(private_pdb, safe_output(image.symbol));
-            receipt.files.emplace_back(source, receipt.generation);
-            try {
-                // The normal product remains visible for callers outside the
-                // workspace. It is not the path handed to a delayed launcher.
-                publish_artifact(source, destination);
-                publications.mirrored(destination, image.symbol);
-#ifdef _WIN32
-            } catch (const std::system_error& error) {
-                if (error.code().category() != std::system_category() ||
-                    (error.code().value() != ERROR_SHARING_VIOLATION && error.code().value() != ERROR_LOCK_VIOLATION &&
-                     error.code().value() != ERROR_ACCESS_DENIED && error.code().value() != ERROR_USER_MAPPED_FILE))
-                    throw;
-                receipt.output = receipt.generation;
-                std::cout << "[crucible] Canonical executable is in use; published exact generation instead: "
-                          << path_text(receipt.generation) << '\n';
-#else
-            } catch (...) { throw;
-#endif
+        // Batch and workspace builds cooperate on the canonical reservation.
+        std::optional<PublishedBuilds::Reservation> reservation;
+        if (kind == backend::ArtifactKind::executable) reservation.emplace(destination);
+        if (kind == backend::ArtifactKind::executable) {
+            // Replace the executable first: a Windows image mapped by an
+            // unmanaged process must not cause us to change its PDB. Keep
+            // the prior image privately until the matching PDB is published.
+            std::filesystem::path prior;
+            const bool changed = !same_artifact(source, destination);
+            if (debug_pdb && changed && std::filesystem::exists(destination)) {
+                prior = destination;
+                prior += ".rollback-" + std::to_string(random_id());
+                std::filesystem::copy_file(destination, prior);
             }
+            struct PriorCleanup {
+                std::filesystem::path path;
+                ~PriorCleanup() { if (!path.empty()) { std::error_code ec; std::filesystem::remove(path, ec); } }
+            } prior_cleanup{prior};
+            publish_file(source, destination);
+            if (debug_pdb) {
+                auto published_pdb = destination; published_pdb.replace_extension(".pdb");
+                try {
+                    if (private_pdb.filename() != published_pdb.filename())
+                        throw std::runtime_error("mismatched debug PDB for artifact");
+                    publish_file(private_pdb, safe_output(published_pdb));
+                } catch (...) {
+                    if (changed) {
+                        if (!prior.empty()) publish_artifact(prior, destination);
+                        else std::filesystem::remove(destination);
+                    }
+                    throw;
+                }
+            }
+            if (generation) receipt.generation = destination;
         } else {
             if (debug_pdb) {
                 auto published_pdb = destination; published_pdb += ".pdb";
@@ -392,7 +385,6 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
         }
         const auto outcome = receipt.output;
         publications.record(target, std::move(receipt));
-        rollback.path.clear();
         if (generation && observe_dependencies) {
             const auto observed = observe_dependencies(target);
             if (!observed.waiting_prerequisites && observed.failure.empty())

@@ -53,6 +53,11 @@ targets:
     type: shared
     entry: backend/main.cb
 """)
+    # The uninstalled official compiler can use the same explicitly selected
+    # provider directory as a real workspace; do not copy packages next to it.
+    if provider := os.environ.get("CRUCIBLE_TEST_PROVIDER"):
+        section = "providers:\n  - type: directory\n    path: " + json.dumps(pathlib.Path(provider).resolve().as_posix()) + "\n"
+        manifest.write_text(manifest.read_text().replace("targets:\n", section + "targets:\n", 1))
     text = 'include "api.cb"; import "api.cb";\nfn main(i32 argc, char** argv) -> i32 { Thing item; return helper(2); }\n'
     old_api = "export fn helper(i32 n) -> i32 { return n; }\nexport class Thing { public: i32 value; }\n"
     text += ("fn local_scope(i32 local_value) -> i32 {\n"
@@ -246,7 +251,8 @@ targets:
         extension = ".exe" if os.name == "nt" else ""
         expected_app = root / ".build" / "debug" / ("app" + extension)
         assert initial_configuration["launchRunnable"]
-        assert initial_configuration["launchRequiresLease"] and not initial_configuration["launchArtifact"]
+        assert initial_configuration["launchCurrentSource"]
+        assert initial_configuration["launchRequiresLease"] and pathlib.Path(initial_configuration["launchArtifact"]) == expected_app
         assert pathlib.Path(initial_configuration["launchOutputDirectory"]) == expected_app.parent
         assert pathlib.Path(initial_configuration["launchWorkingDirectory"]) == root
         send("cinnabar/configure", {"target": "dep"}, 42)
@@ -288,7 +294,7 @@ targets:
                 raise message
             if message.get("method") == "cinnabar/configurationsChanged" and message["params"]["target"] == "app":
                 snapshot = message["params"]
-                assert snapshot["launchRunnable"] and snapshot["launchRequiresLease"] and not snapshot["launchArtifact"]
+                assert snapshot["launchRunnable"] and snapshot["launchRequiresLease"] and pathlib.Path(snapshot["launchArtifact"]) == expected_app
                 assert pathlib.Path(snapshot["launchOutputDirectory"]) == expected_app.parent
                 assert pathlib.Path(snapshot["launchWorkingDirectory"]) == root
                 break
@@ -303,7 +309,7 @@ targets:
         send("cinnabar/launchArtifact", {}, 108)
         startup_launch = response(108)
         startup_generation = pathlib.Path(startup_launch["executable"])
-        assert startup_launch["success"] and startup_launch["launchLease"] and startup_generation != startup_artifact, startup_launch
+        assert startup_launch["success"] and startup_launch["launchLease"] and startup_generation == startup_artifact, startup_launch
         assert startup_generation.parent == startup_artifact.parent and startup_generation.read_bytes() == startup_artifact.read_bytes()
         send("cinnabar/releaseLaunch", {"lease": startup_launch["launchLease"]}, 1008)
         assert response(1008)["released"]
@@ -319,14 +325,23 @@ targets:
         send("cinnabar/launchArtifact", {}, 103)
         launch = response(103)
         generation = pathlib.Path(launch["executable"])
-        assert launch["success"] and launch["launchLease"] and generation != artifact and generation.parent == artifact.parent, launch
+        assert launch["success"] and launch["launchLease"] and generation == artifact, launch
         assert generation.read_bytes() == artifact.read_bytes()
         send("cinnabar/releaseLaunch", {"lease": launch["launchLease"]}, 1003)
         assert response(1003)["released"]
         assert launch["workingDirectory"] == built["workingDirectory"], launch
+        # Fresh Run is one daemon-owned build+lease RPC, not a second client
+        # build command. The already verified disk revision is reusable.
+        send("cinnabar/launchArtifact", {"currentSource": True}, 1072)
+        fresh_launch = response(1072)
+        assert fresh_launch["success"] and fresh_launch["currentSource"] and fresh_launch["buildRevision"], fresh_launch
+        assert pathlib.Path(fresh_launch["executable"]) == artifact
+        send("cinnabar/releaseLaunch", {"lease": fresh_launch["launchLease"]}, 1073)
+        assert response(1073)["released"]
+
         # The acknowledged destination is metadata; Run must still obtain
         # readiness from the authoritative passive launch request.
-        assert not snapshot["launchArtifact"] and pathlib.Path(snapshot["launchOutputDirectory"]) == artifact.parent
+        assert pathlib.Path(snapshot["launchArtifact"]) == artifact and pathlib.Path(snapshot["launchOutputDirectory"]) == artifact.parent
         assert snapshot["launchWorkingDirectory"] == built["workingDirectory"]
         opened(main, text)
         before_reconnect_tokens = tokens(main, 1005)
@@ -640,7 +655,7 @@ targets:
         missing_configuration = response(105)
         assert missing_configuration["target"] == "missing"
         assert missing_configuration["launchRunnable"]
-        assert missing_configuration["launchRequiresLease"] and not missing_configuration["launchArtifact"]
+        assert missing_configuration["launchRequiresLease"] and pathlib.Path(missing_configuration["launchArtifact"]).name == "missing" + extension
         assert pathlib.Path(missing_configuration["launchOutputDirectory"]) == root / ".build" / "debug"
         send("cinnabar/launchArtifact", {}, 106)
         missing = response(106)
@@ -654,7 +669,7 @@ targets:
         send("cinnabar/configure", {"target": "second", "profile": "release", "platform": "windows"}, 121)
         variant = response(121)
         assert variant["launchRunnable"] and variant["profile"] == "release" and variant["platform"] == "windows", variant
-        assert variant["launchRequiresLease"] and not variant["launchArtifact"]
+        assert variant["launchRequiresLease"] and pathlib.Path(variant["launchArtifact"]).name == "second.exe"
         assert pathlib.Path(variant["launchOutputDirectory"]) == root / ".build" / "release" / "windows", variant
         send("shutdown", request_id=7)
         response(7)
@@ -747,6 +762,9 @@ targets:
                     break
             assert time.monotonic() < deadline, "latest incremental edit was not analyzed"
         if editor_mode:
+            # The prior editor-only overlay intentionally differs from disk.
+            # Close it before testing a fresh saved-source launch.
+            send("textDocument/didClose", {"textDocument": {"uri": main.as_uri()}})
             from save_build import verify_save_build
             verify_save_build(root, manifest, process, console, send, response, opened, next_message)
         send("shutdown", request_id=61)
