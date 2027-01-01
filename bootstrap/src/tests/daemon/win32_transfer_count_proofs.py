@@ -2,8 +2,8 @@
 from pathlib import Path
 import subprocess, sys, tempfile
 compiler=Path(sys.argv[1]).resolve(); repo=Path(__file__).resolve().parents[4]
-platform='Windows' if sys.platform=='win32' else 'Linux'
-triple='x86_64-pc-windows-msvc' if sys.platform=='win32' else 'x86_64-unknown-linux-gnu'
+platform='Windows'
+triple='x86_64-pc-windows-msvc'
 manifest=f'''version: "2026.12"
 defaults:
   profile: checked
@@ -26,10 +26,7 @@ targets:
 '''
 # Actual shipped declarations, not fake Win32 implementations or native ABI
 # stubs. The check target intentionally does not link any Windows symbols.
-source=(repo/'libs/windows/io.cb').read_text()
-bindings=source[source.index('namespace win32 {'):]
-native_bindings = ('include <windows>; import <windows>;\n' if sys.platform=='win32' else
-                   'include "types.cb"; import "types.cb";\n'+bindings)
+native_bindings = 'include <windows>; import <windows>;\n'
 base='''include <std>; import <std::memory>;
 '''+native_bindings+'''extern "intrinsic" { fn abstract_observe_synchronous_handle(mut void* handle); }
 extern "C" abstract fn observed_blocking_handle() -> mut void* {
@@ -74,7 +71,7 @@ cases={
  'native_seek_output_unmodeled':('i64 position=0; discard win32::SetFilePointerEx(handle,0,&position,0);','native seek output position'),
 }
 with tempfile.TemporaryDirectory(prefix='win32-transfer-count-') as name:
- path=Path(name); (path/'cinnabar.yaml').write_text(manifest); (path/'types.cb').write_bytes((repo/'libs/windows/types.cb').read_bytes())
+ path=Path(name); (path/'cinnabar.yaml').write_text(manifest)
  for key,(body,expected) in cases.items():
   (path/'main.cb').write_text(base+entry.replace('BODY',body))
   checked=subprocess.run([compiler,'--batch','check','cinnabar.yaml','app'],cwd=path,text=True,capture_output=True,timeout=60)

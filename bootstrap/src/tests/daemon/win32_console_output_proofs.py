@@ -2,8 +2,8 @@
 from pathlib import Path
 import subprocess, sys, tempfile
 compiler=Path(sys.argv[1]).resolve(); repo=Path(__file__).resolve().parents[4]
-platform='Windows' if sys.platform=='win32' else 'Linux'
-triple='x86_64-pc-windows-msvc' if sys.platform=='win32' else 'x86_64-unknown-linux-gnu'
+platform='Windows'
+triple='x86_64-pc-windows-msvc'
 manifest=f'''version: "2026.12"
 defaults:
   profile: checked
@@ -25,8 +25,6 @@ targets:
       - "{(repo/'libs').as_posix()}"
 '''
 source=(repo/'libs/std/platform/win32/io/file.cb').read_text()
-native_source=(repo/'libs/windows/io.cb').read_text()
-bindings=native_source[native_source.index('namespace win32 {'):]
 # Include the actual shipped caller, with only its enclosing namespace
 # changed to avoid colliding with the host platform's standard library.
 constants='\n'.join(line for line in source.splitlines() if 'meta const u32 native_error_' in line)
@@ -34,8 +32,7 @@ start=source.index('    fn native_output_failure_kind(')
 end=source.index('    export fn write_native_file(',start)
 caller=source[source.index('    export fn write_native_console('):source.index('    export fn seek_native_file(')]
 caller='namespace console_check {\n'+constants+'\n'+source[start:end].replace('export fn','fn')+caller.replace('export fn','fn')+'}\n'
-native_bindings = ('include <windows>; import <windows>;\n' if sys.platform=='win32' else
-                   'include "types.cb"; import "types.cb";\ninclude "error.cb"; import "error.cb";\n'+bindings)
+native_bindings = 'include <windows>; import <windows>;\n'
 base='''include <std>; import <std::memory>; import <std::limits>; import <std::io>;
 '''+native_bindings+caller+'''
 extern "intrinsic" { template<typename T> fn abstract_observe_output(mut T* output, bool initialized); }
@@ -97,10 +94,29 @@ cases={
 }
 with tempfile.TemporaryDirectory(prefix='win32-console-output-') as name:
  root=Path(name); (root/'cinnabar.yaml').write_text(manifest)
- for file in ('types.cb','error.cb'):(root/file).write_bytes((repo/'libs/windows'/file).read_bytes())
  for key,(body,expected) in cases.items():
   (root/'main.cb').write_text(base+entry.replace('BODY',body))
   checked=subprocess.run([compiler,'--batch','check','cinnabar.yaml','app'],cwd=root,text=True,capture_output=True,timeout=60)
   output=checked.stdout+checked.stderr
   assert (checked.returncode==0 if expected is None else checked.returncode!=0 and expected in output),(key,output)
   print(key,'PASS',flush=True)
+
+# Same spelling and system ABI are not a native Windows guarantee on Linux.
+with tempfile.TemporaryDirectory(prefix="scoped-io-wrong-target-") as name:
+ root=Path(name)
+ (root/"cinnabar.yaml").write_text(manifest.replace("x86_64-pc-windows-msvc","x86_64-unknown-linux-gnu").replace("std::platform::Windows","std::platform::Linux"))
+ (root/"main.cb").write_text('''extern "intrinsic" fn abstract_require_scoped_synchronous_io();
+extern "system" abstract fn GetConsoleMode(mut void* handle, mut u32* mode) -> i32 {
+    abstract_require_scoped_synchronous_io();
+    return GetConsoleMode(handle,mode);
+}
+fn main(i32 argc, char** argv) -> i32 {
+    u32 mode=0;
+    discard GetConsoleMode(nullptr,&mode);
+    return 0;
+}
+''')
+ checked=subprocess.run([compiler,"--batch","check","cinnabar.yaml","app"],cwd=root,text=True,capture_output=True,timeout=60)
+ output=checked.stdout+checked.stderr
+ assert checked.returncode!=0 and "scoped synchronous I/O is only available for the Windows target" in output,output
+ print("non_windows_scoped_claim PASS",flush=True)

@@ -5712,6 +5712,8 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
     // arguments. Recheck the original arguments and their actual semantic
     // requirements both when the claim is reached and at self-observation.
     const auto require_scoped_synchronous_io=[&](State& path,Frame& current,const std::vector<Value>& actual,SourceSpan span) {
+        if (program.target_triple.find("windows")==std::string::npos)
+            fail(span,"scoped synchronous I/O is only available for the Windows target");
         auto name=identifiers.find(fn.name);
         if (const auto sep=name.rfind("::");sep!=std::string_view::npos) name.remove_prefix(sep+2);
         if (!fn.external || !fn.abstract_contract || fn.function_abi!="\"system\"" || fn.c_variadic ||
