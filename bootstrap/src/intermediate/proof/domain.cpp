@@ -1549,7 +1549,36 @@ void Engine::store(State& state, const Value& pointer, const Value& value, Type 
                     accessor->native_symbol=="$tls::"+named.import_library+"::"+std::string(identifiers.find(named.name)) &&
                     !accessor->blocks.empty();
             }();
-            if (private_tls) {
+            // A scoped native HWND is an opaque identity, not a pointer to
+            // accessible Cinnabar bytes. A checked callback may store its
+            // actual handle into a live field of the already retained owner
+            // without granting native code a new source address. Never
+            // infer this from an incomplete pointee type or arbitrary bits.
+            const auto scoped_handle_value=[&] {
+                if (state.native_window_callback_loans.empty() || !state.native_window_callback_loans.contains(root) ||
+                    state.child_first_id || state.has_children() || state.native_unknown_global_observer || r.native_exposed ||
+                    r.kind!=RegionKind::Resource || r.alive!=Liveness::Live || mode!=AccessMode::Ordinary ||
+                    pointer.address.offset_symbol || pointer.address.sum_member || !pointer.address.offset.exact() || pointer.address.offset.low!=0 ||
+                    value.type!=type || type.pointer_depth!=1 || type.reference_access || value.function || value.payload ||
+                    value.record_elements || value.array_elements || value.address.kind!=AddressKind::Region || value.address.offset_symbol ||
+                    value.address.sum_member || value.address.scalar_lifetime || value.address.prefix_origin ||
+                    !value.address.offset.exact() || value.address.offset.low!=0 || !state.native_window_userdata.contains(value.address.region)) return false;
+                const auto& destination=state.regions.at(pointer.address.region);
+                if (destination.alive!=Liveness::Live || destination.storage_ended || destination.discarded_range ||
+                    destination.native_exposed || !same_object_type(destination.object_type,type)) return false;
+                const auto& handle=state.regions.at(value.address.region);
+                const auto extent=state.extent(handle);
+                const auto* cls=program.find(type.class_type);
+                return cls && cls->incomplete && handle.object_type==value.type && handle.kind==RegionKind::External &&
+                    handle.requires_explicit_backing && handle.alive==Liveness::Live && handle.nullness==Nullness::NonNull &&
+                    handle.read_only && !handle.readable && extent.exact() && extent.low==0 && !handle.parent && !handle.backing &&
+                    !handle.placement_object && !handle.has_objects() && handle.fields.empty() && handle.cells.empty() && handle.symbolic_cells.empty();
+            }();
+            if (scoped_handle_value) {
+                // The ordinary checked store below preserves the exact
+                // opaque identity; it neither grants bytes nor clears any
+                // existing exposure/publication flag on the owner.
+            } else if (private_tls) {
                 // Record sticky publication provenance without manufacturing
                 // actual native exposure. The existing unknown observer and
                 // exact address traversal paths still invalidate this alias.

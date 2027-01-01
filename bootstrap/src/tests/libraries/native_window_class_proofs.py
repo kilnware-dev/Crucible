@@ -672,9 +672,13 @@ with tempfile.TemporaryDirectory(prefix='crucible-window-context-') as directory
 # source pointer without making it a foreign native pointer. The producer
 # must be genuinely source-materialized, not an ordinary exported TLS ABI.
 # Retention of the slot's address by a native call still poisons the owner.
-tls_source = r'''namespace window_tls {
-    export class Payload { public: i32 value; }
+tls_source = r'''include <windows>; import <windows>;
+namespace window_tls {
+    export class Point { public: i32 x; i32 y; }
+    export class Payload { public: i32 value; win32::HWND handle; Point position; mut void* raw; }
     thread_local mut Payload* pending;
+    thread_local mut Payload* registered;
+    export fn mark_registered(mut Payload* owner) { registered = owner; }
     export fn retain(mut Payload* owner) { pending = owner; }
     export fn read() -> mut Payload* { return pending; }
     export fn address_of_pending() -> mut Payload mut** { return &pending; }
@@ -691,7 +695,26 @@ tls_creation = tls_creation.replace(tls_allocation, '').replace('    wchar[2] na
     if (window_tls::read() != owner) { mut i32* bad = nullptr; *bad = 1; }
     EXPOSE
     wchar[2] name;''').replace('BODY',creation_call).replace('if ((u16)atom == 0) { discard', 'if ((u16)atom == 0) { window_tls::retain(nullptr); discard')
+handle_callback = '''-> win32::LRESULT {
+    if ((u32)message == 0x81) {
+        mut window_tls::Payload* owner=window_tls::read();
+        if (owner == nullptr) { return 0; }
+        HANDLE_STORE
+        window_tls::mark_registered(owner);
+        window_tls::Point position;
+        position.x=1; position.y=2;
+        owner->position = position;
+    }
+    return 1;
+}'''
+handle_creation = tls_creation.replace('EXPOSE','').replace('-> win32::LRESULT { return 1; }',handle_callback)
 tls_cases = (
+    ('creation-replay-private-tls-scoped-hwnd-store', handle_creation.replace('HANDLE_STORE','owner->handle=window;'),
+        'native recurring callback changes a pointer or nonowner graph identity in post-NCCREATE success phase'),
+    ('creation-replay-private-tls-forged-hwnd-store', handle_creation.replace('HANDLE_STORE','owner->handle=(win32::HWND)owner;'),
+        'built-in member replacement requires a destroyed ordinary record in its exact current writable slot'),
+    ('creation-replay-private-tls-pointer-store', handle_creation.replace('HANDLE_STORE','owner->raw=(mut void*)owner;'),
+        'built-in member replacement requires a destroyed ordinary record in its exact current writable slot'),
     ('creation-replay-private-tls-owner', tls_creation.replace('EXPOSE',''),
         'complete creation and reentrant dispatch effects remain unmodeled'),
     ('creation-replay-private-tls-slot-exposed', tls_creation.replace('extern "system" fn procedure',
