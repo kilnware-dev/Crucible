@@ -588,7 +588,10 @@ core::Result<void> ast_lowerer::destroy_object(FunctionBuild& build, Type type, 
         access.span = span;
         access.arguments = {address};
         append_instruction(build, std::move(access));
-        auto destroyed = destroy_object(build, field.type, field_address, field.span);
+        // Member destruction is executed at the enclosing lifetime endpoint,
+        // not at the field declaration. Carry the actual initiating span
+        // so the debugger can step into the member destructor from that expression.
+        auto destroyed = destroy_object(build, field.type, field_address, span);
         if (!destroyed) return destroyed;
         proof_check(Function::LifetimeEnd::Kind::DestroyMember,index-1);
     }
