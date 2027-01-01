@@ -46,6 +46,7 @@ enum class Intrinsic {
     AbstractObserveSynchronousHandle,
     AbstractObserveSynchronousInputHandle,
     AbstractRequireSynchronousHandle,
+    AbstractRequireScopedSynchronousIo,
     AbstractObserveScalarRange,
     AbstractReadElements,
     AbstractRequireWritableElements,
@@ -139,6 +140,7 @@ inline constexpr Intrinsic find_intrinsic(std::string_view name) {
     if (name == "abstract_observe_synchronous_handle") return Intrinsic::AbstractObserveSynchronousHandle;
     if (name == "abstract_observe_synchronous_input_handle") return Intrinsic::AbstractObserveSynchronousInputHandle;
     if (name == "abstract_require_synchronous_handle") return Intrinsic::AbstractRequireSynchronousHandle;
+    if (name == "abstract_require_scoped_synchronous_io") return Intrinsic::AbstractRequireScopedSynchronousIo;
     if (name == "abstract_observe_scalar_range") return Intrinsic::AbstractObserveScalarRange;
     if (name == "abstract_read_elements") return Intrinsic::AbstractReadElements;
     if (name == "abstract_require_writable_elements") return Intrinsic::AbstractRequireWritableElements;
@@ -226,7 +228,7 @@ inline constexpr bool abstract_proof_intrinsic(Intrinsic operation) {
         operation == Intrinsic::AbstractRequireWritableBytes || operation == Intrinsic::AbstractObserveByteOutput ||
         operation == Intrinsic::AbstractRequireOutputCount || operation == Intrinsic::AbstractObserveTransferCount ||
         operation == Intrinsic::AbstractObserveSynchronousHandle || operation == Intrinsic::AbstractObserveSynchronousInputHandle ||
-        operation == Intrinsic::AbstractRequireSynchronousHandle ||
+        operation == Intrinsic::AbstractRequireSynchronousHandle || operation == Intrinsic::AbstractRequireScopedSynchronousIo ||
         operation == Intrinsic::AbstractObserveScalarRange ||
         operation == Intrinsic::AbstractReadElements || operation == Intrinsic::AbstractRequireWritableElements ||
         operation == Intrinsic::AbstractObserveElementOutput ||

@@ -39,6 +39,11 @@ include "types.cb"; import "types.cb";
 include "error.cb"; import "error.cb";
 '''+bindings+caller+'''
 extern "intrinsic" { template<typename T> fn abstract_observe_output(mut T* output, bool initialized); }
+extern "intrinsic" { fn abstract_require_scoped_synchronous_io(); }
+extern "system" abstract fn unrelated_native(mut void* handle, mut u32* output) -> i32 {
+    abstract_require_scoped_synchronous_io();
+    return unrelated_native(handle,output);
+}
 extern "C" abstract fn bad_before_output(mut u32* output) -> i32 {
     discard *output;
     return bad_before_output(output);
@@ -68,6 +73,7 @@ write='''u32 count=0; discard win32::WriteFile(handle,"abc",3,&count,nullptr);''
 console='''u32 count=0; if (win32::WriteConsoleA(handle,"abc",3,&count,nullptr)==win32::BOOL::FALSE) { return 0; }
  if (count > 3) { discard *((mut char*)handle); }'''
 cases={
+ 'unrelated_scoped_claim':('u32 output=0; discard unrelated_native(nullptr,&output);','scoped synchronous I/O'),
  'abstract_read_before_observation':('u32 value=1; discard bad_before_output(&value);','successfully observed on this path'),
  'abstract_read_after_without_output':('u32 value=1; discard bad_after_unobserved_output(&value);','successfully observed on this path'),
  'abstract_read_after_unspecified_output':('u32 value=1; discard bad_after_unspecified_output(&value);','successfully observed on this path'),
@@ -76,6 +82,9 @@ cases={
  'queried_sync_reversed_mask':(borrow+query+'if (((u32)0x30 & mode)==0) { return 0; }'+write,None),
  'borrow_without_mode':(borrow+write,'proved synchronous handle'),
  'query_failure_no_grant':(borrow+query.replace('status != 0','status == 0')+write,'proved synchronous handle'),
+ 'query_never_returns_pending':(borrow+query.replace('if (status != 0) { return 0; }','if (status == (i32)0x103) { i32* bad=nullptr; discard *bad; }'),None),
+ 'console_mode_is_not_sync_file_capability':(borrow+'u32 mode=0; if (win32::GetConsoleMode(handle,&mode)==win32::BOOL::FALSE) { return 0; }'+write,'proved synchronous handle'),
+
  'queried_async_not_sync':(borrow+query+'if ((mode & (u32)0x30)!=0) { return 0; }'+write,'proved synchronous handle'),
  'query_success_but_unchecked_mode':(borrow+query+write,'proved synchronous handle'),
  'replacement_mode_not_a_proof':(borrow+query+'mode=(u32)0x30;'+write,'proved synchronous handle'),

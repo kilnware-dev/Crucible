@@ -5706,6 +5706,90 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
     const auto state_trace_name=identifiers.find(fn.name);
     const bool state_trace=state_trace_filter && *state_trace_filter &&
         (std::string_view(state_trace_filter)=="1" || state_trace_name.find(state_trace_filter)!=std::string_view::npos);
+    enum class ScopedIo { ConsoleWrite, FileWrite, ConsoleMode, FileMode };
+    // These are the four synchronous system ABI operations admitted by the
+    // explicit provider claim, not a generic promise about null OVERLAPPED
+    // arguments. Recheck the original arguments and their actual semantic
+    // requirements both when the claim is reached and at self-observation.
+    const auto require_scoped_synchronous_io=[&](State& path,Frame& current,const std::vector<Value>& actual,SourceSpan span) {
+        auto name=identifiers.find(fn.name);
+        if (const auto sep=name.rfind("::");sep!=std::string_view::npos) name.remove_prefix(sep+2);
+        if (!fn.external || !fn.abstract_contract || fn.function_abi!="\"system\"" || fn.c_variadic ||
+            fn.dynamic_import || (!fn.native_symbol.empty() && fn.native_symbol!=name) ||
+            current.abstract_observation || actual.size()!=fn.parameters.size() ||
+            actual.size()!=current.abstract_native_arguments.size() ||
+            fn.return_type.pointer_depth || fn.return_type.reference_access || builtin(fn.return_type)!=K::kw_i32)
+            fail(span,"scoped synchronous I/O requires its exact Windows system ABI observation");
+        for (usize index=0;index<actual.size();++index) {
+            const auto& original=current.abstract_native_arguments[index];
+            if (actual[index].type!=original.type || actual[index].type!=fn.parameters[index].type ||
+                !actual[index].symbol || actual[index].symbol!=original.symbol)
+                fail(span,"scoped synchronous I/O must use its actual checked original native arguments");
+        }
+        const auto scalar_is=[&](usize index,K kind) {
+            const auto type=actual[index].type;
+            return !type.pointer_depth && !type.reference_access && builtin(type)==kind;
+        };
+        const auto pointer_is=[&](usize index,K kind,bool writable) {
+            auto type=actual[index].type;
+            if (type.pointer_depth!=1 || type.reference_access || type.mutable_pointee()!=writable) return false;
+            type.remove_pointers();return builtin(type)==kind;
+        };
+        const auto exact=[&](usize index,i64 value) {
+            return path.interval(actual[index]).exact() && path.interval(actual[index]).low==value;
+        };
+        const auto output_count=[&](usize index) {
+            if (!pointer_is(index,K::kw_u32,true) || !current.abstract_count_outputs.contains(actual[index].symbol))
+                fail(span,"scoped synchronous I/O requires its checked original count/mode output");
+            require_output_count(path,actual[index],span);
+        };
+        const auto handle_use=[&] {
+            Value allow_borrowed;allow_borrowed.range=Interval::constant(1);
+            native_opaque_use(path,current,actual[0],&allow_borrowed,core::Intrinsic::AbstractRequireHandleUse,span);
+        };
+        if (actual.empty() || !pointer_is(0,K::kw_void,true))
+            fail(span,"scoped synchronous I/O requires its exact opaque HANDLE input");
+        if ((name=="WriteConsoleA" || name=="WriteFile") && actual.size()==5) {
+            if (!pointer_is(1,K::kw_void,false) || !scalar_is(2,K::kw_u32) ||
+                !pointer_is(4,K::kw_void,true) || path.observed_address_kind(actual[4].address)!=AddressKind::Null ||
+                !current.abstract_byte_read_inputs.contains({actual[1].symbol,actual[2].symbol}))
+                fail(span,"scoped synchronous write requires its checked read range and null reserved/overlapped argument");
+            if (name=="WriteFile")
+                native_synchronous_handle(path,current,actual[0],core::Intrinsic::AbstractRequireSynchronousHandle,span);
+            else handle_use();
+            output_count(3);
+            require_read_bytes(path,actual[1],actual[2],span);
+            return name=="WriteFile"?ScopedIo::FileWrite:ScopedIo::ConsoleWrite;
+        }
+        if (name=="GetConsoleMode" && actual.size()==2) {
+            handle_use();output_count(1);
+            return ScopedIo::ConsoleMode;
+        }
+        if (name=="NtQueryInformationFile" && actual.size()==5) {
+            if (!scalar_is(3,K::kw_u32) || !scalar_is(4,K::kw_u32) || !exact(3,4) || !exact(4,16))
+                fail(span,"scoped native file-mode query requires exact FileModeInformation and four-byte output");
+            auto status=actual[1].type;
+            if (status.pointer_depth!=1 || status.reference_access || !status.mutable_pointee())
+                fail(span,"scoped native file-mode query requires its actual IO_STATUS_BLOCK pointer");
+            status.remove_pointers();
+            const auto* cls=program.find(status.class_type);
+            const auto pointer_size=static_cast<i64>(program.target_layout.pointer_size);
+            if (!cls || !record(status) || cls->fields.size()!=2 ||
+                cls->fields[0].type.pointer_depth || cls->fields[0].type.reference_access || builtin(cls->fields[0].type)!=K::kw_i32 ||
+                cls->fields[1].type.pointer_depth || cls->fields[1].type.reference_access || builtin(cls->fields[1].type)!=K::kw_usize ||
+                native_size(status)!=2*pointer_size || native_alignment(status)!=pointer_size)
+                fail(span,"scoped native file-mode query requires exact IO_STATUS_BLOCK layout");
+            handle_use();output_count(2);
+            observe_native_output(path,actual[1],std::nullopt,span);
+            require_native_disjoint(path,actual[1],actual[2],span);
+            // FileInformation queries are always synchronous, even when
+            // the handle itself is asynchronous. This does not establish a
+            // synchronous handle capability: the actual successful mode
+            // observation and FILE_SYNCHRONOUS_IO flags do that separately.
+            return ScopedIo::FileMode;
+        }
+        fail(span,"the scoped synchronous I/O claim is unsupported for this native function");
+    };
     const LifetimeEventIndex lifetime_ends(fn.lifetime_ends);
     const LifetimeEventIndex lifetime_transitions(fn.lifetime_transitions);
     // Exact bounded traversal is needed when individual concrete values
@@ -6873,6 +6957,11 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                         proof_operation==core::Intrinsic::AbstractRequireSynchronousHandle) {
                         if (args.size()!=1) fail(ins.span,"invalid native synchronous handle requirement");
                         native_synchronous_handle(state,frame,args[0],proof_operation,ins.span);
+                    } else if (proof_operation==core::Intrinsic::AbstractRequireScopedSynchronousIo) {
+                        if (!args.empty() || frame.abstract_scoped_synchronous_io_checked)
+                            fail(ins.span,"scoped synchronous I/O requires one explicit pre-observation claim");
+                        (void)require_scoped_synchronous_io(state,frame,frame.abstract_native_arguments,ins.span);
+                        frame.abstract_scoped_synchronous_io_checked=true;
                     } else if (proof_operation==core::Intrinsic::AbstractRequireOutputCount) {
                         if (frame.abstract_observation || args.size()!=1 || !args[0].symbol ||
                             std::none_of(frame.abstract_native_arguments.begin(),frame.abstract_native_arguments.end(),[&](const auto& original){
@@ -7186,7 +7275,11 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                             fail(ins.span,"isolated queue seed did not preserve its checked scoped output preflight");
                         state=std::move(outcomes.front().state);
                     }
-                    if (!spawn_model && !frame.abstract_module_isolated && !nonretaining_strlen && !nonretaining_utf8 && !nonretaining_aligned_crt && !nonretaining_fill && !system_arrow && !dpi_context && !isolated_queue_seed) expose_native_arguments(state,args);
+                    std::optional<ScopedIo> scoped_io;
+                    if (frame.abstract_scoped_synchronous_io_checked)
+                        scoped_io=require_scoped_synchronous_io(state,frame,args,ins.span);
+                    if (!spawn_model && !frame.abstract_module_isolated && !nonretaining_strlen && !nonretaining_utf8 && !nonretaining_aligned_crt && !nonretaining_fill && !system_arrow && !dpi_context && !isolated_queue_seed && !scoped_io)
+                        expose_native_arguments(state,args);
                     Value observed;
                     observed.type=fn.return_type;
                     observed.range=numeric_type_range(fn.return_type);
@@ -7206,6 +7299,23 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                     frame.abstract_observation=observed;
                     assign(frame,ins.result,std::move(observed));
                     state.effects.push_back("observe native result in abstract contract");
+                    if (scoped_io==ScopedIo::FileMode) {
+                        // This exact synchronous query has completed before
+                        // returning. STATUS_PENDING is not an ordinary error
+                        // of this scoped observation. Exclude only that one
+                        // value, preserving every other possible NTSTATUS.
+                        constexpr i64 pending_status=0x103;
+                        const auto& status=*frame.abstract_observation;
+                        const auto range=state.interval(status);
+                        if (!range.bounded() || range.low>=pending_status || range.high<=pending_status)
+                            fail(ins.span,"unexpected numeric domain for scoped synchronous file-mode status");
+                        auto upper=state;
+                        upper.intervals[status.symbol]={pending_status+1,range.high};
+                        state.intervals[status.symbol]={range.low,pending_status-1};
+                        ++paths;
+                        point(fn,upper,frame,ins,true);
+                        pending.emplace_back(Resume{std::move(upper),frame,block_id,index+1});
+                    }
                     point(fn,state,frame,ins,true);
                     continue;
                 }

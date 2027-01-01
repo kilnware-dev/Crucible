@@ -14,6 +14,7 @@ namespace win32 {
         template<typename value_t> fn abstract_require_output(mut value_t* output);
         template<typename value_t> fn abstract_observe_output(mut value_t* output, bool initialized);
         fn abstract_require_synchronous_handle(HANDLE handle);
+        fn abstract_require_scoped_synchronous_io();
         fn abstract_read_bytes(void* buffer, u32 requested);
         fn abstract_require_writable_bytes(mut void* buffer, u32 requested);
         fn abstract_require_output_count(mut u32* actual);
@@ -38,6 +39,7 @@ namespace win32 {
         abstract_require_synchronous_handle(handle);
         abstract_require_output_count(actual);
         abstract_read_bytes(buffer, requested);
+        abstract_require_scoped_synchronous_io();
         BOOL status = WriteFile(handle, buffer, requested, actual, overlapped);
         abstract_observe_transfer_count<void*>(buffer, requested, actual, false);
         return status;
@@ -52,6 +54,7 @@ namespace win32 {
         abstract_require_handle_use(handle, true);
         abstract_require_output<native_io_status_block>(io_status);
         abstract_require_output_count(mode);
+        abstract_require_scoped_synchronous_io();
         i32 status = NtQueryInformationFile(handle, io_status, mode, length, information_class);
         if (status != 0) {
             abstract_observe_output<native_io_status_block>(io_status, false);
@@ -70,6 +73,7 @@ namespace win32 {
     export extern "system" abstract fn GetConsoleMode(HANDLE handle, mut u32* mode) -> BOOL {
         abstract_require_handle_use(handle, true);
         abstract_require_output_count(mode);
+        abstract_require_scoped_synchronous_io();
         BOOL status = GetConsoleMode(handle, mode);
         if (status == BOOL::FALSE) { abstract_observe_output<u32>(mode, false); }
         else { abstract_observe_output<u32>(mode, true); }
@@ -84,6 +88,7 @@ namespace win32 {
         abstract_require_handle_use(handle, true);
         abstract_require_output_count(actual);
         abstract_read_bytes(buffer, requested);
+        abstract_require_scoped_synchronous_io();
         BOOL status = WriteConsoleA(handle, buffer, requested, actual, reserved);
         if (status == BOOL::FALSE) { abstract_observe_output<u32>(actual, false); }
         else { abstract_observe_transfer_count<void*>(buffer, requested, actual, false); }
