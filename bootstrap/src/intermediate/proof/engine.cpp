@@ -2235,10 +2235,23 @@ std::optional<std::vector<Outcome>> Engine::reuse_scalar_summary(const Function&
     }
     if (summary.partition && !exact) {
         const auto* category=program.find(fn.return_type.class_type);
+        // During actual bounded progress replay, only a new immutable input
+        // evaluated by that iteration may acquire a categorical relation.
+        // The widened rank and all incoming correlations are outside this scope.
+        const bool fresh_progress=progress_probe_depth==1 && progress_scalar_floor && independent_object_inference_probe_depth==1 && args.size()==1 &&
+            args[0].symbol>=progress_scalar_floor && state.symbols.contains(args[0].symbol);
         const bool union_context=!std::getenv("CRUCIBLE_DISABLE_SCALAR_DISJUNCTION") && state.running_program &&
             !state.infer_requirements && !state.independent_library_globals &&
-            !state.has_children() && !state.child_first_id && !progress_probe_depth && !independent_object_inference_probe_depth &&
+            !state.has_children() && !state.child_first_id && ((!progress_probe_depth && !independent_object_inference_probe_depth) || fresh_progress) &&
             !scalar_partition_probe_depth && !receiver_trace && !retry_trace && !optional_source_inference;
+        if (progress_probe_depth && std::getenv("CRUCIBLE_PROGRESS_SCALAR_TRACE")) {
+            const auto name=identifiers.find(fn.name);
+            std::fprintf(stderr,"PROOF_PROGRESS_SCALAR_GATE function=%.*s fresh=%d context=%d floor=%llu symbol=%llu known_symbol=%d running=%d infer=%d independent=%zu partition=%zu child=%d retry=%d receiver=%d optional=%d\n",
+                static_cast<int>(name.size()),name.data(),fresh_progress,union_context,static_cast<unsigned long long>(progress_scalar_floor),
+                static_cast<unsigned long long>(args.empty()?Id{}:args[0].symbol),!args.empty() && state.symbols.contains(args[0].symbol),
+                state.running_program,state.infer_requirements,independent_object_inference_probe_depth,scalar_partition_probe_depth,
+                state.has_children() || state.child_first_id,retry_trace!=nullptr,receiver_trace!=nullptr,optional_source_inference);
+        }
         if (union_context && category && (category->scoped_enum || category->unscoped_enum) &&
             args.size()==1 && args[0].symbol && !args[0].condition && plain_integer(args[0].type) &&
             builtin(args[0].type)!=K::kw_bool && !wide_integer(builtin(args[0].type),pointer_size) &&
@@ -2275,8 +2288,8 @@ std::optional<std::vector<Outcome>> Engine::reuse_scalar_summary(const Function&
                     if (const auto* setting=std::getenv("CRUCIBLE_PROOF_SCALAR_PARTITION_TRACE")) {
                         const auto name=identifiers.find(fn.name);
                         if (std::string_view(setting)=="1" || name.find(setting)!=std::string_view::npos)
-                            std::fprintf(stderr,"PROOF_SCALAR_RELATION function=%.*s partition_cases=%zu symbolic_results=1\n",
-                                static_cast<int>(name.size()),name.data(),summary.partition->cases.size());
+                            std::fprintf(stderr,"PROOF_SCALAR_RELATION function=%.*s partition_cases=%zu symbolic_results=1 progress=%d\n",
+                                static_cast<int>(name.size()),name.data(),summary.partition->cases.size(),static_cast<int>(fresh_progress));
                     }
                     budget(span);++scalar_summary_partition_hits;contextual_calls.insert(fn.id.index());
                     return single_outcome({std::move(path),std::move(result),false,span});
@@ -3307,11 +3320,25 @@ bool Engine::summarize_actual_progress_loop(const Function& fn,const State& stat
     std::vector<Outcome> outcomes;
     const bool saved_points=record_points;record_points=false;
     ++progress_probe_depth;
-    struct Restore { bool& points;bool saved;usize& depth;~Restore(){points=saved;--depth;} } restore{record_points,saved_points,progress_probe_depth};
+    const Id saved_floor=progress_scalar_floor;
+    // This actual replay is called from the one block-dispatch speculation guard.
+    // Any nested inductive summary adds another guard depth and must not
+    // create these witnesses. An already-speculative outer replay is excluded.
+    const Id witness_floor=independent_object_inference_probe_depth==1 && !std::getenv("CRUCIBLE_DISABLE_PROGRESS_SCALAR_RELATION") &&
+        !projection_ambiguous_observer && !invariant.native_unknown_global_observer && !invariant.native_abort_observer
+        ?invariant.next_id:Id{};
+    progress_scalar_floor=witness_floor;
+    struct Restore {
+        bool& points;bool saved;usize& depth;Id& floor;Id prior_floor;
+        ~Restore(){points=saved;--depth;floor=prior_floor;}
+    } restore{record_points,saved_points,progress_probe_depth,progress_scalar_floor,saved_floor};
     try {
         guard_native_stack(fn.span);
         outcomes=execute(fn,invariant,iteration,header,0,&probe);
-    } catch (const Failure&) {return decline(__LINE__);}
+    } catch (const Failure& failure) {
+        if (tracing) std::fprintf(stderr,"PROOF_PROGRESS_TRACE checked_failure=%s\n",failure.error.message().c_str());
+        return decline(__LINE__);
+    }
     if (probe.backedges.empty() || outcomes.empty()) return decline(__LINE__);
     const auto includes=[](const auto& after,const auto& before) {
         return std::includes(after.begin(),after.end(),before.begin(),before.end());
@@ -3337,6 +3364,25 @@ bool Engine::summarize_actual_progress_loop(const Function& fn,const State& stat
     };
     for (const auto& leaf:probe.backedges) {
         const auto& after=leaf.state;
+        // Incoming exact domains are deliberately absent. Any new relation
+        // or finite domain is existential iteration-local evidence; it must
+        // not survive through a changing memory or foreign-observable root.
+        // Persistent regions, old symbol definitions and stable frame values
+        // are checked below against the original invariant, not their hulls.
+        const bool fresh_witnesses=!after.integer_disjunctions.empty() || !after.unary_scalar_relations.empty();
+        if (fresh_witnesses) {
+            if (!witness_floor || projection_ambiguous_observer ||
+                std::any_of(after.integer_disjunctions.begin(),after.integer_disjunctions.end(),[&](const auto& entry) {
+                    return entry.first<witness_floor;
+                }) || std::any_of(after.unary_scalar_relations.begin(),after.unary_scalar_relations.end(),[&](const auto& entry) {
+                    return entry.first<witness_floor || entry.second.input<witness_floor;
+                })) return decline(__LINE__);
+            for (auto at=after.regions.lower_bound(witness_floor);at!=after.regions.end();++at) {
+                const auto& region=at->second;
+                if (region.native_exposed || region.native_global_publication || region.native_global_publication_blocked ||
+                    projection_exposed_regions.contains(at->first)) return decline(__LINE__);
+            }
+        }
         if (after.has_children() || after.child_first_id || after.child_context || after.current_thread_identity ||
             !after.native_thread_observations.empty() || after.child_entry || !after.child_graph_roots.empty() ||
             !after.child_graph_regions.empty() || !after.child_shared_mutex_regions.empty() ||
@@ -3392,6 +3438,25 @@ bool Engine::summarize_actual_progress_loop(const Function& fn,const State& stat
             auto restored=found->second;
             if (!restored.cells.contains(0)) return decline(__LINE__);
             const auto actual_rank=restored.cells.at(0).value;
+            if (fresh_witnesses) {
+                // Rank is the only changing persistent cell. Do not consume
+                // a fresh categorical relation as an implicit loop-carried
+                // fact, including through an arithmetic/cast origin chain.
+                std::vector<Id> pending{actual_rank.symbol};std::set<Id> seen;
+                while (!pending.empty()) {
+                    const auto identity=pending.back();pending.pop_back();
+                    if (identity<witness_floor || !seen.insert(identity).second) continue;
+                    if (after.integer_disjunctions.contains(identity) || after.scalar_relation_mentions(identity)) return decline(__LINE__);
+                    if (const auto value=after.symbols.find(identity);value!=after.symbols.end()) {
+                        if (value->second.numeric_origin) {
+                            pending.push_back(value->second.numeric_origin->left);pending.push_back(value->second.numeric_origin->right);
+                        }
+                        if (value->second.condition) {
+                            pending.push_back(value->second.condition->left);pending.push_back(value->second.condition->right);
+                        }
+                    }
+                }
+            }
             restored.cells.at(0).value=widened;
             if (restored!=region) return decline(__LINE__);
             const auto previous=affine_value(after,widened),next=affine_value(after,actual_rank);

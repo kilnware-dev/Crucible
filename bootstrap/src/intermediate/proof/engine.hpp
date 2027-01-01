@@ -332,6 +332,7 @@ private:
     struct LoopExit { State state; Frame frame; Function::BasicBlock::ID block; };
     struct ProgressProbe { Function::BasicBlock::ID header; bool entered{}; std::vector<LoopExit> backedges; };
     usize progress_probe_depth{};
+    Id progress_scalar_floor{}; // actual replay only; zero outside the fresh scalar witness scope
     std::vector<Outcome> execute(const Function&, State, Frame, Function::BasicBlock::ID, usize, ProgressProbe* = nullptr);
     bool summarize_actual_progress_loop(const Function&,const State&,const Frame&,Function::BasicBlock::ID,std::vector<Outcome>&);
     bool valid_integral_array_run(Type,const Value::IntegralArrayRun&) const;
