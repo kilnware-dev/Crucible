@@ -4736,6 +4736,7 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
     for (auto block:*body) if (!check_block(fn.blocks.at(block.index()),false)) return (prefix_note("check_block",__LINE__),false);
     if (carried.empty() || carried.size()>8) return (prefix_note("check_block",__LINE__),false);
     for (auto region:stable_address_cells) if (carried.contains(region)) return (prefix_note("check_block",__LINE__),false);
+    i64 equality_entry_rank=-1;
     if (equality_scan) {
         // A small bounded comparison can otherwise fork one mismatch path per
         // byte. Admit only the source equality scan, not arbitrary read-only
@@ -4752,7 +4753,11 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
         const auto& slot=state.regions.at(rank);
         const auto count=state.interval(slot.cells.at(0).value);
         if (slot.owner_frame!=frame.id || slot.storage_frame!=frame.id || slot.native_exposed || slot.native_global_publication_blocked ||
-            builtin(cell.type)!=K::kw_usize || !count.exact() || count.low!=1 || cell.stores.size()!=1) return reject(__LINE__);
+            builtin(cell.type)!=K::kw_usize || !count.exact() || count.low<0 || count.low>1 || cell.stores.size()!=1) return reject(__LINE__);
+        const auto visit=frame.visits.find(header.index());
+        if (visit==frame.visits.end() || visit->second!=static_cast<usize>(count.low+1)) return reject(__LINE__);
+        equality_entry_rank=count.low;
+        const bool first_header=count.low==0;
         const auto definition=[&](intermediate::Value::ID id)->const I* {
             if (!id) return nullptr;
             const auto found=loop_defs.find(id.index());
@@ -4854,7 +4859,60 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
                 !(ins->kind==I::Kind::Conversion && ins->type.pointer_depth && ins->operand_type.pointer_depth)) return false;
             return self(self,ins->arguments.front(),depth+1);
         };
-        if (!stable_input(stable_input,condition->arguments.back(),0)) return reject(__LINE__);
+        // On the first real header the invariant source base expressions have
+        // not run yet. Evaluate only their checked, rank-independent source
+        // dependency slice in a private copy. This only selects the same
+        // existing literal/startup range candidate; neither copy is used as
+        // the base of the actual widened proof below.
+        std::optional<State> selection_state;
+        std::optional<Frame> selection_frame;
+        std::set<usize> selected,selecting;
+        if (first_header) {selection_state.emplace(state);selection_frame.emplace(frame);}
+        const auto rank_symbol=slot.cells.at(0).value.symbol;
+        const auto select_input=[&](auto&& self,intermediate::Value::ID id,usize depth)->bool {
+            if (!id || depth>8 || rank_load(id)) return false;
+            const auto* ins=definition(id);
+            auto& candidate=*selection_frame;
+            const auto independent_value=[&](intermediate::Value::ID value) {
+                const auto found=candidate.values.find(value.index());
+                return found!=candidate.values.end() &&
+                    (!rank_symbol || found->second.symbol!=rank_symbol) &&
+                    (found->second.address.kind!=AddressKind::Region || found->second.address.region!=rank);
+            };
+            if (!ins) return independent_value(id);
+            if (selected.contains(id.index())) return independent_value(id);
+            if (!selecting.insert(id.index()).second) return false;
+            const bool constant=ins->kind==I::Kind::Integer || ins->kind==I::Kind::Boolean;
+            if (constant) {
+                if (!ins->arguments.empty() || !integer(ins->type)) return false;
+            } else {
+                if (ins->arguments.size()!=1 || (ins->kind!=I::Kind::Load && ins->kind!=I::Kind::FieldAddress &&
+                    !(ins->kind==I::Kind::Conversion && ins->type.pointer_depth && ins->type.pointer_depth==ins->operand_type.pointer_depth)) ||
+                    !self(self,ins->arguments.front(),depth+1)) return false;
+                if (ins->kind==I::Kind::Load && !independent_value(ins->arguments.front())) return false;
+            }
+            // No call, mutation, allocation, index access or pointer-to-bits
+            // conversion is evaluated by this selection slice. The ordinary
+            // instruction checker validates these actual field/slot reads.
+            budget(ins->span);
+            instruction(fn,*ins,*selection_state,candidate);
+            selecting.erase(id.index());selected.insert(id.index());
+            return independent_value(id);
+        };
+        const auto checked_input=[&](intermediate::Value::ID id) {
+            if (!stable_input(stable_input,id,0)) return false;
+            if (!first_header) return true;
+            const bool saved_points=record_points;record_points=false;
+            struct RestorePoints { bool& points;bool prior;~RestorePoints(){points=prior;} } restore{record_points,saved_points};
+            try {
+                return select_input(select_input,id,0);
+            } catch (const Failure&) { return false; }
+        };
+        if (!checked_input(condition->arguments.back())) return reject(__LINE__);
+        if (first_header) {
+            const auto bound=selection_state->interval(lookup(*selection_frame,condition->arguments.back()));
+            if (!bound.exact() || bound.low<2) return reject(__LINE__);
+        }
         std::set<const I*> element_offsets;
         std::array<Id,2> bases{};
         for (usize index=0;index<bases.size();++index) {
@@ -4864,12 +4922,14 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
             const auto* offset=definition(read->arguments.front());
             if (!offset || offset->kind!=I::Kind::PointerOffset || offset->operation==K::punc_minus || offset->arguments.size()!=2 ||
                 !same_object_type(offset->operand_type,read->type) || !rank_load(offset->arguments.back()) ||
-                !stable_input(stable_input,offset->arguments.front(),0)) return reject(__LINE__);
+                !checked_input(offset->arguments.front())) return reject(__LINE__);
             element_offsets.insert(offset);
-            // Actual prior-iteration designations select a candidate only.
-            // The widened iteration reevaluates both source loads itself.
-            const auto found=frame.values.find(offset->arguments.front().index());
-            if (found==frame.values.end()) return reject(__LINE__);
+            // Actual prior-iteration or privately re-evaluated designations
+            // select a candidate only. The widened iteration reevaluates both
+            // source loads itself, from the original caller state.
+            const auto& candidate=first_header?*selection_frame:frame;
+            const auto found=candidate.values.find(offset->arguments.front().index());
+            if (found==candidate.values.end()) return reject(__LINE__);
             const auto& address=found->second.address;
             if (address.kind!=AddressKind::Region || address.sum_member || address.offset_symbol || !address.offset.exact() || address.offset.low!=0 ||
                 address.scalar_lifetime || address.prefix_origin || !state.regions.contains(address.region)) return reject(__LINE__);
@@ -5875,7 +5935,10 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
             for (auto value:body_defs) exit_frame.values.erase(value);
             state=std::move(exiting);frame=std::move(exit_frame);block_id=exit;
             side_exits=std::move(candidate_exits);
-            if (equality_scan) prefix_note("equality_accepted",__LINE__);
+            if (equality_scan && prefix_trace) std::fprintf(stderr,
+                "PROOF_PREFIX_TRACE function=%.*s header=%zu slice=equality_accepted line=%d entry_rank=%lld mismatch_exits=%zu normal_exits=1\n",
+                static_cast<int>(prefix_trace_name.size()),prefix_trace_name.data(),header.index(),__LINE__,
+                static_cast<long long>(equality_entry_rank),side_exits.size());
             return true;
         } catch (const Failure& failure) {
             if (prefix_trace) std::fprintf(stderr,"PROOF_PREFIX_TRACE checked_failure=%s\n",failure.error.message().c_str());
@@ -6596,10 +6659,12 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                 }
             }
             // Short exact-bounded equality scans otherwise fork one mismatch
-            // per byte before the generic loop threshold. Try the more narrow
-            // source-readonly slice on the second actual header. No failure or
-            // declined candidate changes ordinary short-circuit execution.
-            if (visits==2 && !progress_probe && !progress_probe_depth && !receiver_trace && !retry_trace &&
+            // per byte before the generic loop threshold. Prove the same
+            // source-readonly slice at the first header when possible, so
+            // byte zero is not a separate failure outcome. The second-header
+            // slice and ordinary short-circuit execution remain fallbacks.
+            if ((visits==2 || (visits==1 && !std::getenv("CRUCIBLE_DISABLE_READONLY_EQUALITY_FIRST_HEADER"))) &&
+                !progress_probe && !progress_probe_depth && !receiver_trace && !retry_trace &&
                 !scalar_partition_probe_depth && !optional_source_inference && independent_object_inference_probe_depth==1 &&
                 !std::getenv("CRUCIBLE_DISABLE_READONLY_EQUALITY_INDUCTION") && exact_rank_context(state) && state.running_program &&
                 state.native_window_classes.empty() && !fn.external && !fn.abstract_contract && !fn.native_extern && !fn.inline_imported &&

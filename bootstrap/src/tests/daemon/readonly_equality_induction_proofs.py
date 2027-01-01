@@ -1,6 +1,7 @@
 """Checked source equality scans: arbitrary rank, both exits, exact fallback."""
 import json
 import os
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -78,6 +79,23 @@ cases=[
         if (std::string_view(&a[0],2) == "yz") { return 1; }
         return 0;
     }''',False,False),
+    # These use the actual same hosted string identity with a falsely long
+    # counted view. The first-header candidate must not grant an unproved
+    # suffix: a real early mismatch remains valid, a reachable read rejects.
+    ('hosted_short_circuit_invalid_suffix','''fn main(i32 argc,char** argv)->i32 {
+        if(argc<2) { return 0; }
+        char* text=argv[1]; std::string_view original(text);
+        if(original.size()!=0) { return 0; }
+        std::string_view inflated(text,2);
+        if(inflated=="xy") { return 1; } return 0;
+    }''',True,False),
+    ('hosted_reachable_invalid_suffix',r'''fn main(i32 argc,char** argv)->i32 {
+        if(argc<2) { return 0; }
+        char* text=argv[1]; std::string_view original(text);
+        if(original.size()!=0) { return 0; }
+        std::string_view inflated(text,2); std::string_view other("\0x",2);
+        if(inflated==other) { return 1; } return 0;
+    }''',False,False),
     ('empty_null',f'''fn main(i32 argc,char** argv)->i32 {{
         std::string_view a(nullptr,0);
         if (!(a == "")) {{ {null} }} return 0;
@@ -93,27 +111,47 @@ with tempfile.TemporaryDirectory(prefix='readonly-equality-induction-') as name:
     path=Path(name); (path/'cinnabar.yaml').write_text(manifest)
     for label,source,accepted,inducted in cases:
         (path/'main.cb').write_text(base+source)
-        for disabled in (False,True):
+        path_counts={}
+        for mode in ('first','second','disabled'):
+            disabled=mode=='disabled'
             env=os.environ.copy(); env['CRUCIBLE_PROOF_PREFIX_TRACE']='equals'
             env.pop('CRUCIBLE_DISABLE_READONLY_EQUALITY_INDUCTION',None)
+            env.pop('CRUCIBLE_DISABLE_READONLY_EQUALITY_FIRST_HEADER',None)
             if disabled: env['CRUCIBLE_DISABLE_READONLY_EQUALITY_INDUCTION']='1'
+            elif mode=='second': env['CRUCIBLE_DISABLE_READONLY_EQUALITY_FIRST_HEADER']='1'
+            if inducted and not disabled: env['CRUCIBLE_PROOF_PROFILE']='calls'
             checked=subprocess.run([compiler,'--batch','check','cinnabar.yaml','app'],cwd=path,text=True,capture_output=True,env=env,timeout=60)
             output=checked.stdout+checked.stderr
             # Repeated unknown comparisons previously multiply the distinct
             # byte-mismatch paths until hitting the original exploration cap.
-            # The opt-out intentionally reproduces that specific limitation;
+            # The full opt-out intentionally reproduces that specific limitation;
             # it must not make any genuine safety rejection pass by budget.
             budget_expected=label=='hosted_repeated' and disabled
             expected=accepted and not budget_expected
-            assert (checked.returncode==0)==expected,(label,disabled,output)
+            assert (checked.returncode==0)==expected,(label,mode,output)
             if not expected:
-                assert 'CAT1010' in output,(label,disabled,output)
+                assert 'CAT1010' in output,(label,mode,output)
                 if budget_expected:
-                    assert 'state exploration budget exhausted' in output and '4097 paths' in output,(label,disabled,output)
+                    assert 'state exploration budget exhausted' in output and '4097 paths' in output,(label,mode,output)
                 else:
-                    assert 'state exploration budget exhausted' not in output and 'bad allocation' not in output,(label,disabled,output)
-                    assert 'loop did not converge' not in output,(label,disabled,output)
-            actual='slice=equality_accepted' in output
-            if inducted: assert actual!=disabled,(label,disabled,output)
-            elif accepted or disabled: assert not actual,(label,disabled,output)
-        print(label,'PASS (disabled: original path cap)' if label=='hosted_repeated' else 'PASS',flush=True)
+                    assert 'state exploration budget exhausted' not in output and 'bad allocation' not in output,(label,mode,output)
+                    assert 'loop did not converge' not in output,(label,mode,output)
+            traces=re.findall(r'slice=equality_accepted[^\n]*entry_rank=(\d+) mismatch_exits=(\d+) normal_exits=(\d+)',output)
+            if inducted:
+                assert bool(traces)!=disabled,(label,mode,output)
+                if not disabled:
+                    assert all(mismatch=='1' and normal=='1' for _,mismatch,normal in traces),(label,mode,output)
+                    assert any(rank==('0' if mode=='first' else '1') for rank,_,_ in traces),(label,mode,output)
+                    if mode=='second': assert all(rank=='1' for rank,_,_ in traces),(label,mode,output)
+                    profile_paths=[int(v) for v in re.findall(r'PROOF_PROFILE end [^\n]*? paths=(\d+)',output)]
+                    assert profile_paths,(label,mode,output)
+                    path_counts[mode]=max(profile_paths)
+            elif accepted or disabled or label=='hosted_reachable_invalid_suffix':
+                assert not traces,(label,mode,output)
+            if mode=='first' and label in ('hosted_short_circuit_invalid_suffix','hosted_reachable_invalid_suffix'):
+                assert 'slice=equality_candidate' in output and not traces,(label,mode,output)
+        if inducted:
+            assert path_counts['first']<path_counts['second'],(label,path_counts)
+            print(label,'PASS first-header paths',path_counts['first'],'second-header paths',path_counts['second'],flush=True)
+        else:
+            print(label,'PASS',flush=True)
