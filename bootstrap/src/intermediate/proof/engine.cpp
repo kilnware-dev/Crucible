@@ -1440,12 +1440,10 @@ void Engine::require_default_aligned_crt_effect(State& state,const std::vector<V
         // that is admitted solely as non-dispatching. This is a speculative
         // check: the actual post-observation removal retains normal release
         // provenance, diagnostics and invalidation on the original state.
-        if (!state.native_window_classes.empty()) {
-            State probe=state;
-            Primitive release_effect;release_effect.kind=Primitive::Kind::Release;
-            release_effect.family="abstract memory runtime::aligned_heap";release_effect.null_allowed=true;
-            release(probe,release_effect,args,span);
-        }
+        State probe=state;
+        Primitive release_effect;release_effect.kind=Primitive::Kind::Release;
+        release_effect.family="abstract memory runtime::aligned_heap";release_effect.null_allowed=true;
+        release(probe,release_effect,args,span);
         return;
     }
     const auto size=state.interval(args.at(0));
@@ -7243,7 +7241,10 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                         auto outcome=std::move(outcomes.front());state=std::move(outcome.state);
                         frame.abstract_nonretaining_fill_result=std::move(outcome.result);
                     }
-                    const bool nonretaining_aligned_crt=(exact_aligned_alloc || exact_aligned_free) && !state.native_window_classes.empty();
+                    // The exact Windows default CRT release has just proved its
+                    // actual backing and base identity. Its checked post-removal
+                    // still invalidates the resource; no new native alias is retained.
+                    const bool nonretaining_aligned_crt=exact_aligned_free || (exact_aligned_alloc && !state.native_window_classes.empty());
                     // A checked predefined system resource ordinal is a
                     // native input token, not an unknown caller address.
                     // The explicit provider claim covers only this actual
