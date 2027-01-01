@@ -163,3 +163,40 @@ with tempfile.TemporaryDirectory(prefix='startup-nonhosted-') as name:
     result=subprocess.run([compiler,'--batch','check','cinnabar.yaml','app'],cwd=root,env=env,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,timeout=30)
     assert result.returncode==0 and 'STARTUP_ROOT_PROJECTION regions=' not in result.stdout,result.stdout
 print('nonhosted_main_has_no_root_projection','PASS',flush=True)
+
+# Preserve a checked latent scalar relation whose two immutable endpoints
+# actually survive as source-global values across the startup/entry boundary.
+relation_source='''extern "C" abstract fn native_code()->u32 { return native_code(); }
+enum class selected_kind : u08 { selected, other }
+fn classify(u32 code)->selected_kind {
+    switch(code) { case 2: fallthrough; case 3: fallthrough; case 6: return selected_kind::selected; }
+    return selected_kind::other;
+}
+class saved_classification {
+ public:
+    fn saved_classification() { this.code=native_code(); this.kind=classify(this.code); }
+    u32 code;
+    selected_kind kind;
+}
+const saved_classification saved;
+fn main(i32 argc,char** argv)->i32 {
+    if(saved.kind==selected_kind::selected) { if(BAD) { i32* bad=nullptr; discard *bad; } }
+    return 0;
+}
+'''
+for label,bad,accepted in [('source_global_scalar_relation','saved.code!=3 && saved.code!=2 && saved.code!=6',True),
+                           ('source_global_scalar_relation_bad_case','saved.code==6',False)]:
+    for disabled in (False,True):
+        with tempfile.TemporaryDirectory(prefix='startup-global-relation-') as name:
+            root=Path(name); (root/'cinnabar.yaml').write_text(manifest); (root/'main.cb').write_text(relation_source.replace('BAD',bad))
+            env=os.environ.copy(); env['CRUCIBLE_STARTUP_ROOT_PROJECTION_TRACE']='1'; env['CRUCIBLE_PROOF_SCALAR_PARTITION_TRACE']='classify'
+            env.pop('CRUCIBLE_DISABLE_STARTUP_ROOT_PROJECTION',None); env.pop('CRUCIBLE_DISABLE_CLOSED_FRAME_PROJECTION',None)
+            env.pop('CRUCIBLE_DISABLE_SCALAR_RELATION',None); env.pop('CRUCIBLE_DISABLE_SCALAR_DISJUNCTION',None)
+            if disabled: env['CRUCIBLE_DISABLE_STARTUP_ROOT_PROJECTION']='1'
+            result=subprocess.run([compiler,'--batch','check','cinnabar.yaml','app'],cwd=root,env=env,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,timeout=30)
+            assert (result.returncode==0)==accepted,(label,disabled,result.stdout)
+            if not accepted: assert 'CAT1010' in result.stdout,(label,disabled,result.stdout)
+            traces=[line for line in result.stdout.splitlines() if line.startswith('STARTUP_ROOT_PROJECTION regions=')]
+            assert traces and all('blocked=0' in line and f'disabled={int(disabled)}' in line for line in traces),(label,disabled,result.stdout)
+            assert 'PROOF_SCALAR_RELATION function=classify' in result.stdout and 'symbolic_results=1' in result.stdout,(label,disabled,result.stdout)
+    print(label,'PASS',flush=True)
