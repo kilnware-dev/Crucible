@@ -480,7 +480,8 @@ namespace std {
         }
 
         fn equals(this, basic_string_view other) -> bool {
-            return this.compare(other) == 0;
+            if (this.count != other.count) { return false; }
+            return this.matches_at(other, 0);
         }
 
         fn operator==(this, basic_string_view other) -> bool {
