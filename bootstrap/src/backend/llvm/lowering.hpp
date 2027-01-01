@@ -72,6 +72,10 @@ private:
     llvm::DICompileUnit* debug_unit{};
     llvm::DISubprogram* debug_function{};
     std::unordered_map<intermediate::Class::ID, llvm::DICompositeType*, intermediate::Class::ID::Hash> debug_classes;
+    std::unordered_map<intermediate::Class::ID, llvm::DICompositeType*, intermediate::Class::ID::Hash> debug_forward_classes;
+    std::unordered_map<intermediate::Class::ID, bool, intermediate::Class::ID::Hash> debug_record_shapes;
+    bool debug_record_shape(intermediate::Class::ID id);
+    llvm::DIType* debug_object_type(intermediate::Type type, bool allow_forward = false);
     llvm::DIType* debug_record_type(intermediate::Type type);
     void initialize_debug();
     void begin_debug_function(const intermediate::Function& function, llvm::Function& generated);

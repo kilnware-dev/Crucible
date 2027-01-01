@@ -28,10 +28,11 @@ source = '''class observed_pair {
     u08 tag;
     i32 value;
 };
+using unsupported_callback = (fn(i32) -> i32)*;
 class unsupported_pair {
   public:
     fn unsupported_pair() : this.pointer = nullptr {}
-    i32* pointer;
+    unsupported_callback pointer;
 };
 fn main(i32 argc, char** argv) -> i32 {
     observed_pair observed(3, 42);
