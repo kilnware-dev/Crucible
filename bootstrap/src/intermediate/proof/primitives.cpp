@@ -3963,6 +3963,42 @@ std::vector<Outcome> Engine::apply_primitive(const Function& fn,const Primitive&
                 state.effects.push_back("preserve exact initialized byte snapshot");
             } else destination.cells.clear();
             destination.symbolic_cells.clear();
+            // A zero byte fill of a nonempty whole-integral-element range
+            // establishes one exact zero at its actual final element. Keep
+            // that ordinary scalar cell rather than inventing a uniform
+            // value for the entire symbolic prefix. This is sufficient for
+            // a later native counted write that leaves the zero untouched.
+            // Existing scalar stores, placement/release and representation
+            // writes invalidate the same cell through their normal paths.
+            const auto fill_value=state.interval(second);
+            const auto* element_class=program.find(prefix.type.class_type);
+            if (fill && fill_value.exact() && fill_value.low==0 && start && end && *stride>0 &&
+                element_class && !element_class->scoped_enum && !element_class->unscoped_enum &&
+                state.running_program && !state.infer_requirements && !state.has_children() && !state.child_first_id &&
+                destination.kind==RegionKind::Resource && destination.alive==Liveness::Live && destination.nullness==Nullness::NonNull &&
+                !destination.parent && !destination.backing && !destination.occupant && !destination.native_exposed &&
+                !destination.native_global_publication_blocked && !destination.compact_array_blocked &&
+                !destination.native_opaque && !destination.borrowed_value && !destination.failure_storage && destination.object_regions.empty() &&
+                destination.possible_releases.empty() && !destination.foreign_consumed && !destination.storage_ended && !destination.retired_typed_prefix &&
+                !destination.discarded_range && !destination.read_only && !prefix.type.pointer_depth && !prefix.type.reference_access) {
+                const auto next=affine_add(*start,AffineBound{{},1});
+                const auto last=affine_add(dest_range->second,AffineBound{{},-*stride});
+                if (next && last && affine_order(state,*next,*end) && affine_order(state,*end,prefix.initialized) &&
+                    affine_order(state,dest_range->first,*last) && affine_order(state,dest_range->second,*dest_bytes)) {
+                    const auto byte_offset=affine_normalize(state,*last);
+                    // The preceding checked whole-element range proves
+                    // alignment and bounds without assuming an exact count.
+                    if (byte_offset.constant%*stride==0 && std::all_of(byte_offset.terms.begin(),byte_offset.terms.end(),[&](const auto& term) {
+                        return term.second%*stride==0;
+                    })) {
+                        Value zero; zero.type=prefix.type; zero.range=Interval::constant(0);
+                        zero=state.remember(std::move(zero));
+                        if (byte_offset.terms.empty()) destination.cells.insert_or_assign(byte_offset.constant,Cell{prefix.type,zero});
+                        else destination.symbolic_cells.insert_or_assign(state.remember_offset(byte_offset),Cell{prefix.type,zero});
+                        state.effects.push_back("retain exact final integral zero from checked whole-element fill");
+                    }
+                }
+            }
             if (destination.kind==RegionKind::Parameter) for (auto& [id,other]:state.regions)
                 if (id!=first.address.region && other.kind==RegionKind::Parameter && !state.disjoint.contains(pair(id,first.address.region))) {
                     other.cells.clear();other.symbolic_cells.clear();

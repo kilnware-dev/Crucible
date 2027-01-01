@@ -142,7 +142,34 @@ fn main(i32 argc, char** argv) -> i32 {
 '''
 seed_before_name = ('{ win32::MSG message; discard win32::PeekMessageW(&message, nullptr, (win32::UINT)0, (win32::UINT)0, 0); } ')
 queue_then_dpi_name = base.replace('win32::HINSTANCE instance =', seed_before_name + 'win32::HINSTANCE instance =').replace('wchar[2] name;', 'win32::desktop_dpi_context prior = win32::SetThreadDpiAwarenessContext((win32::desktop_dpi_context)(ptrdiff)-4); if (prior == nullptr) { return 0; } wchar[2] name;').replace('name[1] = (wchar)0;','').replace('description.hInstance = instance;', 'description.hInstance = instance; description.hCursor = win32::LoadCursorW(nullptr, (wchar*)(usize)32512);').replace('BODY',release)
+# The zero at the end of a symbolic integral fill must survive only writes
+# that provably leave it untouched. Exercise the actual native terminated
+# file-path contract without registering any callback. This is a semantic-only witness; the checked CRT abort ends ownership.
+zero_fill_name = r'''include <windows>;
+include <clib>;
+import <windows>;
+import <clib>;
+fn main(i32 argc, char** argv) -> i32 {
+    i32 required = win32::MultiByteToWideChar(65001, 8, "abc", 3, nullptr, 0);
+    if (required == 0 || required >= 1024) { return 0; }
+    usize count = (usize)required + 1;
+    mut wchar* name = (mut wchar*)clib::_aligned_malloc(count * #sizeof(wchar), 8);
+    if (name == nullptr) { return 0; }
+    for (usize index = 0; index < count; ++index) { new wchar(void) @ (name + index); }
+    discard clib::memset(name, 0, count * #sizeof(wchar));
+    discard win32::MultiByteToWideChar(65001, 8, "abc", 3, name, required);
+    discard win32::CreateFileW(name, 0, 0, nullptr, 3, 128, nullptr);
+    clib::abort(); return 0;
+}
+'''
 cases = [
+    ('native-zero-fill-terminates-symbolic-range', zero_fill_name, None),
+    ('native-zero-fill-rejects-nonzero', zero_fill_name.replace('memset(name, 0,', 'memset(name, 1,'), 'terminated native access requires a proved reachable zero'),
+    ('native-zero-fill-rejects-full-overwrite', zero_fill_name.replace('name, required);', 'name, (i32)count);'), 'terminated native access requires a proved reachable zero'),
+    ('native-zero-fill-rejects-tail-store', zero_fill_name.replace('name, required);', 'name, required); name[count-1]=(wchar)1;'), 'terminated native access requires a proved reachable zero'),
+    ('native-zero-fill-rejects-empty-fill', zero_fill_name.replace('memset(name, 0, count * #sizeof(wchar))', 'memset(name, 0, 0)'), 'terminated native access requires a proved reachable zero'),
+    ('native-zero-fill-rejects-partial-element', zero_fill_name.replace('memset(name, 0, count * #sizeof(wchar))', 'memset(name, 0, count * #sizeof(wchar)-1)'), 'terminated native access requires a proved reachable zero'),
+
     ('isolated-queue-dpi-arrow-preserve-compact-name', queue_then_dpi_name, None),
     ('unmodeled-msg-output-does-not-preserve-compact-name', base.replace('fn main(', '''extern "C" abstract fn retain_output(mut win32::MSG* output) { retain_output(output); }
 fn main(''').replace('win32::HINSTANCE instance =', '{ win32::MSG message; retain_output(&message); } win32::HINSTANCE instance =').replace('name[1] = (wchar)0;','').replace('BODY',release), 'proved reachable zero'),
