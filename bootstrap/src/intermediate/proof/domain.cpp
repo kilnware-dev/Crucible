@@ -573,6 +573,8 @@ const Value* Engine::compact_integral_array(const State& state,const Region& reg
 }
 
 void Engine::thread_access(State& state,Id id,bool write,SourceSpan span,bool lifetime,AccessMode mode) {
+    if (lifetime && state.native_window_callback_loans.contains(id))
+        fail(span,"native window callback cannot end its retained owner lifetime before returning");
     native_retained_storage(state,id,write,lifetime,span,mode);
     if (state.regions.at(id).all_ones_address.value_or(false))
         fail(span,"memory access uses an all-ones native address sentinel");

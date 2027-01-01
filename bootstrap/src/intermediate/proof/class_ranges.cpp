@@ -5,6 +5,31 @@
 
 namespace intermediate::proof {
 
+// A summarized class prototype is a value tree, not region or symbol
+// identity. Rebind every nested scalar leaf when constructing a fresh
+// materialized element or replaying an isolated destructor. Non-null
+// pointer authority, payloads, arrays and function values are not copied
+// into a different object or proof state by this uniform range slice.
+static std::optional<Value> rebind_class_prototype(State& state,const Value& source,usize depth=0) {
+    if (depth>64 || source.function || source.payload || source.alternative || source.array_elements || source.integral_array_run ||
+        source.type.reference_access ||
+        (source.address.kind!=AddressKind::Unknown && source.address.kind!=AddressKind::Null)) return {};
+    Value result;result.type=source.type;result.range=source.range;result.wide_range=source.wide_range;
+    result.integer_bits=source.integer_bits;result.float_bits=source.float_bits;
+    if (source.record_elements) {
+        if (source.type.pointer_depth || source.address.kind!=AddressKind::Unknown) return {};
+        result.record_elements=std::make_shared<std::map<usize,Value>>();
+        for (const auto& [slot,member]:*source.record_elements) {
+            auto rebound=rebind_class_prototype(state,member,depth+1);
+            if (!rebound) return {};
+            result.record_elements->emplace(slot,std::move(*rebound));
+        }
+    } else if (source.type.pointer_depth) {
+        if (source.address.kind!=AddressKind::Null) return {};
+        result.address.kind=AddressKind::Null;
+    } else if (source.address.kind!=AddressKind::Unknown) return {};
+    return state.remember(std::move(result));
+}
 bool Engine::class_tail_contains(const State& state,const Region& region,i64 offset) const {
     if (!region.class_tail || offset<0) return false;
     const auto& tail=*region.class_tail;
@@ -47,17 +72,10 @@ Value Engine::materialize_class_tail(State& state,Id backing,i64 offset,Type poi
         root.objects.emplace(offset,tail.type);root.object_regions.emplace(offset,element);
         Value receiver;receiver.type=tail.type;++receiver.type.pointer_depth;receiver.type.set_mutable_pointee(true);
         receiver.address={AddressKind::Region,element,{0,0}};
-        Value prototype=tail.prototype;
-        if (tail.type.pointer_depth) {
-            if (prototype.address.kind!=AddressKind::Null || !same_object_type(prototype.type,tail.type))
-                fail(span,"pointer range has no verified default pointer value");
-            prototype=state.remember(prototype);
-        } else {
-            prototype.record_elements=std::make_shared<std::map<usize,Value>>();
-            for (const auto& [slot,value]:*tail.prototype.record_elements)
-                prototype.record_elements->emplace(slot,state.remember(value));
-        }
-        store(state,receiver,prototype,tail.type,span);
+        if (!same_object_type(tail.prototype.type,tail.type)) fail(span,"summarized class prototype has incompatible type");
+        auto prototype=rebind_class_prototype(state,tail.prototype);
+        if (!prototype) fail(span,"summarized class prototype has unsupported nested value or pointer authority");
+        store(state,receiver,*prototype,tail.type,span);
     }
     Value result;result.type=pointer_type;result.address={AddressKind::Region,element,{0,0}};
     return state.remember(std::move(result));
@@ -71,9 +89,13 @@ Value Engine::materialize_class_tail(State& state,Id backing,i64 offset,Type poi
 std::optional<Value> Engine::uniform_class_probe(const Function* method,Type type,const Value* initial,SourceSpan span) {
     const auto* cls=program.find(type.class_type);
     const auto stride=size(type),alignment=native_alignment(type);
-    if (!cls || !record(type) || !stride || *stride<=0 || !alignment ||
-        std::any_of(cls->fields.begin(),cls->fields.end(),[&](const auto& field){return !scalar(field.type);}))
-        return {};
+    const auto scalar_record_tree=[&](auto&& self,Type current,usize depth)->bool {
+        if (depth>64 || current.reference_access) return false;
+        if (scalar(current)) return true;
+        const auto* nested=program.find(current.class_type);
+        return nested && record(current) && std::all_of(nested->fields.begin(),nested->fields.end(),[&](const auto& field){return self(self,field.type,depth+1);});
+    };
+    if (!cls || !record(type) || !stride || *stride<=0 || !alignment || !scalar_record_tree(scalar_record_tree,type,0)) return {};
     if (method) {
         if (method->parameters.size()!=1 || builtin(method->return_type)!=K::kw_void ||
             method->external || method->blocks.empty()) return {};
@@ -113,10 +135,10 @@ std::optional<Value> Engine::uniform_class_probe(const Function* method,Type typ
     receiver.address={AddressKind::Region,id,{0,0}};
     receiver=probe.remember(receiver);
     if (initial) {
-        Value value=*initial;value.record_elements=std::make_shared<std::map<usize,Value>>();
-        for (const auto& [slot,member]:*initial->record_elements)
-            value.record_elements->emplace(slot,probe.remember(member));
-        store(probe,receiver,value,type,span);
+        if (!initial->record_elements || !same_object_type(initial->type,type)) return {};
+        auto value=rebind_class_prototype(probe,*initial);
+        if (!value) return {};
+        store(probe,receiver,*value,type,span);
     }
     if (method) {
         auto actual=receiver;actual.type=method->parameters.front().type;
@@ -127,32 +149,64 @@ std::optional<Value> Engine::uniform_class_probe(const Function* method,Type typ
     }
     if (!probe.pending_relinquish.empty() || probe.has_children() || probe.child_first_id ||
         !probe.abstract_fields.empty() || !probe.global_slots.empty() || (probe.native_unknown_global_observer || probe.compact_array_unknown_observer || probe.native_abort_observer)) return {};
-    for (const auto& [region_id,region]:probe.regions) {
-        if (region.kind==RegionKind::Resource || region.kind==RegionKind::External ||
-            region.kind==RegionKind::Parameter || region.kind==RegionKind::Global ||
-            region.declared_bytes || region.has_objects() || region.native_global_publication_blocked) return {};
-        if (region.kind==RegionKind::Stack && region.alive==Liveness::Live && region_id!=id && region.parent!=id)
-            return {};
-    }
-    if (probe.regions.at(id).alive!=Liveness::Live || probe.regions.at(id).fields.size()!=cls->fields.size()) return {};
-    for (const auto& [slot,member]:probe.regions.at(id).fields)
-        if (probe.regions.at(member).alive!=Liveness::Live || probe.regions.at(member).has_objects()) return {};
-    if (initial) return *initial; // destructor body proved for this exact initialized value
-    const auto value=load(probe,receiver,type,span);
-    if (!value.record_elements || value.record_elements->size()!=cls->fields.size()) return {};
-    Value prototype;prototype.type=type;prototype.record_elements=std::make_shared<std::map<usize,Value>>();
-    for (const auto& [slot,member]:*value.record_elements) {
-        Value exact;exact.type=member.type;exact.range=probe.interval(member);
-        if (member.type.pointer_depth) {
-            if (member.address.kind!=AddressKind::Null) return {};
-            exact.address.kind=AddressKind::Null;
-        } else {
-            if (!exact.range.exact() && !member.integer_bits && !member.float_bits) return {};
-            exact.integer_bits=member.integer_bits;exact.float_bits=member.float_bits;
+    const auto member_of_root=[&](Id region_id) {
+        std::set<Id> visited;
+        while (region_id && visited.insert(region_id).second && visited.size()<=64) {
+            if (region_id==id) return true;
+            const auto found=probe.regions.find(region_id);if (found==probe.regions.end()) break;
+            region_id=found->second.parent;
         }
-        prototype.record_elements->emplace(slot,std::move(exact));
+        return false;
+    };
+    for (const auto& [region_id,region]:probe.regions) {
+        if (region.kind==RegionKind::Resource || region.kind==RegionKind::External || region.kind==RegionKind::Parameter ||
+            region.kind==RegionKind::Global || region.declared_bytes || region.has_objects() || region.native_global_publication_blocked ||
+            region.native_exposed || (region.alive==Liveness::Live && (region.backing || region.placement_object)) || region.foreign_consumed) return {};
+        if (region.kind==RegionKind::Stack && region.alive==Liveness::Live && !member_of_root(region_id)) return {};
     }
-    return prototype;
+    const auto complete_tree=[&](auto&& self,Id region_id,Type expected,usize depth)->bool {
+        if (depth>64) return false;
+        const auto& region=probe.regions.at(region_id);
+        if (region.alive!=Liveness::Live || region.has_objects() || region.storage_ended || region.discarded_range || !same_object_type(region.object_type,expected)) return false;
+        if (scalar(expected)) return region.fields.empty();
+        const auto* nested=program.find(expected.class_type);
+        if (!nested || !record(expected) || region.fields.size()!=nested->fields.size()) return false;
+        for (usize slot=0;slot<nested->fields.size();++slot) {
+            const auto child=region.fields.find(slot);
+            if (child==region.fields.end() || probe.regions.at(child->second).parent!=region_id || !self(self,child->second,nested->fields[slot].type,depth+1)) return false;
+        }
+        return true;
+    };
+    if (!complete_tree(complete_tree,id,type,0)) return {};
+    if (initial) return *initial; // actual destructor proved for every nested initialized leaf
+    const auto value=load(probe,receiver,type,span);
+    const auto exact_tree=[&](auto&& self,const Value& member,Type expected,usize depth)->std::optional<Value> {
+        if (depth>64 || !same_object_type(member.type,expected) || member.function || member.payload || member.alternative || member.array_elements || member.integral_array_run) return {};
+        Value exact;exact.type=expected;
+        if (scalar(expected)) {
+            exact.range=probe.interval(member);
+            if (expected.pointer_depth) {
+                if (member.address.kind!=AddressKind::Null) return {};
+                exact.address.kind=AddressKind::Null;
+            } else {
+                if (member.address.kind!=AddressKind::Unknown || (!exact.range.exact() && !member.integer_bits && !member.float_bits)) return {};
+                exact.integer_bits=member.integer_bits;exact.float_bits=member.float_bits;
+            }
+        } else {
+            const auto* nested=program.find(expected.class_type);
+            if (!nested || !record(expected) || !member.record_elements || member.record_elements->size()!=nested->fields.size()) return {};
+            exact.record_elements=std::make_shared<std::map<usize,Value>>();
+            for (usize slot=0;slot<nested->fields.size();++slot) {
+                const auto found=member.record_elements->find(slot);
+                if (found==member.record_elements->end()) return {};
+                auto leaf=self(self,found->second,nested->fields[slot].type,depth+1);
+                if (!leaf) return {};
+                exact.record_elements->emplace(slot,std::move(*leaf));
+            }
+        }
+        return exact;
+    };
+    return exact_tree(exact_tree,value,type,0);
 }
 
 // Verify actual ordinary destructor semantics on an unknown input
@@ -1168,82 +1222,99 @@ bool Engine::summarize_integral_suffix_loop(const Function& fn,State& state,Fram
 
 bool Engine::summarize_class_lifetime_loop(const Function& fn,State& state,Frame& frame,
     Function::BasicBlock::ID& block_id,std::vector<LoopExit>& alternatives) {
-    if (state.has_children() || state.child_first_id || !state.pending_relinquish.empty()) return false;
+    const auto* filter=std::getenv("CRUCIBLE_PROOF_CLASS_LIFETIME_TRACE");
+    const auto trace_name=identifiers.find(fn.name);
+    const bool trace=filter && *filter && trace_name.find(filter)!=std::string_view::npos;
+    const auto reject=[&](int line) {
+        if (trace) std::fprintf(stderr,"PROOF_CLASS_LIFETIME_TRACE function=%.*s header=%zu line=%d\n",static_cast<int>(trace_name.size()),trace_name.data(),block_id.index(),line);
+        return false;
+    };
+    if (state.has_children() || state.child_first_id || !state.pending_relinquish.empty()) return reject(__LINE__);
     using End=Function::LifetimeEnd::Kind;
     const auto header=block_id;
     const auto& head=fn.blocks.at(header.index());
-    if (head.terminator.kind!=Term::Kind::ConditionalBranch || head.instructions.empty()) return false;
+    if (head.terminator.kind!=Term::Kind::ConditionalBranch || head.instructions.empty()) return reject(__LINE__);
     const auto& compare_ins=head.instructions.back();
     const bool begin=compare_ins.operation==K::punc_lchevron;
     if (compare_ins.kind!=I::Kind::Binary || compare_ins.result!=head.terminator.condition ||
-        (!begin && compare_ins.operation!=K::punc_rchevron) || compare_ins.arguments.size()!=2) return false;
+        (!begin && compare_ins.operation!=K::punc_rchevron) || compare_ins.arguments.size()!=2) return reject(__LINE__);
     const auto body_id=head.terminator.target,exit=head.terminator.alternate_target;
-    if (!body_id || body_id==header || !exit || exit==header || body_id==exit) return false;
+    if (!body_id || body_id==header || !exit || exit==header || body_id==exit) return reject(__LINE__);
     const auto& body=fn.blocks.at(body_id.index());
-    if (body.terminator.kind!=Term::Kind::Branch || body.terminator.target!=header) return false;
+    if (trace) {
+        for (usize index=0;index<body.instructions.size();++index) {
+            const auto& ins=body.instructions[index];
+            std::fprintf(stderr,"PROOF_CLASS_LIFETIME_TRACE body[%zu] kind=%d result=%zu callee=%zu args=",index,static_cast<int>(ins.kind),ins.result?ins.result.index():0,ins.callee?ins.callee.index():0);
+            for (auto arg:ins.arguments) std::fprintf(stderr,"%zu,",arg?arg.index():0);
+            std::fprintf(stderr,"\n");
+        }
+        for (const auto& event:fn.lifetime_ends) if (event.block==body_id)
+            std::fprintf(stderr,"PROOF_CLASS_LIFETIME_TRACE end kind=%d at=%zu address=%zu member=%zu\n",static_cast<int>(event.kind),event.before_instruction,event.address?event.address.index():0,event.member_index);
+    }
+    if (body.terminator.kind!=Term::Kind::Branch || body.terminator.target!=header) return reject(__LINE__);
     std::set<usize> body_defs;
     for (const auto& ins:body.instructions) if (ins.result) body_defs.insert(ins.result.index());
     const auto body_value=[&](intermediate::Value::ID id){return id && body_defs.contains(id.index());};
     for (const auto& block:fn.blocks) if (block.id!=body_id) {
         if (block.id!=header && ((block.terminator.kind==Term::Kind::Branch || block.terminator.kind==Term::Kind::ConditionalBranch) &&
-            (block.terminator.target==body_id || block.terminator.alternate_target==body_id))) return false;
-        if (body_value(block.terminator.condition) || body_value(block.terminator.value)) return false;
-        for (const auto& ins:block.instructions) for (auto arg:ins.arguments) if (body_value(arg)) return false;
+            (block.terminator.target==body_id || block.terminator.alternate_target==body_id))) return reject(__LINE__);
+        if (body_value(block.terminator.condition) || body_value(block.terminator.value)) return reject(__LINE__);
+        for (const auto& ins:block.instructions) for (auto arg:ins.arguments) if (body_value(arg)) return reject(__LINE__);
     }
     const Function::LifetimeTransition* placement{};
     for (const auto& event:fn.lifetime_transitions) {
-        if (event.block==header || (event.block!=body_id && (body_value(event.address)||body_value(event.count)))) return false;
+        if (event.block==header || (event.block!=body_id && (body_value(event.address)||body_value(event.count)))) return reject(__LINE__);
         if (event.block!=body_id) continue;
-        if (event.before_instruction>body.instructions.size() || !begin || placement || !event.begin || event.count || (!record(event.type) && !event.type.pointer_depth)) return false;
+        if (event.before_instruction>body.instructions.size() || !begin || placement || !event.begin || event.count || (!record(event.type) && !event.type.pointer_depth)) return reject(__LINE__);
         placement=&event;
     }
     std::vector<const Function::LifetimeEnd*> endings;
     for (const auto& event:fn.lifetime_ends) {
-        if (event.block==header || (event.block!=body_id && (body_value(event.address)||body_value(event.relocation_destination)))) return false;
+        if (event.block==header || (event.block!=body_id && (body_value(event.address)||body_value(event.relocation_destination)))) return reject(__LINE__);
         if (event.block!=body_id) continue;
-        if (event.relocation_destination || begin || event.before_instruction>body.instructions.size()) return false;
+        if (event.relocation_destination || begin || event.before_instruction>body.instructions.size()) return reject(__LINE__);
         endings.push_back(&event);
     }
-    if (begin!=bool(placement) || (!begin && endings.empty())) return false;
+    if (begin!=bool(placement) || (!begin && endings.empty())) return reject(__LINE__);
     const I* counter_load{};const I* bound_load{};
     for (const auto& ins:head.instructions) {
-        if (ins.kind==I::Kind::Binary && &ins!=&compare_ins) return false;
+        if (ins.kind==I::Kind::Binary && &ins!=&compare_ins) return reject(__LINE__);
         if (ins.result==compare_ins.arguments[0] && ins.kind==I::Kind::Load) counter_load=&ins;
         if (ins.result==compare_ins.arguments[1] && ins.kind==I::Kind::Load) bound_load=&ins;
     }
     if (!counter_load || counter_load->arguments.size()!=1 || !bound_load || bound_load->arguments.size()!=1)
-        return false;
+        return reject(__LINE__);
     try {
         State incoming=state;Frame values=frame;
         const auto run_head=[&](State& path,Frame& environment) {
             for (const auto& ins:head.instructions) {
                 if (ins.kind!=I::Kind::FieldAddress && ins.kind!=I::Kind::Load && ins.kind!=I::Kind::Integer &&
-                    ins.kind!=I::Kind::Binary) return false;
+                    ins.kind!=I::Kind::Binary) return reject(__LINE__);
                 instruction(fn,ins,path,environment);
             }
             return true;
         };
-        if (!run_head(incoming,values)) return false;
+        if (!run_head(incoming,values)) return reject(__LINE__);
         const auto condition=lookup(values,head.terminator.condition);
         auto no_body=incoming;
         const bool can_exit=assume(no_body,condition,false,head.terminator.span);
-        if (!assume(incoming,condition,true,head.terminator.span)) return false;
+        if (!assume(incoming,condition,true,head.terminator.span)) return reject(__LINE__);
         const auto counter_address=lookup(values,counter_load->arguments.front());
         if (counter_address.address.kind!=AddressKind::Region || counter_address.address.offset_symbol ||
             !counter_address.address.offset.exact() || counter_address.address.offset.low!=0 || counter_address.address.sum_member)
-            return false;
+            return reject(__LINE__);
         const auto counter_id=counter_address.address.region;
         const auto bound_address=lookup(values,bound_load->arguments.front());
         if (bound_address.address.kind!=AddressKind::Region || bound_address.address.offset_symbol ||
             !bound_address.address.offset.exact() || bound_address.address.offset.low!=0 || bound_address.address.sum_member ||
-            bound_address.address.region==counter_id) return false;
+            bound_address.address.region==counter_id) return reject(__LINE__);
         const auto& bound_cell=incoming.regions.at(bound_address.address.region);
         const auto stable_cell=[&](const Region& region) {
             return region.kind==RegionKind::Stack || (incoming.infer_requirements &&
                 region.kind==RegionKind::Parameter && region.parameter && region.parent && !region.backing);
         };
         if (!stable_cell(bound_cell) || bound_cell.alive!=Liveness::Live || !bound_cell.cells.contains(0))
-            return false;
+            return reject(__LINE__);
         const auto& cell=incoming.regions.at(counter_id);
         const auto counter=lookup(values,compare_ins.arguments[0]),bound=lookup(values,compare_ins.arguments[1]);
         const auto counter_range=incoming.interval(counter),bound_range=incoming.interval(bound);
@@ -1252,7 +1323,7 @@ bool Engine::summarize_class_lifetime_loop(const Function& fn,State& state,Frame
             !integer_width(builtin(counter.type),program.target_layout.pointer_size) ||
             signed_integer_kind(builtin(counter.type)) || !same_object_type(counter.type,bound.type) ||
             !counter_range.low_known || counter_range.low<0 || !bound_range.low_known || bound_range.low<0)
-            return false;
+            return reject(__LINE__);
         // A representative exact index is used only to identify the body
         // wiring. The proof of the complete extent is independent of it.
         State iteration=incoming;Frame iteration_frame=values;
@@ -1268,23 +1339,44 @@ bool Engine::summarize_class_lifetime_loop(const Function& fn,State& state,Frame
         const I* object_offset{};const I* method_call{};const I* increment{};const I* counter_store{};const I* element_store{};
         usize method_position=body.instructions.size(),offset_position=body.instructions.size();
         Value base,index_value,object_pointer;
+        struct DestructionPath {std::vector<usize> slots;Type type;usize position{};};
+        std::map<usize,DestructionPath> destruction_paths;
         const auto same_value=[&](const Value& a,const Value& b) {
             return a.symbol && a.symbol==b.symbol;
         };
         for (usize position=0;position<body.instructions.size();++position) {
             const auto& ins=body.instructions[position];
             switch (ins.kind) {
-            case I::Kind::FieldAddress:case I::Kind::Load:case I::Kind::Integer:case I::Kind::NullPointer:
+            case I::Kind::FieldAddress:
+                if (!begin && object_offset && method_call && ins.arguments.size()==1 && ins.result &&
+                    destruction_paths.contains(ins.arguments.front().index())) {
+                    const auto& parent=destruction_paths.at(ins.arguments.front().index());
+                    const auto* definition=program.find(parent.type.class_type);
+                    if (!definition || !record(parent.type) || !same_object_type(parent.type,ins.operand_type) ||
+                        ins.field_index>=definition->fields.size() || ins.type.pointer_depth!=1) return reject(__LINE__);
+                    auto member=ins.type;member.remove_pointers();member.reference_access=0;
+                    if (!same_object_type(member,definition->fields[ins.field_index].type)) return reject(__LINE__);
+                    auto slots=parent.slots;slots.push_back(ins.field_index);
+                    if (!destruction_paths.emplace(ins.result.index(),DestructionPath{std::move(slots),definition->fields[ins.field_index].type,position}).second)
+                        return reject(__LINE__);
+                    // This is the emitted semantic member designation, not
+                    // a request to materialize the arbitrary representative
+                    // index in the real summarized allocation just to check
+                    // nested lifetime syntax.
+                    break;
+                }
+                instruction(fn,ins,iteration,iteration_frame);break;
+            case I::Kind::Load:case I::Kind::Integer:case I::Kind::NullPointer:
                 instruction(fn,ins,iteration,iteration_frame);break;
             case I::Kind::Conversion:
-                if (!ins.type.pointer_depth || !ins.operand_type.pointer_depth) return false;
+                if (!ins.type.pointer_depth || !ins.operand_type.pointer_depth) return reject(__LINE__);
                 instruction(fn,ins,iteration,iteration_frame);break;
             case I::Kind::Binary: {
                 if (increment || ins.operation!=(begin?K::punc_plus:K::punc_minus) || ins.arguments.size()!=2 ||
-                    !same_object_type(ins.type,counter.type)) return false;
+                    !same_object_type(ins.type,counter.type)) return reject(__LINE__);
                 const auto left=lookup(iteration_frame,ins.arguments[0]),right=lookup(iteration_frame,ins.arguments[1]);
                 if (!same_value(left,current) || !iteration.interval(right).exact() || iteration.interval(right).low!=1)
-                    return false;
+                    return reject(__LINE__);
                 increment=&ins;instruction(fn,ins,iteration,iteration_frame);break;
             }
             case I::Kind::Store: {
@@ -1292,24 +1384,24 @@ bool Engine::summarize_class_lifetime_loop(const Function& fn,State& state,Frame
                     ins.arguments.size()==2 && same_object_type(ins.type,placement->type) &&
                     ins.arguments[0]==placement->address && placement->before_instruction<=position) {
                     const auto value=lookup(iteration_frame,ins.arguments[1]);
-                    if (value.address.kind!=AddressKind::Null || !same_object_type(value.type,placement->type)) return false;
+                    if (value.address.kind!=AddressKind::Null || !same_object_type(value.type,placement->type)) return reject(__LINE__);
                     element_store=&ins;break;
                 }
-                if (counter_store || !increment || ins.arguments.size()!=2 || ins.arguments[1]!=increment->result) return false;
+                if (counter_store || !increment || ins.arguments.size()!=2 || ins.arguments[1]!=increment->result) return reject(__LINE__);
                 const auto address=lookup(iteration_frame,ins.arguments[0]);
                 if (address.address.kind!=AddressKind::Region || address.address.region!=counter_id ||
                     address.address.offset_symbol || !address.address.offset.exact() || address.address.offset.low!=0)
-                    return false;
+                    return reject(__LINE__);
                 counter_store=&ins;instruction(fn,ins,iteration,iteration_frame);break;
             }
             case I::Kind::PointerOffset: {
                 if (ins.operation==K::punc_minus || object_offset || ins.arguments.size()!=2 || (!record(ins.operand_type) && !ins.operand_type.pointer_depth) ||
-                    (!begin && !counter_store) || (begin && counter_store)) return false;
+                    (!begin && !counter_store) || (begin && counter_store)) return reject(__LINE__);
                 base=lookup(iteration_frame,ins.arguments[0]);index_value=lookup(iteration_frame,ins.arguments[1]);
                 const auto expected=begin?current:lookup(iteration_frame,increment->result);
                 if (!same_value(index_value,expected) || base.address.kind!=AddressKind::Region || base.address.offset_symbol ||
                     !base.address.offset.exact() || base.address.offset.low!=0 || base.address.sum_member)
-                    return false;
+                    return reject(__LINE__);
                 // A pointer conversion can bind the live first class
                 // element instead of leaving a raw backing designation.
                 // Match ordinary class pointer arithmetic's verified rebase.
@@ -1320,68 +1412,70 @@ bool Engine::summarize_class_lifetime_loop(const Function& fn,State& state,Frame
                     if (designated.alive!=Liveness::Live || designated.backing_offset!=0 ||
                         !same_object_type(designated.object_type,ins.operand_type) ||
                         live==allocation.object_regions.end() || live->second!=base.address.region)
-                        return false;
+                        return reject(__LINE__);
                     base.address={AddressKind::Region,designated.backing,{0,0}};
                 }
                 const auto stride=size(ins.operand_type);
                 const auto index=iteration.interval(index_value);
-                if (!stride || !index.exact()) return false;
+                if (!stride || !index.exact()) return reject(__LINE__);
                 const auto byte_offset=multiply_nonnegative(index.low,*stride);
-                if (!byte_offset) return false;
+                if (!byte_offset) return reject(__LINE__);
                 object_pointer=base;object_pointer.type=ins.type;object_pointer.address.offset=Interval::constant(*byte_offset);
                 object_pointer=iteration.remember(object_pointer);assign(iteration_frame,ins.result,object_pointer);
-                object_offset=&ins;offset_position=position;break;
+                object_offset=&ins;offset_position=position;
+                if (!begin) destruction_paths.emplace(ins.result.index(),DestructionPath{{},ins.operand_type,position});
+                break;
             }
             case I::Kind::Call: {
                 if (method_call || !object_offset || ins.arguments.size()!=1 ||
-                    builtin(ins.type)!=K::kw_void || ins.result) return false;
+                    builtin(ins.type)!=K::kw_void || ins.result) return reject(__LINE__);
                 const auto receiver=lookup(iteration_frame,ins.arguments.front());
                 if (receiver.address.kind!=AddressKind::Region || receiver.address.region!=object_pointer.address.region ||
                     receiver.address.offset!=object_pointer.address.offset || receiver.address.offset_symbol)
-                    return false;
+                    return reject(__LINE__);
                 if (begin && (placement->before_instruction!=position || placement->address!=ins.arguments.front()))
-                    return false;
+                    return reject(__LINE__);
                 method_call=&ins;method_position=position;break; // actual body checked in isolated representative
             }
-            default:return false;
+            default:return reject(__LINE__);
             }
         }
         if (!object_offset || !counter_store || !increment ||
-            (begin && (placement->type.pointer_depth?(!element_store || method_call):!method_call))) return false;
+            (begin && (placement->type.pointer_depth?(!element_store || method_call):!method_call))) return reject(__LINE__);
         // The representative iteration proves IR wiring only. Recover
         // the actual loop-invariant backing operand in the incoming
         // state, especially a lazily materialized receiver pointer field.
         // Never export a synthetic representative's object identity.
         std::set<usize> stable_active;
         const auto stable_value=[&](auto&& self,intermediate::Value::ID id)->bool {
-            if (!id || id==counter_load->result || id==increment->result) return false;
+            if (!id || id==counter_load->result || id==increment->result) return reject(__LINE__);
             if (!body_defs.contains(id.index())) return values.values.contains(id.index());
-            if (!stable_active.insert(id.index()).second) return false;
+            if (!stable_active.insert(id.index()).second) return reject(__LINE__);
             const auto* definition=static_cast<const I*>(nullptr);
             for (const auto& instruction:body.instructions) if (instruction.result==id) {definition=&instruction;break;}
             if (!definition || (&*definition>=&body.instructions[offset_position]) ||
                 (definition->kind!=I::Kind::FieldAddress && definition->kind!=I::Kind::Load &&
-                 definition->kind!=I::Kind::Conversion && definition->kind!=I::Kind::Integer)) return false;
-            for (auto argument:definition->arguments) if (!self(self,argument)) return false;
+                 definition->kind!=I::Kind::Conversion && definition->kind!=I::Kind::Integer)) return reject(__LINE__);
+            for (auto argument:definition->arguments) if (!self(self,argument)) return reject(__LINE__);
             if (definition->kind==I::Kind::Load) {
                 const auto address=lookup(values,definition->arguments.front());
-                if (address.address.kind!=AddressKind::Region || address.address.region==counter_id) return false;
+                if (address.address.kind!=AddressKind::Region || address.address.region==counter_id) return reject(__LINE__);
                 const auto& source=incoming.regions.at(address.address.region);
                 const auto& count_cell=incoming.regions.at(counter_id);
                 if ((source.kind==RegionKind::Parameter || count_cell.kind==RegionKind::Parameter) &&
                     !incoming.disjoint.contains(pair(address.address.region,counter_id))) {
                     // Independent semantic fields of an input record
                     // establish their exact disjoint layout on access.
-                    if (source.kind==RegionKind::Parameter && count_cell.kind==RegionKind::Parameter) return false;
+                    if (source.kind==RegionKind::Parameter && count_cell.kind==RegionKind::Parameter) return reject(__LINE__);
                 }
             }
             instruction(fn,*definition,incoming,values);
             stable_active.erase(id.index());return true;
         };
-        if (!stable_value(stable_value,object_offset->arguments[0])) return false;
+        if (!stable_value(stable_value,object_offset->arguments[0])) return reject(__LINE__);
         base=lookup(values,object_offset->arguments[0]);
         if (base.address.kind!=AddressKind::Region || base.address.offset_symbol ||
-            !base.address.offset.exact() || base.address.offset.low!=0 || base.address.sum_member) return false;
+            !base.address.offset.exact() || base.address.offset.low!=0 || base.address.sum_member) return reject(__LINE__);
         {
             const auto& designated=incoming.regions.at(base.address.region);
             if (designated.placement_object && designated.backing && !designated.parent) {
@@ -1390,7 +1484,7 @@ bool Engine::summarize_class_lifetime_loop(const Function& fn,State& state,Frame
                 if (designated.alive!=Liveness::Live || designated.backing_offset!=0 ||
                     !same_object_type(designated.object_type,object_offset->operand_type) ||
                     live==allocation.object_regions.end() || live->second!=base.address.region)
-                    return false;
+                    return reject(__LINE__);
                 base.address={AddressKind::Region,designated.backing,{0,0}};
             }
         }
@@ -1398,27 +1492,27 @@ bool Engine::summarize_class_lifetime_loop(const Function& fn,State& state,Frame
         const auto stride=size(type),alignment=native_alignment(type);
         const auto* cls=program.find(type.class_type);
         if (!stride || *stride<=0 || !alignment || *alignment<=0 || *stride%*alignment ||
-            !cls || (begin && !same_object_type(placement->type,type))) return false;
+            !cls || (begin && !same_object_type(placement->type,type))) return reject(__LINE__);
         const auto backing=base.address.region;
         auto& root=incoming.regions.at(backing);
         const bool input_backing=root.kind==RegionKind::Parameter && root.parameter && incoming.infer_requirements &&
             !root.parent && !root.backing && (!root.object_type.class_type || same_object_type(root.object_type,type));
         if ((!input_backing && (root.kind!=RegionKind::Resource || root.alive!=Liveness::Live || root.nullness!=Nullness::NonNull)) ||
             root.alive==Liveness::Dead || root.nullness==Nullness::Null || root.read_only || root.discarded_range || root.foreign_consumed || root.declared_bytes || root.typed_prefix ||
-            root.retired_typed_prefix || root.parent || root.backing) return false;
+            root.retired_typed_prefix || root.parent || root.backing) return reject(__LINE__);
         for (auto origin:{counter_id,bound_address.address.region})
             for (auto ancestor=origin;ancestor;) {
-                if (ancestor==backing) return false;
+                if (ancestor==backing) return reject(__LINE__);
                 const auto& region=incoming.regions.at(ancestor);
                 ancestor=region.backing?region.backing:region.parent;
             }
         const auto* method=method_call?program.find(method_call->callee):nullptr;
-        if (method_call && !method) return false;
+        if (method_call && !method) return reject(__LINE__);
         const auto extent_bound=[&](const State& path,const Region::ClassTail& tail) {
             return affine_interval(path,tail.end,tail.end_symbol);
         };
         const auto current_count=affine_value(incoming,counter),target_count=affine_value(incoming,bound);
-        if (!current_count || !target_count) return false;
+        if (!current_count || !target_count) return reject(__LINE__);
         const auto separate_input_backing=[&] {
             for (const auto& [id,other]:incoming.regions) if (id!=backing && other.kind==RegionKind::Parameter &&
                 (other.parent || record(other.object_type) || other.has_objects()) && !incoming.disjoint.contains(pair(id,backing))) {
@@ -1429,39 +1523,39 @@ bool Engine::summarize_class_lifetime_loop(const Function& fn,State& state,Frame
         };
         if (begin) {
             if (!root.class_tail && !input_backing && counter_range.exact() &&
-                bound_range.high_known && bound_range.high<=64) return false;
+                bound_range.high_known && bound_range.high<=64) return reject(__LINE__);
             const bool starts_empty=affine_equal(incoming,*current_count,{});
             const auto first=starts_empty?0:counter_range.low;
             const auto first_byte=multiply_nonnegative(first,*stride);
             const auto known_alignment=proved_alignment(incoming,root);
             if ((!first_byte && !root.class_tail && !input_backing) ||
                 (!input_backing && (!known_alignment || *known_alignment<*alignment ||
-                !counted_extent_fits(incoming,root,*target_count,*stride)))) return false;
+                !counted_extent_fits(incoming,root,*target_count,*stride)))) return reject(__LINE__);
             std::optional<Value> prototype;
             if (type.pointer_depth) {
-                if (!element_store || method) return false;
+                if (!element_store || method) return reject(__LINE__);
                 prototype=lookup(iteration_frame,element_store->arguments[1]);
             } else prototype=uniform_class_probe(method,type,nullptr,placement->span);
-            if (!prototype) return false;
+            if (!prototype) return reject(__LINE__);
             if (root.class_tail) {
                 const auto end=extent_bound(incoming,*root.class_tail);
                 if (!same_object_type(root.class_tail->type,type) || !end || !affine_equal(incoming,*end,*current_count))
-                    return false;
+                    return reject(__LINE__);
                 if (!root.class_tail->opaque_input) {
                     const auto old=preservation_value(incoming,root.class_tail->prototype);
                     const auto fresh=preservation_value(incoming,*prototype);
-                    if (!old || !fresh || *old!=*fresh) return false;
+                    if (!old || !fresh || *old!=*fresh) return reject(__LINE__);
                 }
                 root.class_tail->end=bound_range;root.class_tail->end_symbol=bound.symbol;
             } else {
-                if (!counter_range.exact() && !starts_empty && !input_backing) return false;
+                if (!counter_range.exact() && !starts_empty && !input_backing) return reject(__LINE__);
                 for (const auto& [offset,object_type]:root.objects) {
                     const auto end=add(offset,size(object_type).value_or(0));
-                    if (!end || !first_byte || *end>*first_byte) return false;
+                    if (!end || !first_byte || *end>*first_byte) return reject(__LINE__);
                 }
-                if (!root.ended_objects.empty() || !root.symbolic_cells.empty()) return false;
+                if (!root.ended_objects.empty() || !root.symbolic_cells.empty()) return reject(__LINE__);
                 if (input_backing && !affine_equal(incoming,*current_count,{})) {
-                    if (root.class_range_known || !root.objects.empty()) return false;
+                    if (root.class_range_known || !root.objects.empty()) return reject(__LINE__);
                     incoming.require(describe_region(incoming,backing)+" requires incoming live independent class elements before growth",placement->span);
                     root.class_tail=Region::ClassTail{type,0,bound_range,bound.symbol,{},true};
                 } else root.class_tail=Region::ClassTail{type,first,bound_range,bound.symbol,std::move(*prototype),false};
@@ -1480,50 +1574,98 @@ bool Engine::summarize_class_lifetime_loop(const Function& fn,State& state,Frame
             incoming.effects.push_back("prove class constructors and extend live range to loop bound");
             for (auto id:body_defs) values.values.erase(id);
             if (!run_head(incoming,values) || !assume(incoming,lookup(values,head.terminator.condition),false,head.terminator.span))
-                return false;
+                return reject(__LINE__);
             if (can_exit) {
                 alternatives.push_back({std::move(no_body),frame,header});
                 auto& alternative=alternatives.back();
-                if (!run_head(alternative.state,alternative.frame)) return false;
+                if (!run_head(alternative.state,alternative.frame)) return reject(__LINE__);
                 alternative.block=exit;
             }
             state=std::move(incoming);frame=std::move(values);block_id=exit;return true;
         }
         if (!root.class_tail) {
-            if (!input_backing || root.class_range_known || !root.objects.empty() || !root.object_regions.empty()) return false;
+            if (!input_backing || root.class_range_known || !root.objects.empty() || !root.object_regions.empty()) return reject(__LINE__);
             incoming.require(describe_region(incoming,backing)+" requires the actual live independent class prefix through the incoming length",head.terminator.span);
             separate_input_backing();
             root.class_tail=Region::ClassTail{type,0,counter_range,counter.symbol,{},true};
             root.class_range_known=true;
         }
-        if (!same_object_type(root.class_tail->type,type)) return false;
+        if (!same_object_type(root.class_tail->type,type)) return reject(__LINE__);
         const auto tail=*root.class_tail;
         const auto end=extent_bound(incoming,tail);
         if (!end || !affine_equal(incoming,*end,*current_count) ||
-            !affine_order(incoming,*target_count,*current_count,true)) return false;
+            !affine_order(incoming,*target_count,*current_count,true)) return reject(__LINE__);
         const AffineBound first_bound{{},tail.first};
         const bool whole=affine_order(incoming,*target_count,first_bound);
         const bool partial=affine_order(incoming,first_bound,*target_count);
-        if (!whole && !partial) return false;
+        if (!whole && !partial) return reject(__LINE__);
         const AffineBound cut=whole?first_bound:*target_count;
-        // Require the precise emitted complete-object lifetime endpoints.
-        bool relinquished=false,checked=false,discarded=false;
-        std::set<usize> members;
+        // Trivial semantic member destruction may end a nested scalar-only
+        // record tree. The actual loop instruction scan above admits a
+        // single checked complete-object destructor call; any additional
+        // nested destructor invocation or independent transition still
+        // rejects this summary instead of being silently omitted.
+        const auto semantic_scalar_tree=[&](auto&& self,Type current,usize depth)->bool {
+            if (depth>64 || current.reference_access) return reject(__LINE__);
+            if (scalar(current)) return true;
+            const auto* nested=program.find(current.class_type);
+            return !tail.opaque_input && nested && record(current) && std::all_of(nested->fields.begin(),nested->fields.end(),[&](const auto& field){return self(self,field.type,depth+1);});
+        };        // Verify the exact emitted semantic destruction tree in source order.
+        // A nested member path is meaningful only if its actual FieldAddress
+        // instructions were recognized above. No second destructor call or
+        // unaccounted instruction can be omitted by this summary.
+        bool relinquished=false,discarded=false;
+        using Path=std::vector<usize>;
+        std::set<Path> checked,members;
         for (const auto* event:endings) {
-            if (event->address!=object_offset->result || event->before_instruction<=offset_position || discarded) return false;
-            if (event->kind==End::IndirectRelinquish && !relinquished && event->before_instruction<=method_position) relinquished=true;
-            else if (event->kind==End::CheckDestroy && relinquished && !checked && method_call &&
-                event->before_instruction==method_position) checked=true;
-            else if (event->kind==End::DestroyMember && checked && event->before_instruction>method_position &&
-                event->member_index<cls->fields.size() && scalar(cls->fields[event->member_index].type)) {
-                if (!members.insert(event->member_index).second) return false;
-            } else if (event->kind==End::Discard && relinquished && (!method_call || event->before_instruction>method_position)) discarded=true;
-            else return false;
+            const auto found=destruction_paths.find(event->address.index());
+            if (found==destruction_paths.end() || event->before_instruction<=found->second.position || discarded) return reject(__LINE__);
+            const auto& path=found->second.slots;const auto expected=found->second.type;
+            if (event->kind==End::IndirectRelinquish && path.empty() && !relinquished && event->before_instruction<=method_position) relinquished=true;
+            else if (event->kind==End::CheckDestroy && relinquished && record(expected)) {
+                if (path.empty()) {
+                    if (!method_call || event->before_instruction!=method_position) return reject(__LINE__);
+                } else {
+                    auto parent=path;parent.pop_back();
+                    if (!checked.contains(parent) || members.contains(path) || !semantic_scalar_tree(semantic_scalar_tree,expected,0) ||
+                        event->before_instruction<=method_position) return reject(__LINE__);
+                }
+                if (!checked.insert(path).second) return reject(__LINE__);
+            } else if (event->kind==End::DestroyMember && checked.contains(path) && !members.contains(path) && event->before_instruction>method_position) {
+                const auto* enclosing=program.find(expected.class_type);
+                if (!enclosing || !record(expected) || event->member_index>=enclosing->fields.size()) return reject(__LINE__);
+                const auto type=enclosing->fields[event->member_index].type;
+                if (!semantic_scalar_tree(semantic_scalar_tree,type,0)) return reject(__LINE__);
+                auto member=path;member.push_back(event->member_index);
+                if (record(type)) {
+                    if (!checked.contains(member)) return reject(__LINE__);
+                    const auto* nested=program.find(type.class_type);
+                    if (!nested) return reject(__LINE__);
+                    for (usize child=0;child<nested->fields.size();++child) {
+                        auto required=member;required.push_back(child);
+                        if (!members.contains(required)) return reject(__LINE__);
+                    }
+                }
+                if (!members.insert(std::move(member)).second) return reject(__LINE__);
+            } else if (event->kind==End::Discard && path.empty() && relinquished && (!method_call || event->before_instruction>method_position)) discarded=true;
+            else return reject(__LINE__);
         }
-        if (!relinquished || !discarded || (method_call && !checked) ||
-            members.size()!=(type.pointer_depth?0:cls->fields.size())) return false;
-        if (tail.opaque_input) {
-            if (!incoming.infer_requirements || !input_class_destructor_probe(method,type,head.terminator.span)) return false;
+        std::set<Path> expected_members,expected_checks;
+        const auto expected_tree=[&](auto&& self,Type current,Path path,usize depth)->bool {
+            if (depth>64) return reject(__LINE__);
+            if (scalar(current)) return true;
+            const auto* definition=program.find(current.class_type);
+            if (!definition || !record(current)) return reject(__LINE__);
+            expected_checks.insert(path);
+            for (usize index=0;index<definition->fields.size();++index) {
+                auto child=path;child.push_back(index);expected_members.insert(child);
+                if (!self(self,definition->fields[index].type,std::move(child),depth+1)) return reject(__LINE__);
+            }
+            return true;
+        };
+        if (!relinquished || !discarded || !expected_tree(expected_tree,type,{},0) ||
+            expected_members!=members || expected_checks!=checked) return reject(__LINE__);        if (tail.opaque_input) {
+            if (!incoming.infer_requirements || !input_class_destructor_probe(method,type,head.terminator.span)) return reject(__LINE__);
             incoming.require(describe_region(incoming,backing)+" requires every retired element to establish its actual destructor obligations, with owned releases disjoint from retained live state",head.terminator.span);
             // Unknown per-element pointees are not retained as uniform
             // values or preserved aliases. Actual callers replay each
@@ -1534,14 +1676,14 @@ bool Engine::summarize_class_lifetime_loop(const Function& fn,State& state,Frame
                     incoming.require(describe_region(incoming,id)+" must not be invalidated by a retired class element",head.terminator.span);
                     other.cells.clear();other.symbolic_cells.clear();
                 }
-        } else if (!type.pointer_depth && !uniform_class_probe(method,type,&tail.prototype,head.terminator.span)) return false;
+        } else if (!type.pointer_depth && !uniform_class_probe(method,type,&tail.prototype,head.terminator.span)) return reject(__LINE__);
 
         // A materialized element may have arbitrary checked mutable state
         // and nested ownership. Execute its actual destructor, preserving
         // retained identities and ending retired ones individually.
         std::vector<std::pair<i64,Id>> elements;
         const auto first_byte=multiply_nonnegative(tail.first,*stride);
-        if (!first_byte) return false;
+        if (!first_byte) return reject(__LINE__);
         for (const auto& [offset,id]:root.object_regions) if (offset>=*first_byte)
             elements.emplace_back(offset,id);
         std::reverse(elements.begin(),elements.end()); // native destruction order
@@ -1574,14 +1716,40 @@ bool Engine::summarize_class_lifetime_loop(const Function& fn,State& state,Frame
                     !allocation.class_tail || allocation.class_tail->end_symbol!=tail.end_symbol ||
                     !current.pending_relinquish.contains(id) || current.pending_relinquish.at(id)!=frame.id)
                     return {};
-                for (const auto* event:endings) if (event->kind==End::DestroyMember) {
-                    const auto member=field_address(current,receiver,type,event->member_index,event->span);
+                for (const auto* event:endings) if (event->kind==End::DestroyMember || event->kind==End::CheckDestroy) {
+                    const auto& designation=destruction_paths.at(event->address.index());
+                    auto parent=receiver;auto parent_type=type;
+                    for (auto slot:designation.slots) {
+                        const auto* definition=program.find(parent_type.class_type);
+                        if (!definition || slot>=definition->fields.size()) return {};
+                        parent=field_address(current,parent,parent_type,slot,event->span);
+                        parent_type=definition->fields[slot].type;
+                    }
+                    const auto& enclosing=current.regions.at(parent.address.region);
+                    if (enclosing.alive!=Liveness::Live || enclosing.discarded_range || !same_object_type(enclosing.object_type,designation.type)) return {};
+                    if (event->kind==End::CheckDestroy) continue; // exact source check; the sole parent body was executed above
+                    const auto* definition=program.find(parent_type.class_type);
+                    if (!definition || event->member_index>=definition->fields.size()) return {};
+                    const auto member=field_address(current,parent,parent_type,event->member_index,event->span);
                     auto& child=current.regions.at(member.address.region);
-                    if (child.alive!=Liveness::Live || child.discarded_range || child.has_objects() || child.declared_bytes)
-                        return {};
-                    child.explicit_end_origin=event->span;end_stack(current,member.address.region,event->span);
-                }
-                current.pending_relinquish.erase(id);actual.explicit_end_origin=head.terminator.span;
+                    if (child.alive!=Liveness::Live || child.discarded_range || child.has_objects() || child.declared_bytes ||
+                        current.pending_relinquish.contains(member.address.region)) return {};
+                    if (record(child.object_type)) {
+                        const auto* nested=program.find(child.object_type.class_type);
+                        if (!nested || child.fields.size()!=nested->fields.size()) return {};
+                        for (const auto& [slot,descendant]:child.fields) {
+                            const auto& ended=current.regions.at(descendant);
+                            if (slot>=nested->fields.size() || ended.parent!=member.address.region || ended.alive!=Liveness::Dead ||
+                                ended.has_objects() || ended.declared_bytes || current.pending_relinquish.contains(descendant)) return {};
+                        }
+                    }
+                    const auto remember_end=[&](auto&& self,Id ended)->void {
+                        auto& target=current.regions.at(ended);target.explicit_end_origin=event->span;
+                        for (const auto& [slot,field]:target.fields) self(self,field);
+                    };
+                    remember_end(remember_end,member.address.region);
+                    end_stack(current,member.address.region,event->span);
+                }                current.pending_relinquish.erase(id);actual.explicit_end_origin=head.terminator.span;
                 allocation.object_regions.erase(offset);allocation.objects.erase(offset);
                 end_stack(current,id,head.terminator.span);
                 retired.push_back(std::move(current));
@@ -1592,7 +1760,7 @@ bool Engine::summarize_class_lifetime_loop(const Function& fn,State& state,Frame
             std::vector<State> next;
             const AffineBound index{{},offset / *stride};
             for (auto& path:paths) {
-                if (!class_tail_contains(path,path.regions.at(backing),offset)) return false;
+                if (!class_tail_contains(path,path.regions.at(backing),offset)) return reject(__LINE__);
                 if (affine_order(path,index,cut,true)) {
                     next.push_back(std::move(path));continue;
                 }
@@ -1600,7 +1768,7 @@ bool Engine::summarize_class_lifetime_loop(const Function& fn,State& state,Frame
                     // A symbolic cut can fall on either side of a real
                     // materialized element. Fork on the actual count value,
                     // retaining both possible lifetime transitions.
-                    if (whole || !bound.symbol) return false;
+                    if (whole || !bound.symbol) return reject(__LINE__);
                     Value limit;limit.type=bound.type;limit.range=Interval::constant(offset / *stride);
                     limit=path.remember(limit);
                     Value condition;condition.type=lookup(values,head.terminator.condition).type;
@@ -1611,13 +1779,13 @@ bool Engine::summarize_class_lifetime_loop(const Function& fn,State& state,Frame
                     if (!assume(path,condition,true,head.terminator.span)) continue;
                 }
                 auto destructor_states=destroy(std::move(path),offset,id);
-                if (destructor_states.empty()) return false;
+                if (destructor_states.empty()) return reject(__LINE__);
                 next.insert(next.end(),std::make_move_iterator(destructor_states.begin()),std::make_move_iterator(destructor_states.end()));
             }
             paths=std::move(next);
-            if (paths.empty() || paths.size()>128) return false;
+            if (paths.empty() || paths.size()>128) return reject(__LINE__);
         }
-        if (paths.empty()) return false;
+        if (paths.empty()) return reject(__LINE__);
         for (auto id:body_defs) values.values.erase(id);
         std::vector<LoopExit> completed;
         for (auto& path:paths) {
@@ -1635,20 +1803,20 @@ bool Engine::summarize_class_lifetime_loop(const Function& fn,State& state,Frame
             auto continuation=values;
             if (!whole && (!run_head(path,continuation) ||
                 !assume(path,lookup(continuation,head.terminator.condition),false,head.terminator.span)))
-                return false;
+                return reject(__LINE__);
             completed.push_back({std::move(path),std::move(continuation),whole?header:exit});
         }
         if (can_exit) {
             alternatives.push_back({std::move(no_body),frame,header});
             auto& alternative=alternatives.back();
-            if (!run_head(alternative.state,alternative.frame)) return false;
+            if (!run_head(alternative.state,alternative.frame)) return reject(__LINE__);
             alternative.block=exit;
         }
         for (usize index=1;index<completed.size();++index)
             alternatives.push_back(std::move(completed[index]));
         state=std::move(completed.front().state);frame=std::move(completed.front().frame);
         frame.visits[header.index()]=0;block_id=completed.front().block;return true;
-    } catch (const Failure&) {return false;}
+    } catch (const Failure&) {return reject(__LINE__);}
 }
 // Generated fieldwise moves of scalar-member records preserve each
 // element's state and transfer, rather than duplicate, its ownership.

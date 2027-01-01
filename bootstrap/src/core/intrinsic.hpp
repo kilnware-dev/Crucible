@@ -92,7 +92,9 @@ enum class Intrinsic {
     AbstractRequireWindowClassUse,
     AbstractObserveWindowClassRelease,
     AbstractRequireIsolatedWindowQueueSeed,
-    AbstractObserveIsolatedWindowQueueSeed
+    AbstractObserveIsolatedWindowQueueSeed,
+    AbstractRequireWindowCreation,
+    AbstractObserveWindowCreation
 };
 
 inline constexpr std::string_view intrinsic_binding = "\"intrinsic\"";
@@ -187,6 +189,8 @@ inline constexpr Intrinsic find_intrinsic(std::string_view name) {
     if (name == "__abstract_observe_window_class_release") return Intrinsic::AbstractObserveWindowClassRelease;
     if (name == "__abstract_require_isolated_window_queue_seed") return Intrinsic::AbstractRequireIsolatedWindowQueueSeed;
     if (name == "__abstract_observe_isolated_window_queue_seed") return Intrinsic::AbstractObserveIsolatedWindowQueueSeed;
+    if (name == "__abstract_require_window_creation") return Intrinsic::AbstractRequireWindowCreation;
+    if (name == "__abstract_observe_window_creation") return Intrinsic::AbstractObserveWindowCreation;
     return Intrinsic::None;
 }
 
@@ -213,7 +217,8 @@ inline constexpr bool abstract_module_intrinsic(Intrinsic operation) {
 inline constexpr bool abstract_window_class_intrinsic(Intrinsic operation) {
     return operation == Intrinsic::AbstractRequireWindowClassRegistration || operation == Intrinsic::AbstractObserveWindowClassRegistration ||
         operation == Intrinsic::AbstractRequireWindowClassUse || operation == Intrinsic::AbstractObserveWindowClassRelease ||
-        operation == Intrinsic::AbstractRequireIsolatedWindowQueueSeed || operation == Intrinsic::AbstractObserveIsolatedWindowQueueSeed;
+        operation == Intrinsic::AbstractRequireIsolatedWindowQueueSeed || operation == Intrinsic::AbstractObserveIsolatedWindowQueueSeed ||
+        operation == Intrinsic::AbstractRequireWindowCreation || operation == Intrinsic::AbstractObserveWindowCreation;
 }
 inline constexpr bool abstract_proof_intrinsic(Intrinsic operation) {
     return operation == Intrinsic::AbstractReadBytes || operation == Intrinsic::AbstractObserveOutput ||

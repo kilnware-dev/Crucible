@@ -353,6 +353,14 @@ core::Result<void> ast_lowerer::lower_instance(InstanceRequest::ID request, std:
                 } else if (operation==I::AbstractRequireWindowClassRegistration) {
                     valid &= parameters.size()==1 && parameters[0].type.pointer_depth==1 && !parameters[0].type.reference_access &&
                         !parameters[0].type.mutable_pointee();
+                } else if (operation==I::AbstractRequireWindowCreation) {
+                    valid &= parameters.size()==4 && parameters[0].type==builtin_type(K::kw_wchar,1) &&
+                        parameters[1].type==builtin_type(K::kw_wchar,1) && parameters[2].type.pointer_depth==1 &&
+                        !parameters[2].type.reference_access && parameters[3].type.pointer_depth==1 &&
+                        !parameters[3].type.reference_access && parameters[3].type.mutable_pointee() &&
+                        builtin_kind(parameters[3].type)==K::kw_void;
+                } else if (operation==I::AbstractObserveWindowCreation) {
+                    valid &= parameters.size()==1 && parameters[0].type.pointer_depth==1 && !parameters[0].type.reference_access;
                 } else if (operation==I::AbstractRequireWindowClassUse) {
                     valid &= parameters.size()==2 && parameters[0].type.pointer_depth==1 && !parameters[0].type.reference_access &&
                         builtin_kind(parameters[0].type)==K::kw_wchar && !parameters[0].type.mutable_pointee() &&

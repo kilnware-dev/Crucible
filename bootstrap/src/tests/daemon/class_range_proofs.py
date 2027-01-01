@@ -80,12 +80,20 @@ pointer_slots=preamble+"""fn main(i32 argc, char** argv) -> i32 {
     return 0;
 }
 """
+# Nested scalar-only records keep their actual constructor/destructor proofs;
+# each materialized element receives independent semantic field identities.
+nested_source=source.replace('class Item {','class Leaf { i32 value; fn Leaf() : this.value = 7 {} }\nclass Item {').replace(
+    'fn Item() : this.value = 7 {}','fn Item() {}').replace('i32 value;\n}', 'Leaf inner;\n}').replace('.value != 7','.inner.value != 7')
 cases=[
  ('modified_owning_partial_truncate',strings,None),
  ('retired_owning_alias',retired_string,('invalidated lifetime','invalid region')),
  ('relocate_modified_owning_elements',relocated,None),
  ('relocation_retires_element_alias',stale_relocation,('invalidated lifetime','invalid region')),
  ('typed_pointer_slots_relocate',pointer_slots,None),
+ ('uniform_nested_scalar_record_vector',nested_source.replace('if (raw[80].inner.value != 7) { return 1; }','if (raw[80].inner.value != 7) { i32* bad=nullptr; discard *bad; }'),None),
+ ('nested_range_independent_members',nested_source.replace('if (raw[80].inner.value != 7) { return 1; }','raw[80].inner.value=9; if (raw[80].inner.value!=9 || raw[81].inner.value!=7) { i32* bad=nullptr; discard *bad; }'),None),
+ ('nested_range_stale_member_alias',nested_source.replace('    if (raw[80].inner.value != 7) { return 1; }','    i32* stale=&raw[80].inner.value;\n    @items.clear();\n    return *stale;'),('invalidated lifetime','invalid region')),
+ ('nested_range_overrun',nested_source.replace('usize count = (usize)argc + 96;','usize count = 96;').replace('raw[80]','raw[96]'),('outside','bounds','live constructed','provably address the start')),
  ('uniform_dynamic_vector',source,None),
  ('uniform_empty_string_vector',source.replace('std::vector<Item>','std::vector<std::string>').replace('mut Item* raw','mut std::string* raw').replace('raw[80].value != 7','raw[80].size() != 0').replace('import <std::memory>;','import <std::memory>;\nimport <std::string>;'),None),
  ('stale_alias',source.replace('    if (raw[80].value != 7) { return 1; }','    Item* stale = &raw[80];\n    @items.clear();\n    return stale->value;'),('invalidated lifetime','invalid region')),

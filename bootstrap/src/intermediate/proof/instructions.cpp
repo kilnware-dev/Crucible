@@ -39,7 +39,21 @@ void Engine::instruction(const Function& fn, const I& ins, State& state, Frame& 
     }
 
     const auto arg = [&](usize i){return lookup(frame,ins.arguments.at(i));};
-    const auto put = [&](Value v){assign(frame,ins.result,std::move(v));};
+    const auto put = [&](Value v){
+        if (!state.native_window_callback_loans.empty() && v.symbol && !v.type.pointer_depth && !v.type.reference_access &&
+            integer_width(builtin(v.type),program.target_layout.pointer_size) && !v.function && !v.payload && !v.record_elements && !v.array_elements) {
+            // Prove retention of source scalar data from actual literals and
+            // operations over already retainable scalars. A conversion of
+            // native/Cinnabar pointer bits never grants this role, even if a
+            // branch has narrowed its numerical interval to a singleton.
+            const bool literal=ins.kind==I::Kind::Integer || ins.kind==I::Kind::Boolean || ins.kind==I::Kind::ZeroInitialize ||
+                ins.kind==I::Kind::SizeOf || ins.kind==I::Kind::AlignOf;
+            const bool derived=(ins.kind==I::Kind::Binary || ins.kind==I::Kind::Conversion) && !ins.arguments.empty() &&
+                std::all_of(ins.arguments.begin(),ins.arguments.end(),[&](auto operand) {return native_window_retainable_scalar(state,lookup(frame,operand));});
+            if (literal || derived) state.native_window_retainable_scalars.insert(v.symbol);
+        }
+        assign(frame,ins.result,std::move(v));
+    };
     Value out;
     out.type=ins.type;
     out.range=numeric_type_range(ins.type);

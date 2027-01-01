@@ -1434,6 +1434,398 @@ bool Engine::exact_default_aligned_crt_effect(const Function& fn,bool releasing)
     return requirements==1 && native_observations==1 && transitions==1;
 }
 
+// Trusted scoped Win32 effects: owner-thread query with no process output,
+// the process pseudohandle, a checked self-process scalar snapshot, the
+// owner-thread last-error slot and exact GWLP_USERDATA scalar access.
+// These documented narrow operations do not dispatch the WndProc or retain
+// source backing. USERDATA retains only a checked scalar representation.
+// Require the exact abstract ABI and actual checked native observation, not
+// just an imported name or a generic pointer-output contract.
+bool Engine::exact_scoped_window_query(const Function& fn) const {
+    auto name=identifiers.find(fn.name);
+    if (const auto sep=name.rfind("::"); sep!=std::string_view::npos) name.remove_prefix(sep+2);
+    if (!fn.external || !fn.abstract_contract || fn.function_abi!="\"system\"" || fn.c_variadic || fn.dynamic_import ||
+        (!fn.native_symbol.empty() && fn.native_symbol!=name) || program.target_triple.find("windows")==std::string::npos || fn.blocks.empty()) return false;
+    const auto integral=[&](Type type,K kind) { return !type.pointer_depth && !type.reference_access && builtin(type)==kind; };
+    const auto pointer=[&](Type type,K kind,bool writable) {
+        if (type.pointer_depth!=1 || type.reference_access || type.mutable_pointee()!=writable) return false;
+        type.remove_pointers(); return builtin(type)==kind;
+    };
+    const auto hwnd=[&](Type type) {
+        if (type.pointer_depth!=1 || type.reference_access || type.mutable_pointee()) return false;
+        const auto* cls=program.find(type.class_type);
+        if (!cls || !cls->incomplete) return false;
+        auto role=identifiers.find(cls->name);
+        if (const auto sep=role.rfind("::"); sep!=std::string_view::npos) role.remove_prefix(sep+2);
+        return role=="HWND_t";
+    };
+    const bool thread=name=="GetWindowThreadProcessId", process=name=="GetCurrentProcess", userdata=name=="GetWindowLongPtrW", snapshot=name=="ReadProcessMemory";
+    const bool set_error=name=="SetLastError", get_error=name=="GetLastError", set_userdata=name=="SetWindowLongPtrW";
+    const bool client_rect=name=="GetClientRect", screen_point=name=="ScreenToClient", key_state=name=="GetKeyState", capture=name=="GetCapture", dpi=name=="GetDpiForWindow", window_valid=name=="IsWindow";
+    const bool notify=name=="WakeByAddressSingle" || name=="WakeByAddressAll";
+    if (thread) {
+        if (fn.parameters.size()!=2 || !integral(fn.return_type,K::kw_u32) || !hwnd(fn.parameters[0].type) || !pointer(fn.parameters[1].type,K::kw_u32,true)) return false;
+    } else if (process) {
+        if (!fn.parameters.empty() || !pointer(fn.return_type,K::kw_void,true)) return false;
+    } else if (userdata) {
+        if (program.target_layout.pointer_size!=8 || fn.parameters.size()!=2 || !integral(fn.return_type,K::kw_ptrdiff) || !hwnd(fn.parameters[0].type) || !integral(fn.parameters[1].type,K::kw_i32)) return false;
+    } else if (set_error) {
+        if (fn.parameters.size()!=1 || !integral(fn.parameters[0].type,K::kw_u32) || !integral(fn.return_type,K::kw_void)) return false;
+    } else if (get_error) {
+        if (!fn.parameters.empty() || !integral(fn.return_type,K::kw_u32)) return false;
+    } else if (set_userdata) {
+        if (program.target_layout.pointer_size!=8 || fn.parameters.size()!=3 || !integral(fn.return_type,K::kw_ptrdiff) ||
+            !hwnd(fn.parameters[0].type) || !integral(fn.parameters[1].type,K::kw_i32) || !integral(fn.parameters[2].type,K::kw_ptrdiff)) return false;
+    } else if (client_rect || screen_point) {
+        if (fn.parameters.size()!=2 || !integral(fn.return_type,K::kw_i32) || !hwnd(fn.parameters[0].type)) return false;
+        auto output=fn.parameters[1].type;
+        if (output.pointer_depth!=1 || output.reference_access || !output.mutable_pointee()) return false;
+        output.remove_pointers();
+        const auto* cls=program.find(output.class_type);const usize count=client_rect?4:2;
+        if (!cls || !record(output) || cls->fields.size()!=count || native_size(output)!=static_cast<i64>(count*4) ||
+            !std::all_of(cls->fields.begin(),cls->fields.end(),[&](const auto& field){return integral(field.type,K::kw_i32);}) ||
+            cls->id.index()>=layouts.size() || !layouts[cls->id.index()] || layouts[cls->id.index()]->field_offsets.size()!=count) return false;
+        for (usize index=0;index<count;++index) if (layouts[cls->id.index()]->field_offsets[index]!=index*4) return false;
+    } else if (key_state) {
+        if (fn.parameters.size()!=1 || !integral(fn.parameters[0].type,K::kw_i32) || !integral(fn.return_type,K::kw_i16)) return false;
+    } else if (capture) {
+        if (!fn.parameters.empty() || !hwnd(fn.return_type)) return false;
+    } else if (dpi || window_valid) {
+        if (fn.parameters.size()!=1 || !hwnd(fn.parameters[0].type) || !integral(fn.return_type,dpi?K::kw_u32:K::kw_i32)) return false;
+    } else if (notify) {
+        if (fn.parameters.size()!=1 || !pointer(fn.parameters[0].type,K::kw_void,false) || !integral(fn.return_type,K::kw_void)) return false;
+    } else if (snapshot) {
+        if (fn.parameters.size()!=5 || !integral(fn.return_type,K::kw_i32) || !pointer(fn.parameters[0].type,K::kw_void,true) ||
+            !pointer(fn.parameters[1].type,K::kw_void,false) || !integral(fn.parameters[3].type,K::kw_usize) || !pointer(fn.parameters[4].type,K::kw_usize,true)) return false;
+        auto rect=fn.parameters[2].type;
+        if (rect.pointer_depth!=1 || rect.reference_access || !rect.mutable_pointee()) return false;
+        rect.remove_pointers();
+        const auto* cls=program.find(rect.class_type);
+        if (!cls || !record(rect) || cls->fields.size()!=4 || native_size(rect)!=16 ||
+            !std::all_of(cls->fields.begin(),cls->fields.end(),[&](const auto& field) { return integral(field.type,K::kw_i32); })) return false;
+    } else return false;
+    const bool status_wrapper=set_error || get_error || set_userdata || client_rect || screen_point || key_state || capture || dpi || window_valid || notify;
+    std::set<usize> locals;
+    if (status_wrapper) for (const auto& block:fn.blocks) for (const auto& ins:block.instructions)
+        if (ins.kind==I::Kind::Allocate) {
+            if (ins.boolean || !ins.result || !scalar(ins.operand_type) || !locals.insert(ins.result.index()).second) return false;
+        }
+    usize observations=0,representations=0,records=0,outputs=0,output_observations=0,notifications=0;
+    for (const auto& block:fn.blocks) {
+        for (const auto& ins:block.instructions) {
+            if (ins.kind==I::Kind::Call) {
+                if (ins.callee==fn.id) { if (bool(ins.result)==(set_error || notify) || ins.arguments.size()!=fn.parameters.size()) return false; ++observations; continue; }
+                const auto* helper=program.find(ins.callee);
+                if (!helper || helper->function_abi!=core::intrinsic_binding || !ins.boolean || ins.result) return false;
+                const auto op=core::find_intrinsic(identifiers.find(helper->name));
+                if (process && op==core::Intrinsic::AbstractObservePointerRepresentation && ins.arguments.size()==2) ++representations;
+                else if ((snapshot || screen_point) && op==core::Intrinsic::AbstractRequireNativeRecord && ins.arguments.size()==1) ++records;
+                else if ((snapshot || client_rect || screen_point) && op==core::Intrinsic::AbstractRequireOutput && ins.arguments.size()==1) ++outputs;
+                else if ((snapshot || client_rect || screen_point) && op==core::Intrinsic::AbstractObserveOutput && ins.arguments.size()==2) ++output_observations;
+                else if (notify && op==core::Intrinsic::AbstractNotifyAddress && ins.arguments.size()==1) ++notifications;
+                else return false;
+            } else switch (ins.kind) {
+                case I::Kind::Load: case I::Kind::Store:
+                    if (status_wrapper && (ins.arguments.size()!=(ins.kind==I::Kind::Load?1:2) || !ins.arguments[0] || !locals.contains(ins.arguments[0].index()) || !scalar(ins.type))) return false;
+                    break;
+                case I::Kind::Parameter: case I::Kind::Allocate:
+                case I::Kind::Integer: case I::Kind::Boolean: case I::Kind::NullPointer: case I::Kind::ZeroInitialize:
+                case I::Kind::Conversion: case I::Kind::Binary: case I::Kind::SizeOf: break;
+                default: return false;
+            }
+        }
+        switch (block.terminator.kind) {
+            case Term::Kind::Return: case Term::Kind::Branch: case Term::Kind::ConditionalBranch: case Term::Kind::Unreachable: break;
+            default: return false;
+        }
+    }
+    return observations==1 && representations==(process?1:0) && records==((snapshot || screen_point)?1:0) && outputs==(snapshot?2:(client_rect || screen_point)?1:0) && output_observations==(snapshot?4:(client_rect || screen_point)?2:0) && notifications==(notify?1:0);
+}
+
+// The real provider wrapper is checked normally. Only its actual native
+// observation can consume a recurrence hypothesis. Default processing must
+// forward the actual delivered message; position and capture changes must
+// designate the exact callback HWND and checked native argument subset.
+bool Engine::exact_window_reentrant_dispatch(const Function& fn) const {
+    auto name=identifiers.find(fn.name);
+    if (const auto sep=name.rfind("::"); sep!=std::string_view::npos) name.remove_prefix(sep+2);
+    if (!fn.external || !fn.abstract_contract || fn.function_abi!="\"system\"" || fn.c_variadic || fn.dynamic_import ||
+        (!fn.native_symbol.empty() && fn.native_symbol!=name) || program.target_triple.find("windows")==std::string::npos || fn.blocks.empty()) return false;
+    const auto hwnd=[&](Type type) {
+        const auto* cls=program.find(type.class_type);
+        if (type.pointer_depth!=1 || type.reference_access || type.mutable_pointee() || !cls || !cls->incomplete) return false;
+        auto role=identifiers.find(cls->name);
+        if (const auto sep=role.rfind("::"); sep!=std::string_view::npos) role.remove_prefix(sep+2);
+        return role=="HWND_t";
+    };
+    const auto scalar_abi=[&](Type type,K kind) {return !type.pointer_depth && !type.reference_access && builtin(type)==kind;};
+    if (name=="DefWindowProcW") {
+        if (fn.parameters.size()!=4 || !hwnd(fn.parameters[0].type) || !scalar_abi(fn.parameters[1].type,K::kw_u32) ||
+            !scalar_abi(fn.parameters[2].type,K::kw_usize) || !scalar_abi(fn.parameters[3].type,K::kw_ptrdiff) || !scalar_abi(fn.return_type,K::kw_ptrdiff)) return false;
+    } else if (name=="SetWindowPos") {
+        if (fn.parameters.size()!=7 || !hwnd(fn.parameters[0].type) || !hwnd(fn.parameters[1].type) ||
+            !std::all_of(fn.parameters.begin()+2,fn.parameters.begin()+6,[&](const auto& parameter){return scalar_abi(parameter.type,K::kw_i32);}) ||
+            !scalar_abi(fn.parameters[6].type,K::kw_u32) || !scalar_abi(fn.return_type,K::kw_i32)) return false;
+    } else if (name=="SetCapture") {
+        if (fn.parameters.size()!=1 || !hwnd(fn.parameters[0].type) || !hwnd(fn.return_type)) return false;
+    } else if (name=="ReleaseCapture") {
+        if (!fn.parameters.empty() || !scalar_abi(fn.return_type,K::kw_i32)) return false;
+    } else return false;
+    usize observations=0;
+    for (const auto& block:fn.blocks) for (const auto& ins:block.instructions) {
+        switch (ins.kind) {
+            case I::Kind::Call:
+                if (ins.callee!=fn.id || !ins.result || ins.arguments.size()!=fn.parameters.size()) return false;
+                ++observations;break;
+            case I::Kind::Parameter: case I::Kind::Allocate: case I::Kind::Load: case I::Kind::Store:
+            case I::Kind::Conversion: break;
+            default:return false;
+        }
+    }
+    return observations==1;
+}
+std::vector<Outcome> Engine::provisional_window_reentrant_dispatch(const Function& fn,State state,const std::vector<Value>& args,SourceSpan span) {
+    auto* relation=native_window_recurrence;
+    if (!relation || !relation->invariant || !relation->mutable_cells || !relation->generalized_inputs ||
+        !exact_window_reentrant_dispatch(fn) || args.size()!=fn.parameters.size() || relation->actual_arguments.size()!=4)
+        fail(span,"native reentrant dispatch requires its actual source recurrence proof scope");
+    const auto& base=*relation->invariant;
+    auto name=identifiers.find(fn.name);
+    if (const auto sep=name.rfind("::"); sep!=std::string_view::npos) name.remove_prefix(sep+2);
+    const auto original=[&](usize index) {
+        const auto& actual=relation->actual_arguments[index];
+        return args[index].symbol && args[index].symbol==actual.symbol && args[index].type==actual.type && args[index].address==actual.address;
+    };
+    if (name=="DefWindowProcW") {
+        for (usize index=0;index<4;++index) if (!original(index))
+            fail(span,"native default dispatch requires the original delivered HWND and message arguments");
+    } else if (name=="SetWindowPos" || name=="SetCapture") {
+        if (!original(0)) fail(span,"native position/capture dispatch requires the original callback HWND");
+        if (name=="SetWindowPos") {
+            const auto flags=state.interval(args[6]), width=state.interval(args[4]), height=state.interval(args[5]);
+            // Exactly the same-window position/size operation used by the
+            // checked desktop DPI transition. No z-order/activation changes,
+            // asynchronous request or external pointer storage is admitted.
+            if (state.observed_address_kind(args[1].address)!=AddressKind::Null || !flags.exact() || flags.low!=0x14 ||
+                !width.low_known || width.low<=0 || !height.low_known || height.low<=0)
+                fail(span,"reentrant SetWindowPos requires null insert-after, positive dimensions and exact SWP_NOZORDER|SWP_NOACTIVATE");
+        }
+    }
+    if (state.native_window_classes.size()!=1 || base.native_window_classes!=state.native_window_classes ||
+        base.native_window_callback_loans!=state.native_window_callback_loans ||
+        !state.native_window_callback_loans.contains(relation->owner) || state.has_children() || state.child_first_id ||
+        base.global_slots!=state.global_slots || base.global_cleanup.size()!=state.global_cleanup.size() ||
+        base.pending_relinquish!=state.pending_relinquish || base.native_unknown_global_observer!=state.native_unknown_global_observer ||
+        base.borrowed_native_regions!=state.borrowed_native_regions || !base.native_scalar_resources.empty() || !state.native_scalar_resources.empty() ||
+        base.native_thread_observations!=state.native_thread_observations || base.current_thread_identity!=state.current_thread_identity ||
+        base.protected_by!=state.protected_by || base.held_mutexes!=state.held_mutexes || base.lock_order!=state.lock_order ||
+        !state.pending_mutex_acquires.empty() || !state.mutexes.empty() || !state.abstract_fields.empty() || !state.abstract_distinct.empty() ||
+        state.child_context || !state.child_graph_roots.empty() || !state.child_graph_regions.empty() || !state.child_shared_mutex_regions.empty() ||
+        base.compact_array_unknown_observer!=state.compact_array_unknown_observer || base.native_abort_observer!=state.native_abort_observer ||
+        base.native_window_userdata.size()!=1 || state.native_window_userdata.size()!=1 || !state.native_window_userdata.contains(relation->hwnd))
+        fail(span,"reentrant default dispatch does not establish the candidate owner and interference invariant");
+    for (usize index=0;index<base.global_cleanup.size();++index)
+        if (base.global_cleanup[index].function!=state.global_cleanup[index].function || base.global_cleanup[index].slot!=state.global_cleanup[index].slot)
+            fail(span,"reentrant default dispatch changes pending global cleanup");
+    const auto under_owner=[&](Id id) {
+        std::set<Id> visited;
+        while (id && visited.insert(id).second) {
+            if (id==relation->owner) return true;
+            const auto found=base.regions.find(id); if (found==base.regions.end()) break;
+            id=found->second.parent?found->second.parent:found->second.backing;
+        }
+        return false;
+    };
+    const auto scalar_cell=[&](Id id,const Region& region,const Cell& cell) {
+        return under_owner(id) && region.alive==Liveness::Live && !region.read_only && !cell.type.pointer_depth &&
+            !cell.type.reference_access && integer_width(builtin(cell.type),program.target_layout.pointer_size) &&
+            !cell.value.function && !cell.value.payload && !cell.value.record_elements && !cell.value.array_elements && !cell.value.integral_array_run;
+    };
+    for (const auto& [id,before]:base.regions) {
+        budget(span);
+        const auto found=state.regions.find(id);
+        if (before.alive==Liveness::Dead) {
+            if (found!=state.regions.end() && found->second.alive!=Liveness::Dead)
+                fail(span,"reentrant default dispatch would revive a retired lifetime");
+            continue;
+        }
+        if (found==state.regions.end() || before.cells.size()!=found->second.cells.size())
+            fail(span,"reentrant default dispatch needs a dynamic owner allocation invariant");
+        auto later=found->second;
+        if (id==relation->hwnd) later.alive=before.alive; // native identity may outlive HWND validity, never supplies backing
+        for (const auto& [offset,cell]:before.cells) {
+            const auto value=later.cells.find(offset);
+            if (value==later.cells.end() || value->second.type!=cell.type)
+                fail(span,"reentrant default dispatch changes a live initialized slot");
+            if (value->second==cell) continue;
+            if (!scalar_cell(id,before,cell) || !scalar_cell(id,later,value->second))
+                fail(span,"reentrant default dispatch changes a pointer or nonowner graph identity");
+            // A temporary change (such as a callback pin) is an arbitrary
+            // *input* to the nested callback, not necessarily a mutation
+            // observable after it returns. The next phase round widens this
+            // input, and only checked completed backedges may add an effect.
+            relation->generalized_inputs->emplace(id,offset);
+            value->second=cell;
+        }
+        if (before!=later) fail(span,"reentrant default dispatch needs a richer ownership graph invariant");
+    }
+    // Semantic field regions of a fresh callback-local object have no
+    // storage_frame themselves. Follow the actual parent chain to its new
+    // physical stack root, never classify a Resource or an old owner field
+    // as a transient merely because it was materialized while replaying.
+    const auto transient_local=[&](Id id) {
+        std::set<Id> visited;
+        Id owner{};
+        while (id && visited.insert(id).second && !base.regions.contains(id)) {
+            const auto found=state.regions.find(id); if (found==state.regions.end()) return false;
+            const auto& region=found->second;
+            if (region.kind!=RegionKind::Stack || !region.owner_frame || (owner && owner!=region.owner_frame) ||
+                region.alive!=Liveness::Live || region.native_exposed || region.native_global_publication_blocked ||
+                region.native_opaque || region.foreign_consumed || region.backing || region.placement_object || region.storage_ended) return false;
+            owner=region.owner_frame;
+            if (!region.parent) return region.storage_frame && region.storage_frame==owner;
+            id=region.parent;
+        }
+        return false;
+    };
+    for (const auto& [id,region]:state.regions) if (!base.regions.contains(id) && region.alive!=Liveness::Dead) {
+        const bool local=transient_local(id);
+        const bool literal=region.kind==RegionKind::Literal && region.read_only;
+        const bool opaque=region.kind==RegionKind::External && region.requires_explicit_backing && !region.parent && !region.backing &&
+            !region.has_objects() && !region.declared_bytes && !region.native_module_lease && !region.borrowed_value && !region.terminated_string &&
+            region.fields.empty() && region.cells.empty() && region.symbolic_cells.empty() && region.object_regions.empty() && region.initialized_ranges.empty() && !region.initialized_all;
+        if (!local && !literal && !opaque)
+            fail(span,"reentrant default dispatch has a newly live owner allocation, not a closed graph relation (region "+
+                std::to_string(id)+", kind "+std::to_string(static_cast<unsigned>(region.kind))+", owner "+std::to_string(region.owner_frame)+
+                ", frame "+std::to_string(region.storage_frame)+", parent "+std::to_string(region.parent)+", backing "+std::to_string(region.backing)+
+                ", family "+region.family+")");
+    }
+    // Recursive induction hypothesis: any number of nested callbacks may
+    // produce arbitrary values only for the currently proposed effect set.
+    // Everything else must be preserved by the completed actual source
+    // replay. This scope cannot establish a normal native call by itself.
+    for (const auto& [id,offset]:*relation->mutable_cells) {
+        auto& cell=state.regions.at(id).cells.at(offset);
+        Value arbitrary;arbitrary.type=cell.type;arbitrary.range=numeric_type_range(cell.type);
+        cell.value=state.remember(std::move(arbitrary));
+    }
+    state.native_window_last_error.reset();
+    state.native_window_userdata_observations.clear();
+    state.native_window_retainable_scalars.clear();
+    state.native_window_userdata.at(relation->hwnd)=0; // external value unknown; no retainable scalar fact
+    state.regions.at(relation->hwnd).alive=Liveness::Unknown; // default processing may destroy the native window
+    Value result;result.type=fn.return_type;result.range=numeric_type_range(fn.return_type);
+    if (name=="SetCapture") { // prior capturing HWND, nullable and never backing
+        const auto id=state.fresh(); Region previous; previous.kind=RegionKind::External;
+        previous.requires_explicit_backing=true;previous.read_only=true;previous.readable=false;
+        previous.extent=Interval::constant(0);previous.object_type=fn.return_type;
+        state.regions.emplace(id,std::move(previous));result.address={AddressKind::Region,id,{0,0}};
+    }
+    result=state.remember(std::move(result));
+    state.effects.push_back("provisional nested native reentrant-dispatch relation under actual source phase induction");
+    return single_outcome({std::move(state),std::move(result)});
+}
+bool Engine::native_window_retainable_scalar(const State& state,const Value& value) const {
+    return value.symbol && !value.type.pointer_depth && !value.type.reference_access && !value.function &&
+        !value.payload && !value.record_elements && !value.array_elements && integer_width(builtin(value.type),program.target_layout.pointer_size) &&
+        (state.native_window_retainable_scalars.contains(value.symbol) || (value.range.exact() && value.range.low==0));
+}
+
+void Engine::require_scoped_window_query(State& state,const Function& fn,const std::vector<Value>& args,SourceSpan span) {
+    if (state.native_window_callback_loans.empty() || !exact_scoped_window_query(fn) || args.size()!=fn.parameters.size())
+        fail(span,"native callback query requires an actual retained owner scope and exact provider ABI");
+    auto name=identifiers.find(fn.name);
+    if (const auto sep=name.rfind("::"); sep!=std::string_view::npos) name.remove_prefix(sep+2);
+    if (name=="GetWindowThreadProcessId" && state.observed_address_kind(args[1].address)!=AddressKind::Null)
+        fail(span,"scoped native owner-thread query requires null process output");
+    if (name=="GetWindowLongPtrW" && (!state.interval(args[1]).exact() || state.interval(args[1]).low!=-21))
+        fail(span,"scoped native query permits only GWLP_USERDATA scalar observation");
+    if (name=="SetWindowLongPtrW") {
+        const auto index=state.interval(args[1]);
+        if (!index.exact() || index.low!=-21) fail(span,"scoped native setter permits only GWLP_USERDATA scalar assignment");
+        const auto& address=args[0].address;
+        const auto handle=state.regions.find(address.region);
+        if (address.kind!=AddressKind::Region || address.sum_member || address.offset_symbol || !address.offset.exact() || address.offset.low!=0 ||
+            handle==state.regions.end() || handle->second.kind!=RegionKind::External || !handle->second.requires_explicit_backing ||
+            handle->second.alive!=Liveness::Live || handle->second.nullness!=Nullness::NonNull || handle->second.readable ||
+            handle->second.parent || handle->second.backing || handle->second.has_objects() || !handle->second.cells.empty() ||
+            handle->second.object_type!=args[0].type || !state.native_window_userdata.contains(address.region))
+            fail(span,"native userdata assignment requires the actual scoped callback HWND, not opaque address bits");
+        const auto observed=state.native_window_userdata_observations.find(args[2].symbol);
+        if (!native_window_retainable_scalar(state,args[2]) &&
+            (observed==state.native_window_userdata_observations.end() || observed->second!=address.region))
+            fail(span,"native userdata assignment requires source scalar data or the actual prior native slot value, not pointer bits");
+    }
+    if (name=="GetClientRect" || name=="ScreenToClient" || name=="GetDpiForWindow" || name=="IsWindow") {
+        const auto& address=args[0].address;const auto handle=state.regions.find(address.region);
+        if (address.kind!=AddressKind::Region || address.sum_member || address.offset_symbol || !address.offset.exact() || address.offset.low!=0 ||
+            handle==state.regions.end() || handle->second.kind!=RegionKind::External || !handle->second.requires_explicit_backing ||
+            handle->second.nullness!=Nullness::NonNull || handle->second.readable || handle->second.parent || handle->second.backing ||
+            handle->second.has_objects() || !handle->second.cells.empty() || handle->second.object_type!=args[0].type || !state.native_window_userdata.contains(address.region))
+            fail(span,"scoped native window query requires the actual callback HWND identity");
+        if (name=="GetClientRect" || name=="ScreenToClient") {
+            const auto& output=args[1].address;const auto found=state.regions.find(output.region);
+            if (output.kind!=AddressKind::Region || output.sum_member || output.offset_symbol || !output.offset.exact() || output.offset.low!=0 ||
+                found==state.regions.end() || found->second.kind!=RegionKind::Stack || !found->second.storage_frame || !found->second.owner_frame ||
+                found->second.parent || found->second.backing || found->second.native_exposed || found->second.native_global_publication_blocked ||
+                found->second.storage_ended || found->second.discarded_range || found->second.alive!=Liveness::Live ||
+                state.native_window_callback_loans.contains(output.region))
+                fail(span,"scoped client-coordinate query requires independent live local record output");
+            // Apply the same checked native record/output preconditions as
+            // the actual wrapper. No enclosing owner or escaped region can
+            // become an output side effect of this narrow query.
+            observe_native_output(state,args[1],std::nullopt,span);
+        }
+    }
+    if (name=="WakeByAddressSingle" || name=="WakeByAddressAll") {
+        const auto& address=args[0].address;const auto found=state.regions.find(address.region);
+        if (state.has_children() || state.child_first_id || address.kind!=AddressKind::Region || address.sum_member ||
+            address.offset_symbol || !address.offset.exact() || address.offset.low!=0 || found==state.regions.end() || found->second.alive!=Liveness::Live)
+            fail(span,"scoped native wake requires an exact live unexposed scalar address without concurrent callback observers");
+        // A global unknown observer alone does not reach fresh unexposed
+        // local storage. Likewise the already scoped retained owner loan is
+        // an existing callback capability, not a new export of this address.
+        // No other exposed/global allocation is admitted by this exception.
+        bool retained=false,unexposed=true,root_found=false;
+        Id ancestor=address.region;std::set<Id> visited;
+        while (ancestor && visited.insert(ancestor).second) {
+            const auto& region=state.regions.at(ancestor);
+            retained|=state.native_window_callback_loans.contains(ancestor);
+            unexposed &= !region.native_exposed && !region.native_global_publication_blocked;
+            const auto parent=region.parent?region.parent:region.backing;
+            if (!parent) {root_found=true;break;}
+            ancestor=parent;
+        }
+        if (!root_found) fail(span,"scoped native wake requires a complete acyclic owner designation");
+        const auto& root=state.regions.at(ancestor);
+        if (!retained && (!unexposed || root.kind!=RegionKind::Stack || !root.storage_frame || !root.owner_frame))
+            fail(span,"scoped native wake requires an exact live unexposed scalar address or existing retained owner loan");        // The existing abstract_notify_address operation validates actual
+        // width/alignment/type/lifetime and publishes no value. Here only
+        // establish the retained callback's nonretention/dispatch boundary.
+    }    if (name=="ReadProcessMemory") {
+        const auto count=state.interval(args[3]);
+        const auto& address=args[0].address;
+        const auto process=state.regions.find(address.region);
+        const bool actual_process=address.kind==AddressKind::Region && !address.sum_member && !address.offset_symbol && address.offset.exact() && address.offset.low==0 &&
+            process!=state.regions.end() && process->second.kind==RegionKind::External && process->second.requires_explicit_backing &&
+            process->second.alive!=Liveness::Dead && process->second.nullness==Nullness::NonNull && process->second.all_ones_address.value_or(false) &&
+            process->second.family=="native_current_process_pseudohandle";
+        if (!actual_process || !count.exact() ||
+            (count.low!=16 && count.low!=static_cast<i64>(program.target_layout.pointer_size)))
+            fail(span,"scoped native snapshot requires the actual self-process token and exact scalar snapshot length");
+        observe_native_output(state,args[2],std::nullopt,span);
+        observe_native_output(state,args[4],std::nullopt,span);
+        require_native_disjoint(state,args[2],args[4],span);
+        // A pointer-width snapshot may overwrite only a prefix of the RECT;
+        // every untouched scalar must already have been initialized. Check
+        // that requirement again at the actual native observation.
+        auto rect=args[2].type; rect.remove_pointers();
+        const auto* cls=program.find(rect.class_type);
+        for (usize index=0; index<cls->fields.size(); ++index)
+            (void)load(state,field_address(state,args[2],rect,index,span),cls->fields[index].type,span);
+    }
+}
+
 void Engine::require_default_aligned_crt_effect(State& state,const std::vector<Value>& args,bool releasing,SourceSpan span) {
     if (releasing) {
         // Preflight the existing backing-release logic before a native call
@@ -1458,6 +1850,19 @@ std::vector<Outcome> Engine::invoke(const Function& fn, State state, const std::
     ExecutionProfile::Invocation profiled(profile,fn.id,profile?identifiers.find(fn.name):std::string_view{},
         fn.external && !fn.abstract_contract);
     budget(call_span);
+    // Native last-error is per-thread and is meaningful only until another
+    // native operation may change it. Even admitted non-dispatching queries
+    // with an unrelated effect conservatively forget that status. The exact
+    // USERDATA setter is allowed only in an actual scoped callback.
+    if (fn.external && fn.function_abi!=core::intrinsic_binding) {
+        auto name=identifiers.find(fn.name);
+        if (const auto sep=name.rfind("::"); sep!=std::string_view::npos) name.remove_prefix(sep+2);
+        const bool status_effect=(name=="SetLastError" || name=="GetLastError" || name=="SetWindowLongPtrW") && exact_scoped_window_query(fn);
+        if (program.target_triple.find("windows")!=std::string::npos && (name=="SetWindowLongPtrW" || fn.native_symbol=="SetWindowLongPtrW") &&
+            (!exact_scoped_window_query(fn) || state.native_window_callback_loans.empty()))
+            fail(call_span,"native userdata assignment requires an actual scoped retained window callback and exact provider ABI");
+        if (!state.native_window_callback_loans.empty() && !status_effect) state.native_window_last_error.reset();
+    }
     // The first window-class model does not assert that any unrelated native
     // call preserves registrations or cannot dispatch the retained WndProc.
     // Only the exact checked UnregisterClassW transition and compiler-only
@@ -1491,9 +1896,36 @@ std::vector<Outcome> Engine::invoke(const Function& fn, State state, const std::
             }
             scalar_query=safe && observations==1 && thread_identity_claims==(name=="GetCurrentThreadId"?1:0);
         }
+        const bool retirement=name=="UnregisterClassW" && state.native_window_callback_loans.empty();
+        // Admission to the native body is not permission to return; the
+        // explicit observation must verify every possible callback effect.
+        bool creation=false;
+        if (name=="CreateWindowExW" && state.native_window_callback_loans.empty()) {
+            usize requirements=0,observations=0,transitions=0;
+            bool safe=!fn.c_variadic && !fn.dynamic_import;
+            for (const auto& block:fn.blocks) for (const auto& ins:block.instructions) {
+                if (ins.kind==I::Kind::Call) {
+                    if (ins.callee==fn.id) { ++observations; continue; }
+                    const auto* helper=program.find(ins.callee);
+                    if (!helper || helper->function_abi!=core::intrinsic_binding) { safe=false;continue; }
+                    const auto intrinsic=core::find_intrinsic(identifiers.find(helper->name));
+                    if (intrinsic==core::Intrinsic::AbstractRequireWindowCreation) ++requirements;
+                    else if (intrinsic==core::Intrinsic::AbstractObserveWindowCreation) ++transitions;
+                    else safe=false;
+                } else switch (ins.kind) {
+                    case I::Kind::Parameter: case I::Kind::Allocate: case I::Kind::Load: case I::Kind::Store:
+                    case I::Kind::Conversion: break;
+                    default: safe=false;break;
+                }
+            }
+            creation=safe && requirements==1 && observations==1 && transitions==1;
+        }
+        const bool reentrant_dispatch=native_window_recurrence && exact_window_reentrant_dispatch(fn);
+        const bool scoped_query=!state.native_window_callback_loans.empty() && exact_scoped_window_query(fn);
+        if (scoped_query) require_scoped_window_query(state,fn,args,call_span);
         if (!exact_nonretaining_strlen(fn) && !exact_nonretaining_memset(fn) && !exact_nonretaining_utf8_conversion(fn) &&
             !exact_default_aligned_crt_effect(fn,false) && !exact_default_aligned_crt_effect(fn,true) &&
-            (!fn.abstract_contract || fn.function_abi!="\"system\"" || !(name=="UnregisterClassW" || scalar_query) ||
+            (!fn.abstract_contract || fn.function_abi!="\"system\"" || !(retirement || creation || scalar_query || scoped_query || reentrant_dispatch) ||
              (!fn.native_symbol.empty() && fn.native_symbol!=name)))
             fail(call_span,"native operation while a window callback is retained requires a concrete callback interference contract");
     }
@@ -5469,6 +5901,11 @@ PreservationSnapshot Engine::capture_preservation(const State& state, Id exclude
     snapshot.global_cleanup=state.global_cleanup;
     snapshot.pending_lifetimes=state.pending_relinquish;
     snapshot.native_window_classes=state.native_window_classes;
+    snapshot.native_window_callback_loans=state.native_window_callback_loans;
+    snapshot.native_window_retainable_scalars=state.native_window_retainable_scalars;
+    snapshot.native_window_userdata=state.native_window_userdata;
+    snapshot.native_window_userdata_observations=state.native_window_userdata_observations;
+    snapshot.native_window_last_error=state.native_window_last_error;
     for (const auto& [symbol,resource]:state.native_scalar_resources) if (resource.live)
         snapshot.native_scalar_witnesses.emplace(symbol,Json::array({resource.domain.index(),resource.owner_frame,resource.readable,resource.writable}).dump());
     for (const auto& [key,fact] : state.abstract_fields) {
@@ -5486,7 +5923,9 @@ void Engine::check_preservation(State& after, const PreservationSnapshot& before
     std::map<Id,std::string> native_scalar_witnesses;
     for (const auto& [symbol,resource]:after.native_scalar_resources) if (resource.live)
         native_scalar_witnesses.emplace(symbol,Json::array({resource.domain.index(),resource.owner_frame,resource.readable,resource.writable}).dump());
-    if (after.native_window_classes!=before.native_window_classes)
+    if (after.native_window_classes!=before.native_window_classes || after.native_window_callback_loans!=before.native_window_callback_loans ||
+        after.native_window_retainable_scalars!=before.native_window_retainable_scalars || after.native_window_userdata!=before.native_window_userdata ||
+        after.native_window_userdata_observations!=before.native_window_userdata_observations || after.native_window_last_error!=before.native_window_last_error)
         fail(span,"shared harness test changes retained native window-class callback registrations");
     if (native_scalar_witnesses!=before.native_scalar_witnesses)
         fail(span,"shared harness test changes incoming native scalar resource ownership");
@@ -6423,7 +6862,7 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                         region.discarded_range || region.storage_ended || region.foreign_consumed || region.native_exposed || region.native_global_publication_blocked ||
                         region.declared_bytes || region.has_objects() || state.pending_relinquish.contains(id) ||
                         (region.kind!=RegionKind::Stack && region.kind!=RegionKind::Global) || !generated_sum_payload_record(region.object_type))
-                        fail(span,"built-in member replacement requires a destroyed ordinary record in its exact current writable slot");
+                        fail(span,"built-in member replacement requires a destroyed ordinary record in its exact current writable slot (region "+std::to_string(id)+", kind "+std::to_string(static_cast<unsigned>(region.kind))+", native exposed "+std::to_string(region.native_exposed)+", global blocked "+std::to_string(region.native_global_publication_blocked)+")");
                     const auto* definition=program.find(region.object_type.class_type);
                     const auto width=size(region.object_type),alignment=native_alignment(region.object_type);
                     if (!definition || !width || !alignment || !region.extent.exact() || region.extent.low!=*width ||
@@ -7162,11 +7601,37 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                         const auto initialized=state.interval(args[1]);
                         if (!initialized.exact() || (initialized.low!=0 && initialized.low!=1))
                             fail(ins.span,"output initialization outcome must be established on this path");
+                        auto output_native=identifiers.find(fn.name);
+                        if (const auto sep=output_native.rfind("::"); sep!=std::string_view::npos) output_native.remove_prefix(sep+2);
+                        const bool client_rect=output_native=="GetClientRect", screen_point=output_native=="ScreenToClient";
+                        const bool scoped_output=!state.native_window_callback_loans.empty() && exact_scoped_window_query(fn) &&
+                            (frame.abstract_native_arguments.size()==5 || client_rect || screen_point);
+                        if (scoped_output) {
+                            const auto status=state.interval(*frame.abstract_observation);
+                            const bool failed=status.exact() && status.low==0;
+                            const bool succeeded=(status.low_known && status.low>0) || (status.high_known && status.high<0);
+                            if ((initialized.low==1 && !succeeded) || (initialized.low==0 && !failed))
+                                fail(ins.span,"scoped native snapshot/coordinate output must match actual native success or failure");
+                        }
                         bool original=false;
                         for (const auto& argument:frame.abstract_native_arguments)
                             if (argument.type==args[0].type && compare(state,K::punc_equalequal,argument,args[0]).value_or(false)) original=true;
                         if (!original) fail(ins.span,"output effect must designate an original native argument");
                         observe_native_output(state,args[0],initialized.low==1,ins.span);
+                        if (scoped_output && client_rect && initialized.low==1) {
+                            // RECT is [0,0,width,height] on actual success,
+                            // with dimensions represented by nonnegative LONG.
+                            // Failed status leaves no coordinate values usable.
+                            auto rect=args[0].type;rect.remove_pointers();
+                            const auto* cls=program.find(rect.class_type);
+                            for (usize index=0; index<4; ++index) {
+                                const auto type=cls->fields[index].type;
+                                auto field=field_address(state,args[0],rect,index,ins.span);
+                                Value value;value.type=type;
+                                value.range=index<2?Interval::constant(0):Interval{0,std::numeric_limits<i32>::max()};
+                                store(state,field,state.remember(std::move(value)),type,ins.span);
+                            }
+                        }
                         const auto pointed=Type{args[0].type.class_type};
                         if (args[0].symbol && scalar(pointed) && integer_width(builtin(pointed),program.target_layout.pointer_size)) {
                             if (initialized.low==1) frame.abstract_initialized_outputs.insert(args[0].symbol);
@@ -7281,11 +7746,68 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                     std::optional<ScopedIo> scoped_io;
                     if (frame.abstract_scoped_synchronous_io_checked)
                         scoped_io=require_scoped_synchronous_io(state,frame,args,ins.span);
-                    if (!spawn_model && !frame.abstract_module_isolated && !nonretaining_strlen && !nonretaining_utf8 && !nonretaining_aligned_crt && !nonretaining_fill && !system_arrow && !dpi_context && !isolated_queue_seed && !scoped_io)
-                        expose_native_arguments(state,args);
+                    auto window_name=identifiers.find(fn.name);
+                    if (const auto sep=window_name.rfind("::"); sep!=std::string_view::npos) window_name.remove_prefix(sep+2);
+                    const bool scoped_registration=window_name=="RegisterClassW" && frame.abstract_window_registration.has_value();
+                    const bool scoped_retirement=window_name=="UnregisterClassW" && frame.abstract_window_class_token;
+                    if (scoped_registration) {
+                        if (args.size()!=1) fail(ins.span,"native registration needs its actual checked description");
+                        frame.abstract_window_registration.reset();
+                        auto outcomes=native_window_class_operation(std::move(state),frame,fn,core::Intrinsic::AbstractRequireWindowClassRegistration,{args[0]},ins.span);
+                        if (outcomes.size()!=1 || outcomes.front().terminated || !frame.abstract_window_registration)
+                            fail(ins.span,"native registration lost its actual checked callback capability");
+                        state=std::move(outcomes.front().state);
+                    }
+                    if (scoped_retirement) {
+                        if (args.size()!=2) fail(ins.span,"native class retirement needs its actual atom and instance");
+                        frame.abstract_window_class_token=0;
+                        auto outcomes=native_window_class_operation(std::move(state),frame,fn,core::Intrinsic::AbstractRequireWindowClassUse,{args[0],args[1]},ins.span);
+                        if (outcomes.size()!=1 || outcomes.front().terminated || !frame.abstract_window_class_token)
+                            fail(ins.span,"native class retirement lost its actual checked class identity");
+                        state=std::move(outcomes.front().state);
+                    }
+                    const bool scoped_creation=window_name=="CreateWindowExW" && !state.native_window_classes.empty();
+                    if (scoped_creation) {
+                        if (!frame.abstract_window_class_token || !frame.abstract_window_creation_backing || !frame.abstract_window_creation_object || args.size()!=12)
+                            fail(ins.span,"native creation requires its checked class, title and owner before observation");
+                        frame.abstract_window_class_token=0; frame.abstract_window_creation_backing=0; frame.abstract_window_creation_object=0;
+                        auto outcomes=native_window_class_operation(std::move(state),frame,fn,core::Intrinsic::AbstractRequireWindowCreation,
+                            {args[1],args[2],args[10],args[11]},ins.span);
+                        if (outcomes.size()!=1 || outcomes.front().terminated || !frame.abstract_window_creation_object)
+                            fail(ins.span,"native creation observation lost its checked actual retained owner");
+                        state=std::move(outcomes.front().state);
+                    }
+                    if (native_window_recurrence && exact_window_reentrant_dispatch(fn)) {
+                        auto nested=provisional_window_reentrant_dispatch(fn,std::move(state),args,ins.span);
+                        if (nested.size()!=1 || nested.front().terminated) fail(ins.span,"native default dispatch did not preserve the proposed recurrence relation");
+                        state=std::move(nested.front().state);
+                        auto result=std::move(nested.front().result);
+                        frame.abstract_observation=result;
+                        assign(frame,ins.result,std::move(result));
+                        point(fn,state,frame,ins,true);
+                        continue;
+                    }
+                    const bool scoped_query=!state.native_window_callback_loans.empty() && exact_scoped_window_query(fn);
+                    if (scoped_query) {
+                        require_scoped_window_query(state,fn,args,ins.span);
+                        if (window_name=="SetLastError") state.native_window_last_error=state.interval(args[0]);
+                        // An omitted post-observation claim cannot retain old outputs.
+                        if (args.size()==5) {
+                            observe_native_output(state,args[2],false,ins.span);
+                            observe_native_output(state,args[4],false,ins.span);
+                        } else if (window_name=="GetClientRect" || window_name=="ScreenToClient") observe_native_output(state,args[1],false,ins.span);
+                    }
+                    if (!spawn_model && !frame.abstract_module_isolated && !nonretaining_strlen && !nonretaining_utf8 && !nonretaining_aligned_crt && !nonretaining_fill && !system_arrow && !dpi_context && !isolated_queue_seed && !scoped_query && !scoped_creation && !scoped_registration && !scoped_retirement && !scoped_io) expose_native_arguments(state,args);
+                    // Exact creation receives lpParam as an opaque token and
+                    // exposes only the checked retained owner loan to actual
+                    // source callback replay, not unrestricted mutable native
+                    // access. Title is a checked read-only terminated input.
+                    if (scoped_creation) state.effects.push_back("preflight scoped native window owner retention and title read");
                     Value observed;
                     observed.type=fn.return_type;
                     observed.range=numeric_type_range(fn.return_type);
+                    if (scoped_query && window_name=="GetLastError" && state.native_window_last_error)
+                        observed.range=*state.native_window_last_error;
                     if (fn.return_type.pointer_depth) {
                         const auto id=state.fresh();
                         Region region;
@@ -7300,6 +7822,54 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                     }
                     observed=state.remember(std::move(observed));
                     frame.abstract_observation=observed;
+                    if (scoped_query && window_name=="GetWindowLongPtrW" && args[0].address.kind==AddressKind::Region &&
+                        !args[0].address.sum_member && !args[0].address.offset_symbol && args[0].address.offset.exact() && args[0].address.offset.low==0 &&
+                        state.native_window_userdata.contains(args[0].address.region))
+                        state.native_window_userdata_observations.emplace(observed.symbol,args[0].address.region);
+                    if (scoped_query && window_name=="SetWindowLongPtrW") {
+                        // The actual returned previous LONG_PTR is ambiguous
+                        // at zero. Success writes the checked scalar; failure
+                        // does not. A zero-success does not clear last-error,
+                        // while a failure supplies a nonzero error status.
+                        const auto abi=state.interval(observed);
+                        if (!abi.bounded()) fail(ins.span,"native userdata previous result lacks exact scalar ABI");
+                        const auto handle=args[0].address.region;
+                        const auto resume=[&](i64 lo,i64 hi,bool success) {
+                            lo=std::max(lo,abi.low); hi=std::min(hi,abi.high);
+                            if (lo>hi) return;
+                            auto next=state; next.intervals[observed.symbol]={lo,hi};
+                            if (success) {
+                                next.native_window_userdata.insert_or_assign(handle,args[2].symbol);
+                                next.native_window_userdata_observations.emplace(observed.symbol,handle);
+                                const bool cleared=state.native_window_last_error && state.native_window_last_error->exact() && state.native_window_last_error->low==0;
+                                if (lo!=0 || hi!=0 || !cleared) next.native_window_last_error.reset();
+                                next.effects.push_back("observe successful scoped native userdata scalar write");
+                            } else {
+                                next.native_window_last_error=Interval{1,static_cast<i64>(std::numeric_limits<u32>::max())};
+                                next.effects.push_back("observe failed scoped native userdata write without replacing the slot");
+                            }
+                            pending.emplace_back(Resume{std::move(next),frame,block_id,index+1,&ins,observed});
+                        };
+                        resume(abi.low,-1,true); resume(0,0,true); resume(0,0,false); resume(1,abi.high,true);
+                        goto next_path;
+                    }
+                    if (scoped_query && (args.size()==5 || window_name=="GetClientRect" || window_name=="ScreenToClient")) {
+                        // Retain every possible actual BOOL representation;
+                        // split zero from negative and positive success so
+                        // checked output initialization can use the native
+                        // status without assuming nonzero is exactly one.
+                        const auto abi=state.interval(observed);
+                        if (!abi.bounded()) fail(ins.span,"scoped native snapshot status requires exact integral ABI");
+                        const auto resume=[&](i64 lo,i64 hi) {
+                            lo=std::max(lo,abi.low); hi=std::min(hi,abi.high);
+                            if (lo>hi) return;
+                            auto next=state; next.intervals[observed.symbol]={lo,hi};
+                            next.effects.push_back("observe native snapshot status");
+                            pending.emplace_back(Resume{std::move(next),frame,block_id,index+1,&ins,observed});
+                        };
+                        resume(abi.low,-1); resume(0,0); resume(1,abi.high);
+                        goto next_path;
+                    }
                     assign(frame,ins.result,std::move(observed));
                     state.effects.push_back("observe native result in abstract contract");
                     if (scoped_io==ScopedIo::FileMode) {

@@ -152,6 +152,21 @@ class Engine {
         usize length_writes{}, byte_writes{};
     };
     ReceiverTrace* receiver_trace{};
+    // Candidate relation for recursive native window dispatch. It is scoped
+    // to actual source replay inside a phase induction; no ordinary native
+    // call can use the hypothesis. The creating operation must still prove
+    // the whole phase and lifecycle before acceptance.
+    struct NativeWindowRecurrence {
+        using CellKey=std::pair<Id,i64>;
+        const State* invariant{};
+        const std::set<CellKey>* mutable_cells{};
+        std::set<CellKey>* generalized_inputs{};
+        std::vector<Value> actual_arguments;
+        Id owner{}, hwnd{};
+    };
+    NativeWindowRecurrence* native_window_recurrence{};
+    bool exact_window_reentrant_dispatch(const Function&) const;
+    std::vector<Outcome> provisional_window_reentrant_dispatch(const Function&,State,const std::vector<Value>&,SourceSpan);
     // Reusable, compiler-verified value transitions remain process-local.
     // Neither external contracts nor caller memory participate in these keys.
     using IntegerBits = std::array<u64,2>;
@@ -323,6 +338,9 @@ private:
     bool exact_nonretaining_memset(const Function&) const;
     bool exact_nonretaining_utf8_conversion(const Function&) const;
     bool exact_default_aligned_crt_effect(const Function&,bool release) const;
+    bool exact_scoped_window_query(const Function&) const;
+    void require_scoped_window_query(State&,const Function&,const std::vector<Value>&,SourceSpan);
+    bool native_window_retainable_scalar(const State&,const Value&) const;
     bool unsupported_crt_callback_configuration(const Function&) const;
     void require_default_aligned_crt_effect(State&,const std::vector<Value>&,bool release,SourceSpan);
     void require_nonretaining_utf8_conversion(State&,const std::vector<Value>&,SourceSpan);

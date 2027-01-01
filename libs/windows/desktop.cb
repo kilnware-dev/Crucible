@@ -122,6 +122,8 @@ namespace win32 {
     }
 
     export extern "system" abstract fn GetClientRect(HWND window, mut desktop_rect* rect) -> BOOL {
+        // Scoped Win32 query: writes only the checked output and retains neither
+        // its address nor a source callback. On success RECT is 0,0,width,height.
         // Output-only RECT. No initialized coordinates are required on
         // entry, and no coordinates are promised on failure.
         abstract_require_output<desktop_rect>(rect);
@@ -152,7 +154,14 @@ namespace win32 {
         if (process != nullptr) { raise "only the native window owner-thread query is modeled"; }
         return GetWindowThreadProcessId(window, process);
     }
-    export extern "system" fn SetWindowLongPtrW(HWND window, i32 index, ptrdiff value) -> ptrdiff;
+    // Scoped scalar USERDATA assignment only, never WNDPROC replacement.
+    // The compiler checks the actual retained callback HWND and a source
+    // scalar or actual prior native slot value, and models both native
+    // success and failure. Native code must not retain Cinnabar backing.
+    export extern "system" abstract fn SetWindowLongPtrW(HWND window, i32 index, ptrdiff value) -> ptrdiff {
+        if (index != -21) { raise "only the scoped opaque user-data assignment is modeled"; }
+        return SetWindowLongPtrW(window, index, value);
+    }
     // GWLP_USERDATA retrieves a scalar value stored by the window's
     // creator. This observation does not recover the provenance of any
     // pointer that may have been stored there, nor prove the window is live.
@@ -162,7 +171,8 @@ namespace win32 {
         return GetWindowLongPtrW(window, index);
     }
     // The setter changes the current thread's OS last-error value only.
-    // The matching GetLastError observation remains unconstrained.
+    // A concrete scoped callback tracks this actual status until another
+    // native operation may change it; it does not dispatch the callback.
     export extern "system" abstract fn SetLastError(DWORD error) { SetLastError(error); }
     // A finite queue-only wait, without alertable APC execution, does
     // not dispatch messages or read a caller-provided handle array.
@@ -187,6 +197,8 @@ namespace win32 {
         return GetKeyState(key);
     }
 
+    // This scoped coordinate query reads and writes only its checked local POINT;
+    // it does not dispatch the WndProc or retain its address.
     export extern "system" abstract fn ScreenToClient(HWND window, mut POINT* point) -> BOOL {
         abstract_require_native_record<POINT>(point);
         abstract_require_output<POINT>(point);
@@ -200,6 +212,12 @@ namespace win32 {
     export extern "system" abstract fn GetCapture() -> HWND {
         return GetCapture();
     }
-    export extern "system" fn SetCapture(HWND window) -> HWND;
-    export extern "system" fn ReleaseCapture() -> BOOL;
+    // Capture changes send WM_CAPTURECHANGED. These are recursive dispatch
+    // boundaries, not independent pure native observations.
+    export extern "system" abstract fn SetCapture(HWND window) -> HWND {
+        return SetCapture(window);
+    }
+    export extern "system" abstract fn ReleaseCapture() -> BOOL {
+        return ReleaseCapture();
+    }
 }

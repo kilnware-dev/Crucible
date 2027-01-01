@@ -993,6 +993,14 @@ void Engine::native_opaque_use(State& state,Frame& frame,const Value& handle,con
             (region.nullness!=Nullness::Unknown && (region.nullness==Nullness::Null)==all_ones))
             fail(span,"native pointer representation contradicts its observed path");
         region.all_ones_address=all_ones;region.nullness=all_ones?Nullness::NonNull:Nullness::Null;
+        // This provider role is not the generic all-ones representation.
+        // Only the actual GetCurrentProcess observation can designate a
+        // current-process pseudohandle in the scoped snapshot contract.
+        if (all_ones && !call_stack.empty()) if (const auto* native=program.find(call_stack.back()); native && exact_scoped_window_query(*native)) {
+            auto name=identifiers.find(native->name);
+            if (const auto sep=name.rfind("::"); sep!=std::string_view::npos) name.remove_prefix(sep+2);
+            if (name=="GetCurrentProcess") region.family="native_current_process_pseudohandle";
+        }
         state.effects.push_back("observe exact native pointer bit representation without backing or ownership");
         return;
     }
@@ -1099,8 +1107,9 @@ std::vector<Outcome> Engine::native_window_class_operation(State state,Frame& fr
     if (const auto sep=name.rfind("::");sep!=std::string_view::npos) name.remove_prefix(sep+2);
     const bool registering=operation==IN::AbstractRequireWindowClassRegistration || operation==IN::AbstractObserveWindowClassRegistration;
     const bool queue_seed=operation==IN::AbstractRequireIsolatedWindowQueueSeed || operation==IN::AbstractObserveIsolatedWindowQueueSeed;
-    const auto expected=queue_seed?std::string_view("PeekMessageW"):registering?std::string_view("RegisterClassW"):std::string_view("UnregisterClassW");
-    if (!native.external || !native.abstract_contract || native.c_variadic || native.function_abi!="\"system\"" ||
+    const bool creating=operation==IN::AbstractRequireWindowCreation || operation==IN::AbstractObserveWindowCreation;
+    const auto expected=queue_seed?std::string_view("PeekMessageW"):registering?std::string_view("RegisterClassW"):creating?std::string_view("CreateWindowExW"):std::string_view("UnregisterClassW");
+    if (!native.external || !native.abstract_contract || native.c_variadic || native.dynamic_import || native.function_abi!="\"system\"" ||
         name!=expected || (!native.native_symbol.empty() && native.native_symbol!=expected) ||
         program.target_triple.find("windows")==std::string::npos ||
         !state.running_program || state.infer_requirements || state.independent_library_globals || state.has_children() || state.child_first_id ||
@@ -1334,6 +1343,68 @@ std::vector<Outcome> Engine::native_window_class_operation(State state,Frame& fr
         frame.abstract_window_registration=State::NativeWindowClass{callback.function,instance.symbol,instance.type};
         return single_outcome({std::move(state),{}});
     }
+    if (operation==IN::AbstractRequireWindowCreation) {
+        const auto integral=[&](Type type,K kind) {
+            return !type.pointer_depth && !type.reference_access && builtin(type)==kind;
+        };
+        const auto pointer=[&](Type type,K kind,bool writable) {
+            return type.pointer_depth==1 && !type.reference_access && type.mutable_pointee()==writable &&
+                builtin(Type{type.class_type})==kind;
+        };
+        const auto opaque=[&](Type type,std::string_view expected) {
+            if (type.pointer_depth!=1 || type.reference_access || type.mutable_pointee()) return false;
+            const auto* cls=program.find(type.class_type);
+            if (!cls || !cls->incomplete) return false;
+            auto name=identifiers.find(cls->name);
+            if (const auto sep=name.rfind("::");sep!=std::string_view::npos) name.remove_prefix(sep+2);
+            return name==expected;
+        };
+        if (native.parameters.size()!=12 || !opaque(native.return_type,"HWND_t") ||
+            !integral(native.parameters[0].type,K::kw_u32) || !pointer(native.parameters[1].type,K::kw_wchar,false) ||
+            !pointer(native.parameters[2].type,K::kw_wchar,false) || !integral(native.parameters[3].type,K::kw_u32) ||
+            !integral(native.parameters[4].type,K::kw_i32) || !integral(native.parameters[5].type,K::kw_i32) ||
+            !integral(native.parameters[6].type,K::kw_i32) || !integral(native.parameters[7].type,K::kw_i32) ||
+            !opaque(native.parameters[8].type,"HWND_t") || !opaque(native.parameters[9].type,"HMENU_t") ||
+            !opaque(native.parameters[10].type,"HINSTANCE_t") || !pointer(native.parameters[11].type,K::kw_void,true))
+            fail(span,"native creation requires exact CreateWindowExW ABI and opaque handle roles");
+        if (frame.abstract_observation || frame.abstract_window_class_token || args.size()!=4 ||
+            frame.abstract_native_arguments.size()!=12 || !original(1,args[0]) || !original(2,args[1]) ||
+            !original(10,args[2]) || !original(11,args[3]) || !state.native_window_callback_loans.empty())
+            fail(span,"native creation requires its original exact class, title, instance and retained owner context");
+        const auto token=state.native_window_class_encodings.find(args[0].symbol);
+        if (token==state.native_window_class_encodings.end() || args[0].address.kind!=AddressKind::Unknown)
+            fail(span,"native creation requires the exact retained class atom, not a dereferenceable class name");
+        const auto registration=state.native_window_classes.find(token->second);
+        if (registration==state.native_window_classes.end() || registration->second.instance_symbol!=args[2].symbol ||
+            registration->second.instance_type!=args[2].type || state.observed_address_kind(frame.abstract_native_arguments[8].address)!=AddressKind::Null ||
+            state.observed_address_kind(frame.abstract_native_arguments[9].address)!=AddressKind::Null)
+            fail(span,"native creation requires the registered process instance and supported top-level no-menu window");
+        const auto ex_style=state.interval(frame.abstract_native_arguments[0]);
+        const auto style=state.interval(frame.abstract_native_arguments[3]);
+        if (!ex_style.exact() || ex_style.low!=0 || !style.exact() || style.low!=0x00cf0000)
+            fail(span,"native creation requires the supported exact top-level window style");
+        (void)require_terminated_elements(state,args[1],false,span);
+        const auto& context=args[3];
+        if (context.address.kind!=AddressKind::Region || context.address.sum_member || context.address.offset_symbol ||
+            !context.address.offset.exact() || context.address.offset.low!=0 || !context.type.mutable_pointee())
+            fail(span,"native creation requires an existing complete retained typed owner, not native address bits");
+        const auto& designated=state.regions.at(context.address.region);
+        const auto backing=designated.placement_object?designated.backing:context.address.region;
+        if (!backing) fail(span,"native creation context has no independent allocation backing");
+        const auto& allocation=state.regions.at(backing);
+        const auto found=allocation.object_regions.find(0);
+        if (allocation.kind!=RegionKind::Resource || allocation.alive!=Liveness::Live || allocation.nullness!=Nullness::NonNull ||
+            allocation.discarded_range || allocation.storage_ended || allocation.native_exposed || allocation.native_global_publication_blocked || allocation.object_regions.size()!=1 || found==allocation.object_regions.end())
+            fail(span,"native creation context must retain one actual live independent placed object");
+        const auto object=found->second;const auto& owner=state.regions.at(object);
+        if (!owner.placement_object || owner.backing!=backing || owner.backing_offset!=0 || owner.parent ||
+            owner.alive!=Liveness::Live || owner.discarded_range || owner.storage_ended || owner.native_exposed || owner.native_global_publication_blocked || !record(owner.object_type))
+            fail(span,"native creation context has no complete live typed object lifetime");
+        thread_access(state,backing,true,span);thread_access(state,object,true,span);
+        frame.abstract_window_class_token=token->second;
+        frame.abstract_window_creation_backing=backing;frame.abstract_window_creation_object=object;
+        return single_outcome({std::move(state),{}});
+    }
     if (operation==IN::AbstractRequireWindowClassUse) {
         if (frame.abstract_observation || frame.abstract_window_class_token || args.size()!=2 ||
             frame.abstract_native_arguments.size()!=2 || !original(0,args[0]) || !original(1,args[1]))
@@ -1351,6 +1422,224 @@ std::vector<Outcome> Engine::native_window_class_operation(State state,Frame& fr
     if (!frame.abstract_observation || frame.abstract_window_class_transition || args.size()!=1 ||
         !args[0].symbol || args[0].symbol!=frame.abstract_observation->symbol || args[0].type!=frame.abstract_observation->type)
         fail(span,"window-class transition requires the actual successful native observation");
+    if (creating) {
+        if (!frame.abstract_window_class_token || !frame.abstract_window_creation_backing || !frame.abstract_window_creation_object)
+            fail(span,"native creation callback replay requires its checked original owner and class context");
+        const auto registration=state.native_window_classes.find(frame.abstract_window_class_token);
+        if (registration==state.native_window_classes.end()) fail(span,"native creation lost its retained exact callback registration");
+        const auto* entry=program.find(registration->second.entry);
+        auto window=args[0];
+        if (!entry || entry->external || entry->blocks.empty() || entry->parameters.size()!=4 ||
+            window.type!=entry->parameters[0].type || window.address.kind!=AddressKind::Region ||
+            window.address.offset_symbol || !window.address.offset.exact() || window.address.offset.low!=0)
+            fail(span,"native creation callback needs the actual native HWND observation and exact retained function");
+        auto& handle=state.regions.at(window.address.region);
+        if (handle.kind!=RegionKind::External || !handle.requires_explicit_backing || handle.nullness==Nullness::Null ||
+            handle.alive==Liveness::Dead || handle.has_objects() || handle.parent || handle.backing)
+            fail(span,"native creation callback replay requires a fresh possible nonnull opaque HWND result");
+        // Replay one genuine WM_NCCREATE message on the actual possible
+        // success identity. The callback's LPARAM remains opaque scalar bits;
+        // its checked OS snapshot/token comparison supplies no pointer backing.
+        // A failed native create can also dispatch cleanup messages, so this
+        // message probe must not certify the whole CreateWindowEx call. Other
+        // messages may precede WM_NCCREATE as well as follow it.
+        handle.nullness=Nullness::NonNull;handle.alive=Liveness::Live;
+        handle.readable=false;handle.read_only=true;handle.extent=Interval::constant(0);
+        handle.object_type=window.type;
+        Value message;message.type=entry->parameters[1].type;message.range=Interval::constant(0x81);
+        Value wparam;wparam.type=entry->parameters[2].type;wparam.range=numeric_type_range(wparam.type);
+        Value lparam;lparam.type=entry->parameters[3].type;lparam.range=numeric_type_range(lparam.type);
+        auto callback_args=std::vector<Value>{window,state.remember(message),state.remember(wparam),state.remember(lparam)};
+        state.native_window_callback_loans.insert(frame.abstract_window_creation_backing);
+        state.native_window_callback_loans.insert(frame.abstract_window_creation_object);
+        // A hook can already have altered GWLP_USERDATA; do not assume the
+        // current value or grant backing from its representation. Only this
+        // actual temporary HWND identity belongs to the replay scope.
+        if (!state.native_window_userdata.empty() || !state.native_window_userdata_observations.empty() ||
+            !state.native_window_retainable_scalars.empty() || state.native_window_last_error)
+            fail(span,"native creation callback requires a fresh scalar interference scope");
+        state.native_window_userdata.emplace(window.address.region,0);
+        const auto verify_owner=[&](const State& path) {
+            for (auto id:{frame.abstract_window_creation_backing,frame.abstract_window_creation_object}) {
+                const auto found=path.regions.find(id);
+                if (found==path.regions.end() || found->second.alive!=Liveness::Live || found->second.discarded_range ||
+                    found->second.storage_ended || !path.native_window_callback_loans.contains(id))
+                    fail(span,"native creation callback did not preserve its scoped retained owner loan");
+            }
+            const auto& backing=path.regions.at(frame.abstract_window_creation_backing);
+            const auto& object=path.regions.at(frame.abstract_window_creation_object);
+            const auto installed=backing.object_regions.find(0);
+            if (!object.placement_object || object.backing!=frame.abstract_window_creation_backing || installed==backing.object_regions.end() ||
+                installed->second!=frame.abstract_window_creation_object)
+                fail(span,"native callback changed the complete retained owner identity");
+        };
+        auto results=invoke(*entry,state,callback_args,frame.id,span);
+        const Outcome* successful=nullptr; const Outcome* failed=nullptr;
+        for (const auto& result:results) if (!result.terminated) {
+            verify_owner(result.state);
+            const auto status=result.state.interval(result.result);
+            if (!successful && (!status.low_known || !status.high_known || status.low<0 || status.high>0)) successful=&result;
+            if (!failed && (!status.low_known || status.low<=0) && (!status.high_known || status.high>=0)) failed=&result;
+        }
+        // Diagnostic-only fixed-graph candidate. Replay arbitrary messages
+        // in an actual source state from the phase, infer mutable concrete
+        // scalar owner members and widen those members before another
+        // replay. Preserve complete region/lifetime and pointer metadata.
+        // This is a necessary recurrence check, not permission to return
+        // from the native call: alternatives, dynamic owned graphs and
+        // synchronous reentry still need an inductive transition proof.
+        const auto probe_phase=[&](const State& incoming,const Value& hwnd,bool allow_nccreate,std::string_view phase) {
+            using Key=std::pair<Id,i64>;
+            std::set<Key> widened,generalized;
+            const auto under_owner=[&](Id id) {
+                std::set<Id> visited;
+                while (id && visited.insert(id).second) {
+                    if (id==frame.abstract_window_creation_object) return true;
+                    const auto found=incoming.regions.find(id);
+                    if (found==incoming.regions.end()) break;
+                    id=found->second.parent?found->second.parent:found->second.backing;
+                }
+                return false;
+            };
+            const auto scalar_cell=[&](Id id,const Region& region,const Cell& cell) {
+                return under_owner(id) && region.alive==Liveness::Live && !region.read_only && !cell.type.pointer_depth &&
+                    !cell.type.reference_access && integer_width(builtin(cell.type),program.target_layout.pointer_size) && !cell.value.function && !cell.value.payload &&
+                    !cell.value.array_elements && !cell.value.record_elements && !cell.value.integral_array_run;
+            };
+            const auto message_abi=numeric_type_range(entry->parameters[1].type);
+            if (!message_abi.bounded()) fail(span,"native recurring callback needs its exact bounded message ABI");
+            // Fixed-point candidate expands only its finite scalar-member
+            // set. The small cap is diagnostic; failure never permits a
+            // native operation or extends the global proof budget.
+            for (usize round=0; round<3; ++round) {
+                auto probe=incoming;
+                probe.native_window_last_error.reset();
+                probe.native_window_userdata_observations.clear();
+                probe.native_window_retainable_scalars.clear();
+                for (auto& [id,slot]:probe.native_window_userdata) slot=0;
+                auto inputs=generalized; inputs.insert(widened.begin(),widened.end());
+                for (const auto& [id,offset]:inputs) {
+                    auto& cell=probe.regions.at(id).cells.at(offset);
+                    Value arbitrary; arbitrary.type=cell.type; arbitrary.range=numeric_type_range(cell.type);
+                    cell.value=probe.remember(std::move(arbitrary));
+                }
+                auto expanded=widened; auto expanded_inputs=inputs;
+                const auto replay=[&](i64 lo,i64 hi) {
+                    lo=std::max(lo,message_abi.low); hi=std::min(hi,message_abi.high);
+                    if (lo>hi) return;
+                    Value arbitrary_message; arbitrary_message.type=entry->parameters[1].type; arbitrary_message.range={lo,hi};
+                    Value arbitrary_w; arbitrary_w.type=entry->parameters[2].type; arbitrary_w.range=numeric_type_range(arbitrary_w.type);
+                    Value arbitrary_l; arbitrary_l.type=entry->parameters[3].type; arbitrary_l.range=numeric_type_range(arbitrary_l.type);
+                    auto message_args=std::vector<Value>{hwnd,probe.remember(arbitrary_message),probe.remember(arbitrary_w),probe.remember(arbitrary_l)};
+                    if (native_window_recurrence) fail(span,"nested phase induction has no established owner relation");
+                    NativeWindowRecurrence relation{&probe,&widened,&expanded_inputs,message_args,frame.abstract_window_creation_object,hwnd.address.region};
+                    native_window_recurrence=&relation;
+                    struct RestoreRecurrence { NativeWindowRecurrence*& current; ~RestoreRecurrence(){current=nullptr;} } restore{native_window_recurrence};
+                    auto possible=invoke(*entry,probe,message_args,frame.id,span);
+                    for (const auto& outcome:possible) if (!outcome.terminated) {
+                        const auto& after=outcome.state;
+                        verify_owner(after);
+                        if (after.global_slots!=probe.global_slots || after.global_cleanup.size()!=probe.global_cleanup.size() ||
+                            after.pending_relinquish!=probe.pending_relinquish || after.native_window_classes!=probe.native_window_classes ||
+                            after.native_window_callback_loans!=probe.native_window_callback_loans || after.native_window_userdata.size()!=probe.native_window_userdata.size() ||
+                            after.native_unknown_global_observer!=probe.native_unknown_global_observer || after.compact_array_unknown_observer!=probe.compact_array_unknown_observer ||
+                            after.native_abort_observer!=probe.native_abort_observer || after.has_children())
+                            fail(span,"native recurring callback changes global or interference graph in "+std::string(phase));
+                        for (const auto& [id,slot]:probe.native_window_userdata) if (!after.native_window_userdata.contains(id))
+                            fail(span,"native recurring callback changes scoped HWND identities in "+std::string(phase));
+                        for (usize index=0; index<probe.global_cleanup.size(); ++index) {
+                            const auto& before=probe.global_cleanup[index]; const auto& later=after.global_cleanup[index];
+                            if (before.function!=later.function || before.slot!=later.slot)
+                                fail(span,"native recurring callback changes global cleanup in "+std::string(phase));
+                        }
+                        for (const auto& [id,before]:probe.regions) {
+                            budget(span);
+                            const auto found=after.regions.find(id);
+                            if (before.alive==Liveness::Dead) {
+                                if (found!=after.regions.end() && found->second.alive!=Liveness::Dead)
+                                    fail(span,"native recurring callback revives a retired source lifetime in "+std::string(phase));
+                                continue;
+                            }
+                            if (found==after.regions.end() || before.cells.size()!=found->second.cells.size())
+                                fail(span,"native recurring callback changes the owned allocation/lifetime graph in "+std::string(phase));
+                            auto later=found->second;
+                            if (id==hwnd.address.region) later.alive=before.alive; // possible default destruction: no source backing
+                            for (const auto& [offset,cell]:before.cells) {
+                                const auto value=later.cells.find(offset);
+                                if (value==later.cells.end() || value->second.type!=cell.type)
+                                    fail(span,"native recurring callback changes an initialized member slot in "+std::string(phase));
+                                if (value->second==cell) continue;
+                                if (!scalar_cell(id,before,cell) || !scalar_cell(id,later,value->second))
+                                    fail(span,"native recurring callback changes a pointer or nonowner graph identity in "+std::string(phase));
+                                // Same affine value re-established by the real callback
+                                // (for example increment/decrement of its pin) is not
+                                // a persistent scalar effect of nested dispatch.
+                                const auto prior=affine_value(after,cell.value), next=affine_value(after,value->second.value);
+                                if (!prior || !next || !affine_equal(after,*prior,*next)) expanded.emplace(id,offset);
+                                value->second=cell;
+                            }
+                            if (before!=later)
+                                fail(span,"native recurring callback needs a richer ownership graph invariant in "+std::string(phase));
+                        }
+                        for (const auto& [id,region]:after.regions) if (!probe.regions.contains(id) && region.alive!=Liveness::Dead) {
+                            const bool literal=region.kind==RegionKind::Literal && region.read_only;
+                            const bool opaque=region.kind==RegionKind::External && region.requires_explicit_backing && !region.parent && !region.backing &&
+                                !region.has_objects() && !region.declared_bytes && !region.native_module_lease && !region.borrowed_value && !region.terminated_string &&
+                                region.fields.empty() && region.cells.empty() && region.symbolic_cells.empty() && region.object_regions.empty() && region.initialized_ranges.empty() && !region.initialized_all;
+                            if (!literal && !opaque)
+                                fail(span,"native recurring callback creates a surviving owner allocation; a dynamic ownership invariant is required in "+std::string(phase));
+                        }
+                    }
+                };
+                if (allow_nccreate) replay(message_abi.low,message_abi.high);
+                else { replay(message_abi.low,0x80); replay(0x82,message_abi.high); }
+                expanded_inputs.insert(expanded.begin(),expanded.end());
+                if (expanded==widened && expanded_inputs==generalized) return;
+                if (expanded_inputs.size()>4096) fail(span,"native recurring callback exceeds the bounded scalar-member diagnostic domain");
+                widened=std::move(expanded); generalized=std::move(expanded_inputs);
+            }
+            fail(span,"native recurring callback scalar invariant did not converge in the bounded diagnostic probe");
+        };
+        // Probe successful and zero-return source states independently. An
+        // incomplete probe remains a failure, even if a simple callback's
+        // fixed graph is stable. A failed native create can also dispatch
+        // against a temporary HWND before it returns nullptr, so the
+        // precreation state is checked without assuming its registration.
+        if (successful) probe_phase(successful->state,window,true,"post-NCCREATE success phase");
+        if (failed && failed!=successful) probe_phase(failed->state,window,true,"post-NCCREATE zero-return phase");
+        probe_phase(state,window,false,"pre-NCCREATE phase");
+        // Native failure returns a null HWND, but may have dispatched on a
+        // distinct temporary native HWND before cleaning it up. Do not
+        // equate that identity with either null or the successful result.
+        auto failure_phase=state;
+        auto& returned=failure_phase.regions.at(window.address.region);
+        returned.nullness=Nullness::Null; returned.alive=Liveness::Unknown;
+        failure_phase.native_window_userdata.clear();
+        failure_phase.native_window_userdata_observations.clear();
+        failure_phase.native_window_retainable_scalars.clear();
+        failure_phase.native_window_last_error.reset();
+        const auto temporary=failure_phase.fresh();
+        Region transient; transient.kind=RegionKind::External; transient.alive=Liveness::Live; transient.nullness=Nullness::NonNull;
+        transient.requires_explicit_backing=true; transient.read_only=true; transient.readable=false;
+        transient.object_type=window.type; transient.extent=Interval::constant(0);
+        failure_phase.regions.emplace(temporary,std::move(transient));
+        Value failed_window; failed_window.type=window.type; failed_window.address={AddressKind::Region,temporary,{0,0}};
+        failed_window=failure_phase.remember(failed_window);
+        failure_phase.native_window_userdata.emplace(temporary,0);
+        auto failure_args=std::vector<Value>{failed_window,failure_phase.remember(message),failure_phase.remember(wparam),failure_phase.remember(lparam)};
+        auto failure_results=invoke(*entry,failure_phase,failure_args,frame.id,span);
+        const Outcome* cleanup_candidate=nullptr;
+        for (const auto& result:failure_results) if (!result.terminated) {
+            verify_owner(result.state);
+            if (!cleanup_candidate || (result.state.interval(result.result).exact() && result.state.interval(result.result).low!=0)) cleanup_candidate=&result;
+        }
+        if (cleanup_candidate) probe_phase(cleanup_candidate->state,failed_window,true,"failed-create temporary HWND cleanup phase");
+        probe_phase(failure_phase,failed_window,false,"failed-create pre-NCCREATE phase");
+        // Explicitly remain fail-closed. The diagnostic probes above do not
+        // establish all creation/failure sequences, a complete dynamic owner
+        // invariant, native synchronous reentry, or destruction transitions.
+        fail(span,"native creation checked a WM_NCCREATE callback; complete creation and reentrant dispatch effects remain unmodeled");
+    }
     const auto observed=state.interval(args[0]);
     const auto abi=numeric_type_range(args[0].type);
     if (!abi.bounded()) fail(span,"window-class status lacks its exact integral ABI domain");

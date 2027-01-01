@@ -357,6 +357,16 @@ struct State {
     // Exact value-preserving casts of an observed atom, including the
     // pointer-width integer representation passed to Win32 (no backing).
     std::map<Id,Id> native_window_class_encodings;
+    // Temporary concrete owner identities protected only during replay of
+    // a specific synchronous native window callback. They are never backing
+    // for the message LPARAM and cannot be inferred at independent roots.
+    std::set<Id> native_window_callback_loans;
+    // Scoped to the concrete owner-thread callback replay. USERDATA is an
+    // opaque scalar slot, not a Cinnabar pointer or lifetime capability.
+    std::map<Id,Id> native_window_userdata; // actual HWND -> last local successful scalar write (zero = unknown)
+    std::map<Id,Id> native_window_userdata_observations; // actual native prior/read result symbol -> scoped HWND
+    std::set<Id> native_window_retainable_scalars; // source-created scalar values, never address-bit conversions
+    std::optional<Interval> native_window_last_error;
     std::map<Id, Value> symbols;
     std::map<Id, Interval> intervals;
     std::vector<std::string> assumptions;
@@ -508,6 +518,9 @@ struct PreservationSnapshot {
     std::vector<State::GlobalCleanup> global_cleanup;
     std::map<Id,Id> pending_lifetimes;
     std::map<Id,State::NativeWindowClass> native_window_classes;
+    std::set<Id> native_window_callback_loans,native_window_retainable_scalars;
+    std::map<Id,Id> native_window_userdata,native_window_userdata_observations;
+    std::optional<Interval> native_window_last_error;
     Id excluded{}, diagnostic{};
 };
 struct Frame {
@@ -541,6 +554,7 @@ struct Frame {
     bool abstract_module_transition{}; // one acquire/release transition per native observation
     std::optional<State::NativeWindowClass> abstract_window_registration;
     Id abstract_window_class_token{};
+    Id abstract_window_creation_backing{},abstract_window_creation_object{};
     bool abstract_window_class_transition{};
     bool abstract_isolated_queue_seed_checked{},abstract_isolated_queue_seed_observed{};
     std::vector<std::pair<Value,std::optional<AffineBound>>> abstract_terminated_reads,abstract_terminated_writes;

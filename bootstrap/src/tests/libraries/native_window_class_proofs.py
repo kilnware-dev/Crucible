@@ -162,6 +162,41 @@ fn main(i32 argc, char** argv) -> i32 {
     clib::abort(); return 0;
 }
 '''
+
+creation_base = base.replace('include <windows>;\nimport <windows>;', 'include <windows>;\ninclude <clib>;\nimport <windows>;\nimport <clib>;')
+creation_base = creation_base.replace('extern "system" fn procedure', 'class Payload { i32 value; }\nextern "system" fn procedure')
+creation_base = creation_base.replace('-> win32::LRESULT { return 0; }', '-> win32::LRESULT { return 1; }')
+creation_base = creation_base.replace('    win32::ATOM atom =', '''    mut Payload* owner = (mut Payload*)clib::malloc(#sizeof(Payload));
+    if (owner == nullptr) { return 0; }
+    new Payload() @ (owner);
+    win32::ATOM atom =''')
+creation_base = creation_base.replace('if ((u16)atom == 0) { return 0; }',
+    'if ((u16)atom == 0) { discard $*owner; clib::free(owner); return 0; }')
+creation_call = '''discard win32::CreateWindowExW(win32::ExtendedWindowStyle::NONE, encoded, L"Title",
+    win32::WindowStyle::OVERLAPPEDWINDOW, 0, 0, 1, 1, nullptr, nullptr, instance, owner);
+    return 0;'''
+# The actual title pattern is an initialized wchar range of required+1
+# code units. A native counted output may replace the first required units,
+# but never the final zero. Use a symbolic size query, not fixed array cells.
+# The owner's failure paths stay within the modeled retained-class CRT ABI.
+dynamic_creation_base = creation_base.replace('clib::malloc(#sizeof(Payload))',
+    'clib::_aligned_malloc(#sizeof(Payload), 8)').replace('clib::free(owner)', 'clib::_aligned_free(owner)')
+dynamic_title = '''i32 required = win32::MultiByteToWideChar(65001, 8, "abc", 3, nullptr, 0);
+    if (required == 0 || required >= 1024) {
+        discard win32::UnregisterClassW(encoded, instance);
+        discard $*owner; clib::_aligned_free(owner); return 0;
+    }
+    usize count = (usize)required + 1;
+    mut wchar* title = (mut wchar*)clib::_aligned_malloc(count * #sizeof(wchar), 8);
+    if (title == nullptr) {
+        discard win32::UnregisterClassW(encoded, instance);
+        discard $*owner; clib::_aligned_free(owner); return 0;
+    }
+    for (usize index = 0; index < count; ++index) { new wchar(void) @ (title + index); }
+    discard clib::memset(title, 0, count * #sizeof(wchar));
+    discard win32::MultiByteToWideChar(65001, 8, "abc", 3, title, required);
+    ''' + creation_call.replace('L"Title"', 'title')
+
 cases = [
     ('native-zero-fill-terminates-symbolic-range', zero_fill_name, None),
     ('native-zero-fill-rejects-nonzero', zero_fill_name.replace('memset(name, 0,', 'memset(name, 1,'), 'terminated native access requires a proved reachable zero'),
@@ -288,6 +323,135 @@ fn main(i32 argc, char** argv) -> i32 { discard unrelated_arrow(nullptr, (wchar*
         'description.hInstance = instance; description.hCursor = win32::LoadCursorW(nullptr, (wchar*)(usize)32512);').replace('BODY', release), None),
     ('unsupported-style-rejected', base.replace('description.hInstance = instance;',
         'description.hInstance = instance; description.style = (win32::ClassStyle)1;').replace('BODY', release), 'CAT1010'),
+    ('actual-first-creation-replay-remains-fail-closed', creation_base.replace('BODY', creation_call),
+        'complete creation and reentrant dispatch effects remain unmodeled'),
+    ('creation-replay-checks-reentrant-default-closure', creation_base.replace('-> win32::LRESULT { return 1; }',
+        '-> win32::LRESULT { if ((u32)message==0x81) { return 1; } return win32::DefWindowProcW(window,message,w_param,l_param); }').replace('BODY', creation_call),
+        'complete creation and reentrant dispatch effects remain unmodeled'),
+    ('creation-replay-rejects-altered-default-message', creation_base.replace('-> win32::LRESULT { return 1; }',
+        '-> win32::LRESULT { if ((u32)message==0x81) { return 1; } return win32::DefWindowProcW(window,(win32::WindowMessage)0,w_param,l_param); }').replace('BODY', creation_call),
+        'native default dispatch requires the original delivered HWND and message arguments'),
+    ('creation-replay-rejects-altered-default-data', creation_base.replace('-> win32::LRESULT { return 1; }',
+        '-> win32::LRESULT { if ((u32)message==0x81) { return 1; } return win32::DefWindowProcW(window,message,0,l_param); }').replace('BODY', creation_call),
+        'native default dispatch requires the original delivered HWND and message arguments'),
+    ('creation-replay-rejects-forged-default-hwnd', creation_base.replace('-> win32::LRESULT { return 1; }',
+        '-> win32::LRESULT { if ((u32)message==0x81) { return 1; } return win32::DefWindowProcW(nullptr,message,w_param,l_param); }').replace('BODY', creation_call),
+        'native default dispatch requires the original delivered HWND and message arguments'),
+    ('creation-replay-checks-exact-wake-address', creation_base.replace('-> win32::LRESULT { return 1; }',
+        '-> win32::LRESULT { u32 flag=0; win32::WakeByAddressSingle(&flag); win32::WakeByAddressAll(&flag); if (flag!=0) { i32* bad=nullptr; discard *bad; } return 1; }').replace('BODY', creation_call),
+        'complete creation and reentrant dispatch effects remain unmodeled'),
+    ('creation-replay-rejects-null-wake-address', creation_base.replace('-> win32::LRESULT { return 1; }',
+        '-> win32::LRESULT { win32::WakeByAddressSingle(nullptr); return 1; }').replace('BODY', creation_call),
+        'scoped native wake requires an exact live unexposed scalar address'),
+    ('creation-replay-checks-position-recursive-relation', creation_base.replace('-> win32::LRESULT { return 1; }',
+        '-> win32::LRESULT { if ((u32)message!=0x81) { discard win32::SetWindowPos(window,nullptr,0,0,1,1,0x14); } return 1; }').replace('BODY', creation_call),
+        'complete creation and reentrant dispatch effects remain unmodeled'),
+    ('creation-replay-rejects-unscoped-position-hwnd', creation_base.replace('-> win32::LRESULT { return 1; }',
+        '-> win32::LRESULT { if ((u32)message!=0x81) { discard win32::SetWindowPos(nullptr,nullptr,0,0,1,1,0x14); } return 1; }').replace('BODY', creation_call),
+        'native position/capture dispatch requires the original callback HWND'),
+    ('creation-replay-rejects-position-zorder-change', creation_base.replace('-> win32::LRESULT { return 1; }',
+        '-> win32::LRESULT { if ((u32)message!=0x81) { discard win32::SetWindowPos(window,window,0,0,1,1,0); } return 1; }').replace('BODY', creation_call),
+        'reentrant SetWindowPos requires null insert-after'),
+    ('creation-replay-rejects-nonpositive-position', creation_base.replace('-> win32::LRESULT { return 1; }',
+        '-> win32::LRESULT { if ((u32)message!=0x81) { discard win32::SetWindowPos(window,nullptr,0,0,0,1,0x14); } return 1; }').replace('BODY', creation_call),
+        'reentrant SetWindowPos requires null insert-after'),
+    ('creation-replay-checks-capture-recursive-relation', creation_base.replace('-> win32::LRESULT { return 1; }',
+        '-> win32::LRESULT { if ((u32)message!=0x81) { discard win32::SetCapture(window); discard win32::ReleaseCapture(); } return 1; }').replace('BODY', creation_call),
+        'complete creation and reentrant dispatch effects remain unmodeled'),
+    ('creation-replay-rejects-forged-capture-hwnd', creation_base.replace('-> win32::LRESULT { return 1; }',
+        '-> win32::LRESULT { if ((u32)message!=0x81) { discard win32::SetCapture(nullptr); } return 1; }').replace('BODY', creation_call),
+        'native position/capture dispatch requires the original callback HWND'),
+    ('creation-replay-checks-client-rect-actual-success', creation_base.replace('-> win32::LRESULT { return 1; }',
+        '-> win32::LRESULT { win32::desktop_rect bounds; if (win32::GetClientRect(window,&bounds)!=win32::BOOL::FALSE) { if (bounds.left!=0 || bounds.top!=0 || bounds.right<0 || bounds.bottom<0) { i32* bad=nullptr; discard *bad; } discard bounds.right-bounds.left; discard bounds.bottom-bounds.top; } return 1; }').replace('BODY', creation_call),
+        'complete creation and reentrant dispatch effects remain unmodeled'),
+    ('creation-replay-rejects-failed-client-rect-read', creation_base.replace('-> win32::LRESULT { return 1; }',
+        '-> win32::LRESULT { win32::desktop_rect bounds; if (win32::GetClientRect(window,&bounds)==win32::BOOL::FALSE) { discard bounds.left; } return 1; }').replace('BODY', creation_call),
+        'load requires initialized'),
+    ('creation-replay-rejects-forged-client-rect-hwnd', creation_base.replace('-> win32::LRESULT { return 1; }',
+        '-> win32::LRESULT { win32::desktop_rect bounds; discard win32::GetClientRect(nullptr,&bounds); return 1; }').replace('BODY', creation_call),
+        'scoped native window query requires the actual callback HWND identity'),
+    ('creation-replay-rejects-null-client-rect-output', creation_base.replace('-> win32::LRESULT { return 1; }',
+        '-> win32::LRESULT { discard win32::GetClientRect(window,nullptr); return 1; }').replace('BODY', creation_call),
+        'scoped client-coordinate query requires independent live local record output'),
+    ('creation-replay-checks-screen-point-and-key-state', creation_base.replace('-> win32::LRESULT { return 1; }',
+        '-> win32::LRESULT { win32::POINT point; point.x=7; point.y=9; if (win32::ScreenToClient(window,&point)!=win32::BOOL::FALSE) { discard point.x; discard point.y; } discard win32::GetKeyState(0x10); discard win32::GetCapture(); discard win32::GetDpiForWindow(window); discard win32::IsWindow(window); return 1; }').replace('BODY', creation_call),
+        'complete creation and reentrant dispatch effects remain unmodeled'),
+    ('creation-replay-rejects-failed-screen-point-read', creation_base.replace('-> win32::LRESULT { return 1; }',
+        '-> win32::LRESULT { win32::POINT point; point.x=7; point.y=9; if (win32::ScreenToClient(window,&point)==win32::BOOL::FALSE) { discard point.x; } return 1; }').replace('BODY', creation_call),
+        'load requires initialized'),
+    ('creation-replay-checks-scoped-owner-thread-query', creation_base.replace('-> win32::LRESULT { return 1; }',
+        '-> win32::LRESULT { discard win32::GetWindowThreadProcessId(window, nullptr); discard win32::GetCurrentProcess(); discard win32::GetWindowLongPtrW(window, -21); return 1; }').replace('BODY', creation_call),
+        'complete creation and reentrant dispatch effects remain unmodeled'),
+    ('creation-replay-last-error-is-actual-thread-status', creation_base.replace('-> win32::LRESULT { return 1; }',
+        '-> win32::LRESULT { win32::SetLastError((win32::DWORD)7); if ((u32)win32::GetLastError()!=7) { mut i32* bad=nullptr; *bad=1; } return 1; }').replace('BODY', creation_call),
+        'complete creation and reentrant dispatch effects remain unmodeled'),
+    ('creation-replay-forgets-status-after-other-native-call', creation_base.replace('-> win32::LRESULT { return 1; }',
+        '-> win32::LRESULT { win32::SetLastError((win32::DWORD)0); discard win32::GetWindowThreadProcessId(window, nullptr); if ((u32)win32::GetLastError()!=0) { mut i32* bad=nullptr; *bad=1; } return 1; }').replace('BODY', creation_call),
+        'null has no such proof'),
+    ('creation-replay-userdata-keeps-actual-status-branches', creation_base.replace('-> win32::LRESULT { return 1; }',
+        '-> win32::LRESULT { ptrdiff token=1; ++token; win32::SetLastError((win32::DWORD)0); ptrdiff previous=win32::SetWindowLongPtrW(window,-21,token); if (previous!=0) { discard win32::SetWindowLongPtrW(window,-21,previous); return 0; } if ((u32)win32::GetLastError()==0) { return 1; } return 0; }').replace('BODY', creation_call),
+        'complete creation and reentrant dispatch effects remain unmodeled'),
+    ('creation-replay-userdata-zero-success-remains-reachable', creation_base.replace('-> win32::LRESULT { return 1; }',
+        '-> win32::LRESULT { win32::SetLastError((win32::DWORD)0); ptrdiff previous=win32::SetWindowLongPtrW(window,-21,7); if (previous==0 && (u32)win32::GetLastError()==0) { mut i32* bad=nullptr; *bad=1; } return 1; }').replace('BODY', creation_call),
+        'null has no such proof'),
+    ('creation-replay-userdata-zero-failure-remains-reachable', creation_base.replace('-> win32::LRESULT { return 1; }',
+        '-> win32::LRESULT { win32::SetLastError((win32::DWORD)0); ptrdiff previous=win32::SetWindowLongPtrW(window,-21,7); if (previous==0 && (u32)win32::GetLastError()!=0) { mut i32* bad=nullptr; *bad=1; } return 1; }').replace('BODY', creation_call),
+        'null has no such proof'),
+    ('creation-replay-userdata-rejects-wrong-slot', creation_base.replace('-> win32::LRESULT { return 1; }',
+        '-> win32::LRESULT { discard win32::SetWindowLongPtrW(window,-4,1); return 1; }').replace('BODY', creation_call),
+        'scoped native setter permits only GWLP_USERDATA'),
+    ('creation-replay-userdata-rejects-forged-hwnd', creation_base.replace('-> win32::LRESULT { return 1; }',
+        '-> win32::LRESULT { discard win32::SetWindowLongPtrW((win32::HWND)(usize)1,-21,7); return 1; }').replace('BODY', creation_call),
+        'native userdata assignment requires the actual scoped callback HWND'),
+    ('creation-replay-userdata-rejects-pointer-bits', creation_base.replace('-> win32::LRESULT { return 1; }',
+        '-> win32::LRESULT { i32 local; ptrdiff token=(ptrdiff)(usize)&local; discard win32::SetWindowLongPtrW(window,-21,token); return 1; }').replace('BODY', creation_call),
+        'native userdata assignment requires source scalar data'),
+    ('creation-replay-userdata-rejects-narrowed-pointer-bits', creation_base.replace('-> win32::LRESULT { return 1; }',
+        '-> win32::LRESULT { i32 local; usize bits=(usize)&local; if (bits==7) { ptrdiff token=(ptrdiff)bits; discard win32::SetWindowLongPtrW(window,-21,token); } return 1; }').replace('BODY', creation_call),
+        'native userdata assignment requires source scalar data'),
+    ('creation-replay-userdata-rejects-no-callback', base.replace('BODY',
+        'discard win32::SetWindowLongPtrW(nullptr,-21,7); ' + release), 'native userdata assignment requires an actual scoped retained window callback'),
+    ('creation-replay-rejects-process-output', creation_base.replace('-> win32::LRESULT { return 1; }',
+        '-> win32::LRESULT { u32 output; discard win32::GetWindowThreadProcessId(window, &output); return 1; }').replace('BODY', creation_call),
+        'scoped native owner-thread query requires null process output'),
+    ('creation-replay-rejects-non-userdata-slot', creation_base.replace('-> win32::LRESULT { return 1; }',
+        '-> win32::LRESULT { discard win32::GetWindowLongPtrW(window, -4); return 1; }').replace('BODY', creation_call),
+        'scoped native query permits only GWLP_USERDATA'),
+    ('creation-replay-checks-scoped-self-snapshot', creation_base.replace('-> win32::LRESULT { return 1; }',
+        '-> win32::LRESULT { win32::desktop_rect snapshot; usize copied=0; if (win32::ReadProcessMemory(win32::GetCurrentProcess(), (void*)l_param, &snapshot, #sizeof(usize), &copied) != win32::BOOL::FALSE) { discard snapshot.left; discard copied; } return 1; }').replace('BODY', creation_call),
+        'complete creation and reentrant dispatch effects remain unmodeled'),
+    ('creation-replay-rejects-wrong-snapshot-length', creation_base.replace('-> win32::LRESULT { return 1; }',
+        '-> win32::LRESULT { win32::desktop_rect snapshot; usize copied=0; discard win32::ReadProcessMemory(win32::GetCurrentProcess(), (void*)l_param, &snapshot, 3, &copied); return 1; }').replace('BODY', creation_call),
+        'scoped native snapshot requires the actual self-process token and exact scalar snapshot length'),
+    ('creation-replay-rejects-forged-process-sentinel', creation_base.replace('-> win32::LRESULT { return 1; }',
+        '-> win32::LRESULT { win32::desktop_rect snapshot; usize copied=0; discard win32::ReadProcessMemory((win32::HANDLE)(ptrdiff)-1, (void*)l_param, &snapshot, #sizeof(usize), &copied); return 1; }').replace('BODY', creation_call),
+        'scoped native snapshot requires the actual self-process token and exact scalar snapshot length'),
+    ('creation-replay-does-not-initialize-failed-snapshot', creation_base.replace('-> win32::LRESULT { return 1; }',
+        '-> win32::LRESULT { win32::desktop_rect snapshot; usize copied=0; if (win32::ReadProcessMemory(win32::GetCurrentProcess(), (void*)l_param, &snapshot, #sizeof(usize), &copied) == win32::BOOL::FALSE) { return (win32::LRESULT)snapshot.left; } return 1; }').replace('BODY', creation_call),
+        'load requires initialized'),
+    ('creation-replay-preserves-dynamic-zero-tail', dynamic_creation_base.replace('BODY', dynamic_title),
+        'complete creation and reentrant dispatch effects remain unmodeled'),
+    ('creation-replay-rejects-nonzero-dynamic-tail', dynamic_creation_base.replace('BODY', dynamic_title.replace(
+        'clib::memset(title, 0,', 'clib::memset(title, 1,')), 'terminated native access requires a proved reachable zero'),
+    ('creation-replay-rejects-full-capacity-write', dynamic_creation_base.replace('BODY', dynamic_title.replace(
+        'title, required);', 'title, (i32)count);')), 'terminated native access requires a proved reachable zero'),
+    ('creation-replay-rejects-overwritten-tail', dynamic_creation_base.replace('BODY', dynamic_title.replace(
+        'discard win32::CreateWindowExW', 'title[(usize)required] = (wchar)1; discard win32::CreateWindowExW')),
+        'terminated native access requires a proved reachable zero'),
+    ('creation-replay-rejects-zero-count-fill', dynamic_creation_base.replace('BODY', dynamic_title.replace(
+        'clib::memset(title, 0, count * #sizeof(wchar))', 'clib::memset(title, 0, 0)')),
+        'terminated native access requires a proved reachable zero'),
+    ('creation-replay-rejects-partial-tail-fill', dynamic_creation_base.replace('BODY', dynamic_title.replace(
+        'clib::memset(title, 0, count * #sizeof(wchar))', 'clib::memset(title, 0, count * #sizeof(wchar) - 1)')),
+        'terminated native access requires a proved reachable zero'),
+    ('creation-replay-rejects-unterminated-title', creation_base.replace('BODY', creation_call.replace(
+        'discard win32::CreateWindowExW', 'wchar[1] badtitle; badtitle[0]=(wchar)65; discard win32::CreateWindowExW').replace('L"Title"', '&badtitle[0]')),
+        'terminated native access requires a proved reachable zero'),
+    ('creation-replay-rejects-previously-exposed-owner', creation_base.replace('extern "system" fn procedure',
+        'extern "C" abstract fn escape_owner(mut void* pointer) { escape_owner(pointer); }\nextern "system" fn procedure').replace('    mut Payload* owner = (mut Payload*)clib::malloc(#sizeof(Payload));\n    if (owner == nullptr) { return 0; }\n    new Payload() @ (owner);\n', '').replace('    win32::HINSTANCE instance =', '    mut Payload* owner = (mut Payload*)clib::malloc(#sizeof(Payload));\n    if (owner == nullptr) { return 0; }\n    new Payload() @ (owner); escape_owner((mut void*)owner);\n    win32::HINSTANCE instance =').replace('BODY',creation_call),
+        'native creation context must retain one actual live independent placed object'),
+    ('native-creation-rejects-invented-owner', creation_base.replace('BODY', creation_call.replace('instance, owner',
+        'instance, (mut void*)(usize)1')), 'existing complete retained typed owner'),
     ('unrelated-native-after-registration-rejected', base.replace('BODY',
         'discard win32::GetCurrentProcess(); ' + release), 'CAT1010'),
 ]

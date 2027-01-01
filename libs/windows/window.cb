@@ -55,7 +55,12 @@ namespace win32 {
         fn __abstract_observe_window_class_release(BOOL status);
         fn __abstract_require_isolated_window_queue_seed(mut MSG* output);
         fn __abstract_observe_isolated_window_queue_seed(mut MSG* output, BOOL status);
+        fn __abstract_require_window_creation(LPCWSTR identifier, LPCWSTR title, HINSTANCE instance, mut void* parameter);
+        fn __abstract_observe_window_creation(HWND window);
     }
+    // The checked description and terminated class name are read-only input;
+    // the provider retains only the checked WndProc address and native class
+    // identity, not the Cinnabar description or name storage.
     // Win32 retains the exact WndProc function address on successful native
     // registration. The ATOM is an opaque class identity, not memory. This
     // alone does not establish a safe callback invocation or window state.
@@ -74,7 +79,19 @@ namespace win32 {
         __abstract_observe_window_class_release(status);
         return status;
     }
-    export extern "system" fn CreateWindowExW(ExtendedWindowStyle exStyle, LPCWSTR className, LPCWSTR title, WindowStyle style, i32 x, i32 y, i32 width, i32 height, HWND parent, HMENU menu, HINSTANCE instance, mut void* parameter) -> HWND;
+    // The checked title is read-only and the exact lpParam is retained as an
+    // opaque creation token. Source accesses to that owner are verified by
+    // the real callback replay under its scoped loan; this provider does
+    // not grant arbitrary native mutation of Cinnabar owner storage.
+    // Contextual first creation callback replay. The current proof model
+    // deliberately rejects the full native invocation until subsequent and
+    // failed-creation dispatch effects have a recurring checked invariant.
+    export extern "system" abstract fn CreateWindowExW(ExtendedWindowStyle exStyle, LPCWSTR className, LPCWSTR title, WindowStyle style, i32 x, i32 y, i32 width, i32 height, HWND parent, HMENU menu, HINSTANCE instance, mut void* parameter) -> HWND {
+        __abstract_require_window_creation(className, title, instance, parameter);
+        HWND window = CreateWindowExW(exStyle, className, title, style, x, y, width, height, parent, menu, instance, parameter);
+        __abstract_observe_window_creation(window);
+        return window;
+    }
     export extern "system" fn CreateWindowExA(ExtendedWindowStyle exStyle, char* className, char* title, WindowStyle style, i32 x, i32 y, i32 width, i32 height, HWND parent, HMENU menu, HINSTANCE instance, mut void* parameter) -> HWND;
     export extern "system" fn PeekMessageA(mut MSG* message, HWND window, UINT minimum, UINT maximum, u32 remove) -> BOOL;
     export extern "system" fn DispatchMessageA(MSG* message) -> discard LRESULT;
@@ -101,10 +118,20 @@ namespace win32 {
     export extern "system" fn SetPropW(HWND window, LPCWSTR name, HANDLE value) -> BOOL;
     export extern "system" fn GetPropW(HWND window, LPCWSTR name) -> HANDLE;
     export extern "system" fn RemovePropW(HWND window, LPCWSTR name) -> HANDLE;
-    export extern "system" fn SetWindowPos(HWND window, HWND after, i32 x, i32 y, i32 width, i32 height, u32 flags) -> BOOL;
+    // Position changes can synchronously deliver window messages; the native
+    // caller must establish the same-window recursive callback relation.
+    export extern "system" abstract fn SetWindowPos(HWND window, HWND after, i32 x, i32 y, i32 width, i32 height, u32 flags) -> BOOL {
+        return SetWindowPos(window, after, x, y, width, height, flags);
+    }
     export extern "system" fn ShowWindow(HWND window, ShowCommand command) -> discard BOOL;
     export extern "system" fn DestroyWindow(HWND window) -> BOOL;
-    export extern "system" fn DefWindowProcW(HWND window, WindowMessage message, WPARAM wParam, LPARAM lParam) -> LRESULT;
+    // Default processing can synchronously re-enter the retained WndProc
+    // and may destroy the native window. Forward the actual delivered
+    // message; a recursive source-state invariant is required, not a pure
+    // scalar observation or a promise to preserve callback-owned state.
+    export extern "system" abstract fn DefWindowProcW(HWND window, WindowMessage message, WPARAM wParam, LPARAM lParam) -> LRESULT {
+        return DefWindowProcW(window, message, wParam, lParam);
+    }
     export extern "system" fn GetMessageW(mut MSG* message, HWND window, UINT minimum, UINT maximum) -> BOOL;
     export extern "system" fn TranslateMessage(MSG* message) -> discard BOOL;
     export extern "system" fn DispatchMessageW(MSG* message) -> discard LRESULT;
