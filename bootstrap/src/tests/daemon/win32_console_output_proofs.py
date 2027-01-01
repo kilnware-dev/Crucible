@@ -104,7 +104,7 @@ with tempfile.TemporaryDirectory(prefix='win32-console-output-') as name:
 # Same spelling and system ABI are not a native Windows guarantee on Linux.
 with tempfile.TemporaryDirectory(prefix="scoped-io-wrong-target-") as name:
  root=Path(name)
- (root/"cinnabar.yaml").write_text(manifest.replace("x86_64-pc-windows-msvc","x86_64-unknown-linux-gnu").replace("std::platform::Windows","std::platform::Linux"))
+ (root/"cinnabar.yaml").write_text(manifest.replace("x86_64-pc-windows-msvc","x86_64-unknown-linux-gnu").replace("std::platform::Windows","std::platform::Linux").replace("type: executable","type: object"))
  (root/"main.cb").write_text('''extern "intrinsic" fn abstract_require_scoped_synchronous_io();
 extern "system" abstract fn GetConsoleMode(mut void* handle, mut u32* mode) -> i32 {
     abstract_require_scoped_synchronous_io();
