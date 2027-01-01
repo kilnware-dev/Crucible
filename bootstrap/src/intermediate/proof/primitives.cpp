@@ -2696,17 +2696,78 @@ std::vector<Outcome> Engine::primitive_call(const Function& fn, State state, con
                 return single_outcome({std::move(state),observed});
             }
             if (operation==Atomic::AtomicCompareExchange) {
-                // A strong compare-exchange returns the old value whether
-                // or not it writes. Unknown equality has two outcomes, not
-                // an unconditional write or a fabricated successful result.
-                const auto equal=compare(state,K::punc_equalequal,observed,args.at(1));
-                std::vector<Outcome> outcomes;
-                if (!equal || *equal) {
-                    auto success=state;
-                    store(success,pointer,args.at(2),type,span,AccessMode::Atomic);
-                    outcomes.push_back({std::move(success),args.at(1)});
+                // The native strong CAS has one linearization observation.
+                // It writes desired iff that old value equals expected; in
+                // either outcome it returns that same observed old value.
+                // Refine only immutable integer symbols from this operation,
+                // never a later competing load or another thread's storage.
+                const auto& expected=args.at(1);
+                const auto equal=compare(state,K::punc_equalequal,observed,expected);
+                const auto success_effect=[&](State& branch) {
+                    store(branch,pointer,args.at(2),type,span,AccessMode::Atomic);
+                    branch.effects.push_back("strong atomic compare-exchange: matched observed old value and wrote desired");
+                };
+                const auto failure_effect=[](State& branch) {
+                    branch.effects.push_back("strong atomic compare-exchange: observed old value did not match; no store by this operation");
+                };
+                if (equal) {
+                    if (*equal) success_effect(state);else failure_effect(state);
+                    return single_outcome({std::move(state),observed});
                 }
-                if (!equal || !*equal) outcomes.push_back({std::move(state),observed});
+                std::vector<Outcome> outcomes;
+                const auto kind=builtin(type);
+                const auto pointer_size=program.target_layout.pointer_size;
+                const bool relational=!observed.type.pointer_depth && !expected.type.pointer_depth &&
+                    same_object_type(observed.type,expected.type) && integer_width(kind,pointer_size) &&
+                    observed.symbol && expected.symbol && state.symbols.contains(observed.symbol) &&
+                    state.symbols.contains(expected.symbol);
+                if (!relational) {
+                    // No symbolic equality proof is available for this value
+                    // representation. Retain the conservative old outcomes.
+                    auto success=state;
+                    success_effect(success);
+                    outcomes.push_back({std::move(success),expected});
+                    failure_effect(state);
+                    outcomes.push_back({std::move(state),observed});
+                    return outcomes;
+                }
+                const auto require_relation=[&](State& branch,K relation) {
+                    Value predicate;predicate.type=Type{program.find_builtin(K::kw_bool)->id};
+                    predicate.range={0,1};
+                    predicate.condition=Value::Condition{relation,observed.symbol,expected.symbol};
+                    predicate=branch.remember(std::move(predicate));
+                    return assume(branch,predicate,true,span);
+                };
+                auto matched=state;
+                if (require_relation(matched,K::punc_equalequal)) {
+                    success_effect(matched);
+                    outcomes.push_back({std::move(matched),observed});
+                }
+                // An exact operand's exclusion can use the existing bounded
+                // integer disjunction without creating another path. A pair
+                // of genuinely symbolic integers (or wide representation)
+                // has no pair-disequality domain; its two strict orderings
+                // are the disjoint, exhaustive failure alternatives.
+                const auto old_range=state.interval(observed),expected_range=state.interval(expected);
+                if (!wide_integer(kind,pointer_size) && old_range.bounded() && expected_range.bounded() &&
+                    (old_range.exact()!=expected_range.exact())) {
+                    const auto variable=old_range.exact()?expected.symbol:observed.symbol;
+                    const auto constant=old_range.exact()?old_range.low:expected_range.low;
+                    if (state.exclude_disjunctive_value(variable,constant)) {
+                        failure_effect(state);
+                        outcomes.push_back({std::move(state),observed});
+                    }
+                } else {
+                    auto less=state;
+                    if (require_relation(less,K::punc_lchevron)) {
+                        failure_effect(less);
+                        outcomes.push_back({std::move(less),observed});
+                    }
+                    if (require_relation(state,K::punc_rchevron)) {
+                        failure_effect(state);
+                        outcomes.push_back({std::move(state),observed});
+                    }
+                }
                 return outcomes;
             }
             // LLVM atomic integer RMW arithmetic wraps at its actual bit
