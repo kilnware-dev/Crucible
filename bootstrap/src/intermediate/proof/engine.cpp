@@ -2870,11 +2870,19 @@ std::vector<Outcome> Engine::apply_linear_summary(const Function& fn,const Linea
 // from actual surviving data/obligations through every fresh symbol/region.
 // This removes only unreachable proof history, never reuses IDs, merges two
 // states, changes a retained interval, or invents a source call summary.
-void Engine::project_closed_call(Outcome& outcome,Id first_fresh,const std::vector<Value>& args) {
+void Engine::project_closed_call(Outcome& outcome,Id first_fresh,const std::vector<Value>& args,bool startup_root) {
     auto& state=outcome.state();
+    // Only the explicit generated startup-to-CRT-entry transition has no
+    // suspended caller frame or unfinished initializer. The ordinary call
+    // boundary keeps all pre-entry identities exactly as before.
+    if (startup_root && (first_fresh!=1 || !call_stack.empty() || !active_invocations.empty())) return;
+    const bool startup_trace=startup_root && std::getenv("CRUCIBLE_STARTUP_ROOT_PROJECTION_TRACE");
+    const bool startup_disabled=startup_root && (std::getenv("CRUCIBLE_DISABLE_STARTUP_ROOT_PROJECTION") ||
+        std::getenv("CRUCIBLE_DISABLE_CLOSED_FRAME_PROJECTION"));
+    if (startup_disabled && !startup_trace) return;
     if (projection_ambiguous_observer && std::getenv("CRUCIBLE_PROOF_FRAME_PROJECTION_TRACE"))
         std::fprintf(stderr,"PROOF_FRAME_PROJECTION hold ambiguous-native-observer\n");
-    if (projection_ambiguous_observer || outcome.terminated || outcome.abstract_helper_context || !state.running_program || state.infer_requirements ||
+    if ((!startup_root && projection_ambiguous_observer) || outcome.terminated || outcome.abstract_helper_context || !state.running_program || state.infer_requirements ||
         state.independent_library_globals || state.infer_independent_object_end || state.normal_termination ||
         !state.loop_read_bounds.empty() || !state.inferred_byte_effects.empty() || !state.inferred_independent_object_ends.empty() ||
         state.has_children() || state.child_first_id || state.child_context || state.current_thread_identity || state.child_entry ||
@@ -2890,7 +2898,27 @@ void Engine::project_closed_call(Outcome& outcome,Id first_fresh,const std::vect
     // indirect publication container after its first observation. Even if
     // its source-level cell was cleared or ended, retain this call's history.
     // Earlier live mutable containers are checked at actual call entry.
-    if (projection_mutable_exposures.lower_bound(first_fresh)!=projection_mutable_exposures.end()) {
+    // A source-global store is conservatively tracked as native publication
+    // by the existing proof domain. At this *root boundary only*, distinguish
+    // its exact existing receipt from an actual foreign-held mutable slot.
+    // Every exposed region remains a non-retireable root, including dead
+    // allocations; do not clear a semantic exposure or infer nonretention.
+    const bool closed_startup_publications=startup_root && native_borrows_available && native_abort_isolation_available &&
+        !state.native_unknown_global_observer && !state.native_abort_observer &&
+        std::none_of(program.functions.begin(),program.functions.end(),[](const auto& function) {
+            return !function.external && function.exported && (function.native_extern || !function.function_abi.empty());
+        }) && std::all_of(projection_mutable_exposures.begin(),projection_mutable_exposures.end(),[&](Id id) {
+            const auto found=state.regions.find(id);
+            if (found==state.regions.end()) return false;
+            const auto& region=found->second;
+            const auto root=state.regions.find(region.native_global_publication);
+            return region.native_exposed && !region.native_global_publication_blocked &&
+                root!=state.regions.end() && internal_source_global(state,root->first) &&
+                !root->second.native_exposed && !root->second.native_global_publication_blocked;
+        });
+    const bool publication_blocked=projection_ambiguous_observer ||
+        (!closed_startup_publications && projection_mutable_exposures.lower_bound(first_fresh)!=projection_mutable_exposures.end());
+    if (publication_blocked && !startup_trace) {
         if (std::getenv("CRUCIBLE_PROOF_FRAME_PROJECTION_TRACE"))
             std::fprintf(stderr,"PROOF_FRAME_PROJECTION hold newly-exposed-mutable-container\n");
         return;
@@ -2978,6 +3006,10 @@ void Engine::project_closed_call(Outcome& outcome,Id first_fresh,const std::vect
     for (const auto& [slot,id]:state.global_slots) mark(id);
     for (const auto& [id,index]:state.parameter_symbols) mark(id);
     for (auto id:state.parameter_member_symbols) mark(id);
+    if (startup_root) {
+        for (const auto& [id,ranges]:state.integer_disjunctions) mark(id);
+        for (const auto& [id,relation]:state.unary_scalar_relations) {mark(id);mark(relation.input);}
+    }
     // Do not lose existing expression reuse evidence. Its bounded cache
     // encodes [kind,op,left-is-symbol,left,right-is-symbol,right].
     for (const auto& [key,id]:state.integer_expression_values) {
@@ -3005,6 +3037,28 @@ void Engine::project_closed_call(Outcome& outcome,Id first_fresh,const std::vect
         if (const auto found=related.find(id);found!=related.end()) for (auto peer:found->second) mark(peer);
     }
     const auto prior_regions=state.regions.size(),prior_symbols=state.symbols.size();
+    if (startup_trace) {
+        usize live=0,dead=0,kept_dead=0,kept_regions=0,kept_symbols=0;
+        for (const auto& [id,region]:state.regions) {
+            live+=region.alive==Liveness::Live;dead+=region.alive==Liveness::Dead;
+            kept_regions+=marked(id);kept_dead+=marked(id) && region.alive==Liveness::Dead;
+        }
+        for (const auto& [id,value]:state.symbols) kept_symbols+=marked(id);
+        if (std::getenv("CRUCIBLE_EXPOSURE_ORIGIN_TRACE")) for (auto id:projection_mutable_exposures) {
+            const auto found=state.regions.find(id);
+            if (found==state.regions.end()) continue;
+            const auto& region=found->second;const auto root=state.regions.find(region.native_global_publication);
+            std::fprintf(stderr,"STARTUP_PUBLICATION_WITNESS id=%llu published_root=%llu source=%d exposed=%d blocked=%d root_exposed=%d root_blocked=%d unknown=%d abort_observer=%d\n",
+                static_cast<unsigned long long>(id),static_cast<unsigned long long>(region.native_global_publication),
+                root!=state.regions.end() && internal_source_global(state,root->first),region.native_exposed,region.native_global_publication_blocked,
+                root!=state.regions.end() && root->second.native_exposed,root!=state.regions.end() && root->second.native_global_publication_blocked,
+                state.native_unknown_global_observer,state.native_abort_observer);
+        }
+        std::fprintf(stderr,"STARTUP_ROOT_PROJECTION regions=%zu live=%zu dead=%zu retained=%zu retained_dead=%zu symbols=%zu retained_symbols=%zu exposed=%zu mutable_exposed=%zu ambiguous=%d blocked=%d disabled=%d\n",
+            prior_regions,live,dead,kept_regions,kept_dead,prior_symbols,kept_symbols,
+            projection_exposed_regions.size(),projection_mutable_exposures.size(),projection_ambiguous_observer,publication_blocked,startup_disabled);
+    }
+    if (publication_blocked || startup_disabled) return;
     const auto prune=[&](auto& entries) {
         for (auto at=entries.lower_bound(first_fresh);at!=entries.end();) {
             if (!marked(at->first)) at=entries.erase(at);else ++at;
@@ -7803,6 +7857,17 @@ std::vector<Outcome> Engine::run_program(const Function& entry,State state,const
     std::vector<Outcome> pending;
     for (auto& start:starts) {
         if (start.terminated) {pending.push_back(std::move(start));continue;}
+        if (!program.startup_functions.empty() && entry.id!=test_entry &&
+            call_stack.empty() && active_invocations.empty() && args.size()==2 && args[0].symbol &&
+            args[1].address.kind==AddressKind::Region && !args[1].address.sum_member && !args[1].address.offset_symbol &&
+            args[1].address.offset.exact() && args[1].address.offset.low==0) {
+            // Hosted entry argument storage is installed by the actual
+            // executable CRT contract, never a similarly named source fn.
+            const auto argv=start.state().regions.find(args[1].address.region);
+            if (argv!=start.state().regions.end() && argv->second.alive==Liveness::Live &&
+                !argv->second.native_entry_argv_invalidated && argv->second.native_entry_argv_count==args[0].symbol)
+                project_closed_call(start,1,args,true);
+        }
         guard_native_stack(entry.span);
         auto outcomes=invoke(entry,std::move(start.state()),args,0,entry.span);
         pending.insert(pending.end(),std::make_move_iterator(outcomes.begin()),std::make_move_iterator(outcomes.end()));
