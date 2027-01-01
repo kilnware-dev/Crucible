@@ -156,12 +156,20 @@ print('published_stale_resource_alias','PASS',flush=True)
 
 # A function called main with the same spelling/signature in an object
 # target has no executable CRT entry transition and is not collected here.
-with tempfile.TemporaryDirectory(prefix='startup-nonhosted-') as name:
-    root=Path(name); (root/'cinnabar.yaml').write_text(manifest.replace('type: executable','type: object'))
-    (root/'main.cb').write_text('fn initialize()->i32 { i32 value=7; return value; } const i32 stored=initialize(); export fn main(i32 argc,char** argv)->i32 { return 0; }')
-    env=os.environ.copy(); env['CRUCIBLE_STARTUP_ROOT_PROJECTION_TRACE']='1'
-    result=subprocess.run([compiler,'--batch','check','cinnabar.yaml','app'],cwd=root,env=env,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,timeout=30)
-    assert result.returncode==0 and 'STARTUP_ROOT_PROJECTION regions=' not in result.stdout,result.stdout
+for has_startup in (False,True):
+    for disabled in (False,True):
+        with tempfile.TemporaryDirectory(prefix='startup-nonhosted-') as name:
+            root=Path(name); (root/'cinnabar.yaml').write_text(manifest.replace('type: executable','type: object'))
+            initializer='fn initialize()->i32 { i32 value=7; return value; } const i32 stored=initialize(); ' if has_startup else ''
+            (root/'main.cb').write_text(initializer+'export fn main(i32 argc,char** argv)->i32 { return 0; }')
+            env=os.environ.copy(); env['CRUCIBLE_STARTUP_ROOT_PROJECTION_TRACE']='1'; env.pop('CRUCIBLE_DISABLE_STARTUP_ROOT_PROJECTION',None)
+            if disabled: env['CRUCIBLE_DISABLE_STARTUP_ROOT_PROJECTION']='1'
+            result=subprocess.run([compiler,'--batch','check','cinnabar.yaml','app'],cwd=root,env=env,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,timeout=30)
+            assert 'STARTUP_ROOT_PROJECTION regions=' not in result.stdout,result.stdout
+            # Existing object initializers lack a checked executable startup
+            # context. The new collector must not make that rejected case pass.
+            if has_startup: assert result.returncode!=0 and 'global access requires a checked program initialization context' in result.stdout,result.stdout
+            else: assert result.returncode==0,result.stdout
 print('nonhosted_main_has_no_root_projection','PASS',flush=True)
 
 # Preserve a checked latent scalar relation whose two immutable endpoints
