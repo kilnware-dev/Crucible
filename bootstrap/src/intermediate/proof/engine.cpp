@@ -494,6 +494,125 @@ void Engine::leave_frame(State& state, Id frame, Id caller, const Value& result,
         reown(reown,id);
         state.effects.push_back("transfer failure payload ownership");
     }
+    // A caller-owned object may reach an allocation through another allocation
+    // created in this very call (e.g. an arena's pointer-vector backing).
+    // Establish the exact rooted graph before retiring any stack or checking
+    // debts: the inner allocation can have a smaller region ID than its owner.
+    // This transports destruction responsibility, never a new lifetime or an
+    // exclusive native capability. The original direct transfer rules below
+    // are unchanged; this extra slice recognizes only concrete pointer slots.
+    std::set<Id> rooted_resource_transfers;
+    if (!terminated && caller && !state.has_children() && !state.child_first_id &&
+        std::any_of(state.regions.begin(),state.regions.end(),[&](const auto& entry) {
+            const auto& region=entry.second;
+            return region.kind==RegionKind::Resource && region.owner_frame==frame && region.alive==Liveness::Live;
+        })) {
+        const auto live_storage=[](const Region& region) {
+            return region.alive==Liveness::Live && region.nullness==Nullness::NonNull &&
+                !region.storage_ended && !region.discarded_range && !region.foreign_consumed &&
+                !region.retired_typed_prefix && !region.initialization_forgotten &&
+                !region.native_exposed && !region.native_global_publication_blocked &&
+                !region.native_opaque && region.readable && region.possible_releases.empty();
+        };
+        // A genuine still-live stack object, not one of the exiting call's
+        // temporaries or a class overlay in unproved backing storage.
+        const auto surviving_stack=[&](Id id) {
+            std::set<Id> visited;
+            while (visited.insert(id).second) {
+                const auto found=state.regions.find(id);
+                if (found==state.regions.end()) return false;
+                const auto& region=found->second;
+                if (region.kind!=RegionKind::Stack || !live_storage(region) ||
+                    !region.owner_frame || region.owner_frame==frame || region.backing ||
+                    region.placement_object || region.occupant) return false;
+                if (!region.parent)
+                    return region.storage_frame && region.storage_frame!=frame;
+                const auto parent=state.regions.find(region.parent);
+                if (parent==state.regions.end() ||
+                    std::none_of(parent->second.fields.begin(),parent->second.fields.end(),
+                        [&](const auto& member) { return member.second==id; })) return false;
+                id=region.parent;
+            }
+            return false;
+        };
+        std::set<Id> reachable;
+        std::vector<Id> pending;
+        const auto base_edge=[&](const Value& value) {
+            const auto& address=value.address;
+            if (!value.type.pointer_depth || value.type.reference_access ||
+                address.kind!=AddressKind::Region || address.offset_symbol ||
+                !address.offset.exact() || address.offset.low!=0 || address.sum_member ||
+                address.scalar_lifetime || address.prefix_origin) return;
+            const auto found=state.regions.find(address.region);
+            if (found==state.regions.end()) return;
+            const auto& target=found->second;
+            // An exact raw base of a real live memory allocation, not an
+            // object/element designation, inferred handle or retired storage.
+            // Retention/exposure flags on this liability are left intact; a
+            // transfer of the debt does not authorize access or release.
+            if (target.kind!=RegionKind::Resource || target.alive!=Liveness::Live ||
+                target.nullness!=Nullness::NonNull || target.all_ones_address.value_or(false) ||
+                target.parent || target.backing || target.placement_object || target.occupant ||
+                target.storage_ended || target.discarded_range || target.foreign_consumed ||
+                target.retired_typed_prefix || target.native_opaque || !target.owner_frame ||
+                !target.possible_releases.empty() || !target.family.starts_with("abstract memory ")) return;
+            if (!reachable.insert(address.region).second) return;
+            if (target.owner_frame==frame) rooted_resource_transfers.insert(address.region);
+            // Only a cell in a proved, unexposed container can carry another
+            // exact edge. An exposed target can retain its original debt and
+            // flags, but its contents grant no graph-reachability evidence.
+            if (live_storage(target)) pending.push_back(address.region);
+        };
+        const auto exact_pointer_cell=[&](const Cell& cell) {
+            return cell.type.pointer_depth && !cell.type.reference_access &&
+                cell.value.type.pointer_depth && !cell.value.type.reference_access &&
+                same_object_type(cell.type,cell.value.type);
+        };
+        // Seed the graph with surviving physical stack slots. A materialized
+        // pointer member has one exact initialized cell at offset zero.
+        for (const auto& [id,region]:state.regions) {
+            if (region.kind!=RegionKind::Stack || !region.cells.contains(0) ||
+                !exact_pointer_cell(region.cells.at(0)) ||
+                !same_object_type(region.object_type,region.cells.at(0).type) ||
+                !surviving_stack(id)) continue;
+            const auto width=size(region.cells.at(0).type);
+            const Address slot{AddressKind::Region,id,{0,0}};
+            if (width && *width>0 && covered(state,region,slot,*width))
+                base_edge(region.cells.at(0).value);
+        }
+        // The returned value already carries any exact base identity it
+        // transports. Follow only its actual immutable value constituents.
+        const auto returned_bases=[&](auto&& self,const Value& value)->void {
+            base_edge(value);
+            if (value.payload) self(self,*value.payload);
+            if (value.record_elements) for (const auto& [slot,member]:*value.record_elements) self(self,member);
+            if (value.array_elements) for (const auto& [slot,member]:*value.array_elements) self(self,member);
+        };
+        returned_bases(returned_bases,*transferred);
+        // Reach a fixed point over exact initialized pointer cells in actual
+        // live backing objects. Unknown aliases, symbolic slots and stale
+        // cells never become edges. Unrooted cycles have no starting witness.
+        for (usize index=0;index<pending.size();++index) {
+            const auto id=pending[index];
+            const auto& region=state.regions.at(id);
+            if (!live_storage(region)) continue;
+            for (const auto& [offset,cell]:region.cells) {
+                if (offset<0 || !exact_pointer_cell(cell)) continue;
+                const auto width=size(cell.type);
+                const Address slot{AddressKind::Region,id,{offset,offset}};
+                if (!width || *width<=0 || !covered(state,region,slot,*width)) continue;
+                const auto object=region.objects.find(offset);
+                const bool exact_object=object!=region.objects.end() &&
+                    same_object_type(object->second,cell.type) &&
+                    region.scalar_lifetimes.contains(offset) && !region.ended_objects.contains(offset);
+                const bool initialized_prefix=region.typed_prefix &&
+                    same_object_type(region.typed_prefix->type,cell.type) &&
+                    offset%*width==0 && typed_prefix_covers(state,region,slot,*width) &&
+                    typed_prefix_initialized(state,region,slot,*width);
+                if (exact_object || initialized_prefix) base_edge(cell.value);
+            }
+        }
+    }
     for (auto& [id, region] : state.regions) {
         if (region.owner_frame != frame) continue;
         if (region.kind == RegionKind::Stack) {
@@ -503,7 +622,7 @@ void Engine::leave_frame(State& state, Id frame, Id caller, const Value& result,
             end_stack(state,id,span);
         } else if ((region.kind==RegionKind::External || (region.kind==RegionKind::Resource && region.alive==Liveness::Live)) && !terminated) {
             const auto denotes_base=[&](const Value& value) {
-                return value.address.kind==AddressKind::Region && value.address.region==id &&
+                return !value.type.reference_access && value.address.kind==AddressKind::Region && value.address.region==id &&
                     value.address.offset.exact() && value.address.offset.low==0 && !value.address.offset_symbol;
             };
             // A live pointer stored in an enclosing object's field transports
@@ -518,7 +637,7 @@ void Engine::leave_frame(State& state, Id frame, Id caller, const Value& result,
                     if (self(self,element)) return true;
                 return false;
             };
-            bool transfer=returned_region(returned_region,*transferred);
+            bool transfer=returned_region(returned_region,*transferred) || rooted_resource_transfers.contains(id);
             bool global_transfer=false;
             for (const auto& [other_id,other]:state.regions) {
                 if (other.alive!=Liveness::Live) continue;
@@ -531,7 +650,7 @@ void Engine::leave_frame(State& state, Id frame, Id caller, const Value& result,
                     other.parameter && !other.read_only && !other.discarded_range && !other.foreign_consumed;
                 const bool output_payload=returned_failure_regions.contains(other_id);
                 if (!output_payload && !global && !incoming && (!caller || other.kind!=RegionKind::Stack || other.owner_frame==frame)) continue;
-                for (const auto& [offset,cell]:other.cells) if (output_payload?returned_region(returned_region,cell.value):denotes_base(cell.value)) {
+                for (const auto& [offset,cell]:other.cells) if (!cell.type.reference_access && (output_payload?returned_region(returned_region,cell.value):denotes_base(cell.value))) {
                     transfer=true;
                     global_transfer|=global;
                 }
@@ -6568,6 +6687,14 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                         fail(span,"ordinary destruction would destroy an unoccupied member; reconstruct or abandon the enclosing object");
                     if (child.declared_bytes || child.has_objects())
                         undestroyed(span,state,member.address.region,"member destruction leaves independently constructed objects alive");
+                    if (!cls->array_element.class_type && event.member_index<cls->fields.size()) {
+                        const auto field_type=cls->fields[event.member_index].type;
+                        if (field_type.reference_access) {
+                            const auto binding=load(state,member,field_type,span);
+                            if (binding.type!=field_type || binding.address.kind!=AddressKind::Region || !state.regions.contains(binding.address.region))
+                                fail(span,"reference member destruction requires its initialized binding slot");
+                        }
+                    }
                     const auto remember_end=[&](auto&& self,Id ended)->void {
                         auto& target=state.regions.at(ended);target.explicit_end_origin=span;
                         for (const auto& [slot,nested]:target.fields) self(self,nested);

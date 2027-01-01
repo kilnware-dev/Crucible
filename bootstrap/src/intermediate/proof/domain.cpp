@@ -97,7 +97,16 @@ bool Engine::record(Type type) const {
             (!cls->declaration.index && !cls->lambda_closure && !cls->initializer_list_element.class_type) || cls->array_element.class_type ||
             !cls->virtual_slots.empty() || cls->builtin_type!=K::none || !visiting.insert(t.class_type.index()).second) return false;
         const bool ok=std::all_of(cls->fields.begin(),cls->fields.end(),
-            [&](const auto& field){return !field.type.reference_access && (cls->lambda_closure ? scalar(field.type) : self(self,field.type));});
+            [&](const auto& field){
+                // A source reference member is a non-owning pointer-sized
+                // slot, not a recursively embedded referent. Keep generated
+                // captures, consuming references and deeper reference forms
+                // outside this initial semantic record slice.
+                if (field.type.reference_access)
+                    return cls->declaration.index && !cls->lambda_closure && !cls->initializer_list_element.class_type &&
+                        !field.base && field.type.pointer_depth==1 && field.type.reference_access<=2;
+                return cls->lambda_closure ? scalar(field.type) : self(self,field.type);
+            });
         visiting.erase(t.class_type.index());
         return ok;
     };
@@ -1688,6 +1697,20 @@ void Engine::store(State& state, const Value& pointer, const Value& value, Type 
     if (type.pointer_depth && !compatible_scalar_object(value.type,type,false))
         fail(span,"pointer store value lacks the declared nested mutability");
     auto& region = state.regions.at(pointer.address.region);
+    std::optional<Value> reference_binding;
+    if (region.parent && region.object_type.reference_access) {
+        // Only the exact declared slot may receive its reference binding.
+        // Verify the actual incoming designation just as a reference argument
+        // is checked; the parent owns the slot, never the referent.
+        if (type!=region.object_type || value.type!=type || type.pointer_depth!=1 || type.reference_access>2 ||
+            pointer.address.sum_member || pointer.address.offset_symbol || !pointer.address.offset.exact() ||
+            pointer.address.offset.low!=0 || value.address.kind!=AddressKind::Region)
+            fail(span,"reference member store requires its exact non-owning reference binding");
+        auto referent=type;referent.remove_pointers();referent.reference_access=0;
+        access(state,value,referent,type.reference_access==2,span,AccessMode::Binding);
+        reference_binding=bind_scalar_lifetime(state,value,referent);
+    }
+    const Value& stored_value=reference_binding?*reference_binding:value;
     // Symbolic parameters may alias. An unknown write invalidates knowledge
     // of all other parameter cells, even when the names differ.
     if (region.kind == RegionKind::Parameter)
@@ -1707,9 +1730,9 @@ void Engine::store(State& state, const Value& pointer, const Value& value, Type 
         }
     } else region.cells.clear();
     if (pointer.address.offset_symbol)
-        region.symbolic_cells.insert_or_assign(pointer.address.offset_symbol, Cell{type,value});
+        region.symbolic_cells.insert_or_assign(pointer.address.offset_symbol, Cell{type,stored_value});
     else if (pointer.address.offset.exact())
-        region.cells.insert_or_assign(pointer.address.offset.low, Cell{type, value});
+        region.cells.insert_or_assign(pointer.address.offset.low, Cell{type, stored_value});
     if (compact_before && region.initialized_all && compact_integral_array_storage(state,region) &&
         region.cells.size()==1 && region.symbolic_cells.empty()) {
         const auto offset=pointer.address.offset.low;
