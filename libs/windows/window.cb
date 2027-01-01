@@ -48,14 +48,56 @@ namespace win32 {
     export extern "system" fn RegisterClassA(WNDCLASSA* windowClass) -> ATOM;
     export extern "system" fn UnregisterClassA(char* name, HINSTANCE instance) -> BOOL;
     export extern "system" fn DefWindowProcA(HWND window, WindowMessage message, WPARAM wParam, LPARAM lParam) -> LRESULT;
-    export extern "system" fn RegisterClassW(WNDCLASSW* windowClass) -> ATOM;
-    export extern "system" fn UnregisterClassW(LPCWSTR name, HINSTANCE instance) -> BOOL;
+    extern "intrinsic" {
+        fn __abstract_require_window_class_registration(WNDCLASSW* description);
+        fn __abstract_observe_window_class_registration(ATOM token);
+        fn __abstract_require_window_class_use(LPCWSTR identifier, HINSTANCE instance);
+        fn __abstract_observe_window_class_release(BOOL status);
+        fn __abstract_require_isolated_window_queue_seed(mut MSG* output);
+        fn __abstract_observe_isolated_window_queue_seed(mut MSG* output, BOOL status);
+    }
+    // Win32 retains the exact WndProc function address on successful native
+    // registration. The ATOM is an opaque class identity, not memory. This
+    // alone does not establish a safe callback invocation or window state.
+    export extern "system" abstract fn RegisterClassW(WNDCLASSW* windowClass) -> ATOM {
+        __abstract_require_window_class_registration(windowClass);
+        ATOM token = RegisterClassW(windowClass);
+        __abstract_observe_window_class_registration(token);
+        return token;
+    }
+    // This modeled form uses the actual registered class atom encoded in a
+    // WCHAR* argument, not a dereferenceable class-name address. Failed
+    // unregistration leaves the callback association live.
+    export extern "system" abstract fn UnregisterClassW(LPCWSTR name, HINSTANCE instance) -> BOOL {
+        __abstract_require_window_class_use(name, instance);
+        BOOL status = UnregisterClassW(name, instance);
+        __abstract_observe_window_class_release(status);
+        return status;
+    }
     export extern "system" fn CreateWindowExW(ExtendedWindowStyle exStyle, LPCWSTR className, LPCWSTR title, WindowStyle style, i32 x, i32 y, i32 width, i32 height, HWND parent, HMENU menu, HINSTANCE instance, mut void* parameter) -> HWND;
     export extern "system" fn CreateWindowExA(ExtendedWindowStyle exStyle, char* className, char* title, WindowStyle style, i32 x, i32 y, i32 width, i32 height, HWND parent, HMENU menu, HINSTANCE instance, mut void* parameter) -> HWND;
     export extern "system" fn PeekMessageA(mut MSG* message, HWND window, UINT minimum, UINT maximum, u32 remove) -> BOOL;
     export extern "system" fn DispatchMessageA(MSG* message) -> discard LRESULT;
-    export extern "system" fn PeekMessageW(mut MSG* message, HWND window, UINT minimum, UINT maximum, u32 remove) -> BOOL;
-    export extern "system" fn IsWindow(HWND window) -> BOOL;
+    // Initial PM_NOREMOVE queue creation in a closed source context before
+    // any callback is registered or mutable Cinnabar storage can be reached
+    // by native code. PeekMessageW may run foreign hooks: only this isolated
+    // queue seed is modeled, and its MSG representation is not read back.
+    // Trusted foreign hooks must treat this MSG as scoped output: they
+    // must not retain its stack address or access other Cinnabar storage.
+    // This is a provider effect claim, not a guarantee that Windows never
+    // dispatches hooks during PeekMessageW.
+    export extern "system" abstract fn PeekMessageW(mut MSG* message, HWND window, UINT minimum, UINT maximum, u32 remove) -> BOOL {
+        __abstract_require_isolated_window_queue_seed(message);
+        BOOL status = PeekMessageW(message, window, minimum, maximum, remove);
+        __abstract_observe_isolated_window_queue_seed(message, status);
+        return status;
+    }
+    // A window can be destroyed or its handle reused after this query.
+    // The result is only the actual scalar observation; no persistent
+    // handle lifetime fact is established.
+    export extern "system" abstract fn IsWindow(HWND window) -> BOOL {
+        return IsWindow(window);
+    }
     export extern "system" fn SetPropW(HWND window, LPCWSTR name, HANDLE value) -> BOOL;
     export extern "system" fn GetPropW(HWND window, LPCWSTR name) -> HANDLE;
     export extern "system" fn RemovePropW(HWND window, LPCWSTR name) -> HANDLE;

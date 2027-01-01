@@ -77,7 +77,7 @@ inline std::vector<std::string> terminal_completions(std::string_view input,
     case Kind::profile: names(context.profiles); offer("list"); break;
     case Kind::platform: names(context.platforms); offer("list"); break;
     case Kind::copy: offer("diagnostics"); offer("log"); break;
-    case Kind::view: offer("workspace"); offer("log"); offer("help"); break;
+    case Kind::view: offer("workspace"); offer("help"); break;
     case Kind::command:
         for (const auto& command : shell_help) offer(command.command);
         offer("quit"); break;

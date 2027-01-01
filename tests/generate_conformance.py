@@ -31,11 +31,11 @@ def main():
     args = parser.parse_args()
     root = ROOT.parent
     records = []
-    for label, source, kind, expected, platforms, basis, source_paths, _ in load_suites(ROOT):
+    for label, source, kind, expected, platforms, basis, source_paths, _, state_proof in load_suites(ROOT):
         fixture = source.parent / 'libraries.json'
         custom = json.loads(fixture.read_text(encoding='utf-8')) if fixture.is_file() else {}
         records.append(dict(id=label, source=source.relative_to(root).as_posix(), kind=kind,
-                            expected=expected, platforms=platforms, basis=basis,
+                            expected=expected, platforms=platforms, basis=basis, state_proof=state_proof,
                             source_paths=[p.relative_to(root).as_posix() for p in source_paths],
                             linux_libraries=sorted(library_requirements(source, host_windows=False)),
                             windows_libraries=sorted(library_requirements(source, host_windows=True)),

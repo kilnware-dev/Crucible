@@ -45,7 +45,7 @@ with tempfile.TemporaryDirectory(prefix="crucible-native-rich-") as name:
     result = run_shell([str(exe)],cwd=root,input=commands,capture_output=True,text=True,timeout=30)
     assert result.returncode == 0 and result.stdout.count("Process exited with code 7\n") == 2, (result.stdout,result.stderr)
     for profile in ("debug","release"):
-        assert (root / ".build" / profile / "data.cbi").read_bytes().startswith(b"CINNABAR-CBI-7\n")
+        assert (root / ".build" / profile / "data.cbi").read_bytes().startswith(b"CINNABAR-CBI-8\n")
     print("PASS native rich CBI and profile isolation")
 
 # Compact CBI cannot encode pointer mutability. A mutable pointer in either
@@ -72,6 +72,51 @@ with tempfile.TemporaryDirectory(prefix="crucible-pointer-interface-") as name:
                            cwd=root, capture_output=True, timeout=30)
     assert rejected.returncode == 1 and b"readonly" in rejected.stdout, rejected
     print("PASS CBI preserves mutable and readonly pointer signatures")
+
+# Retained source semantics changed at schema 8. Build actual native bytes,
+# then consume only the external CBI/archive (no producer source target).
+# Restore the former schema's outer-mut spelling (same byte length) and
+# header. It must fail before retained source parsing, even though the
+# native archive remains the one for that spelling under the old rule.
+with tempfile.TemporaryDirectory(prefix="crucible-component-cbi-") as name:
+    import json
+    root = pathlib.Path(name)
+    producer = root / "producer"
+    consumer = root / "consumer"
+    producer.mkdir()
+    consumer.mkdir()
+    (producer / "library.cb").write_text(
+        'module pointers { export fn retarget(i32 mut** slot, i32* next) { *slot = next; } }')
+    write_legacy_manifest(producer / "cinnabar.yaml",
+        'version: "2026.12"\ndefault_target: pointers\ntargets:\n  pointers:\n    type: static\n    entry: library.cb\n')
+    built = run_process([str(exe), "--batch", "build", str(producer / "cinnabar.yaml"), "pointers"],
+                        cwd=producer, capture_output=True, timeout=30)
+    assert built.returncode == 0, built
+    libdir = producer / ".build/debug"
+    descriptor = libdir / "pointers.cbi"
+    current = descriptor.read_bytes()
+    assert current.startswith(b"CINNABAR-CBI-8\n") and b"i32 mut**" in current
+    assert (libdir / ("pointers.lib" if os.name == "nt" else "pointers.a")).is_file()
+    (consumer / "app.cb").write_text(
+        'include <pointers>; import <pointers>; fn main(i32 argc, char** argv) -> i32 { '
+        'i32 a=1; i32 b=2; i32* p=&a; retarget(&p,&b); return *p; }')
+    write_legacy_manifest(consumer / "cinnabar.yaml",
+        'version: "2026.12"\ndefault_target: app\ntargets:\n  app:\n    type: executable\n    entry: app.cb\n'
+        '    library-paths:\n      - ' + json.dumps(libdir.as_posix()) + '\n')
+    args = [str(exe), "--batch", "build", str(consumer / "cinnabar.yaml"), "app"]
+    fresh = run_process(args, cwd=consumer, capture_output=True, timeout=30)
+    assert fresh.returncode == 0, fresh
+    assert (consumer / ".build/debug" / ("app.exe" if os.name == "nt" else "app")).is_file()
+    obsolete_descriptor = current.replace(b"i32 mut**", b"mut i32**")
+    descriptor.write_bytes(obsolete_descriptor.replace(b"CINNABAR-CBI-8\n", b"CINNABAR-CBI-7\n", 1))
+    obsolete = run_process([str(exe), "--batch", "check", str(consumer / "cinnabar.yaml"), "app"],
+                           cwd=consumer, capture_output=True, timeout=30)
+    assert obsolete.returncode != 0 and b"incompatible Cinnabar interface schema; rebuild the library" in (
+        obsolete.stdout + obsolete.stderr), obsolete
+    descriptor.write_bytes(current)
+    restored = run_process(args, cwd=consumer, capture_output=True, timeout=30)
+    assert restored.returncode == 0, restored
+    print("PASS external native CBI component qualifiers and rejected obsolete retained source")
 
 with tempfile.TemporaryDirectory(prefix="crucible-native-c-") as name:
     root=pathlib.Path(name)
@@ -153,7 +198,7 @@ with tempfile.TemporaryDirectory(prefix="crucible-named-concept-") as name:
     write_legacy_manifest(root / "cinnabar.yaml", 'version: "2026.12"\ndefault_target: app\ntargets:\n  constraints:\n    type: library-interface\n    entry: library.cb\n  app:\n    entry: app.cb\n')
     result = run_shell([str(exe)], cwd=root, input="build constraints\nbuild app\nrun --inline app\nexit\n", capture_output=True, text=True, timeout=30)
     assert result.returncode == 0 and "Process exited with code 7\n" in result.stdout, (result.stdout, result.stderr)
-    assert (root / ".build/debug/constraints.cbi").read_bytes().startswith(b"CINNABAR-CBI-7\n")
+    assert (root / ".build/debug/constraints.cbi").read_bytes().startswith(b"CINNABAR-CBI-8\n")
     print("PASS exported named concept through CBI")
 
 # Explicit source namespaces and module imports survive rich CBI loading.
@@ -172,7 +217,7 @@ with tempfile.TemporaryDirectory(prefix="crucible-module-context-") as name:
     result = run_shell([str(exe)], cwd=root, input="build app\nrun --inline app\nexit\n",
                             capture_output=True, text=True, timeout=30)
     assert result.returncode == 0 and "Process exited with code 42\n" in result.stdout, (result.stdout, result.stderr)
-    assert (root / ".build/debug/data.cbi").read_bytes().startswith(b"CINNABAR-CBI-7\n")
+    assert (root / ".build/debug/data.cbi").read_bytes().startswith(b"CINNABAR-CBI-8\n")
     print("PASS explicit namespace through rich CBI")
 
 # One Windows DLL supports both normal CBI linking and explicit address lookup.

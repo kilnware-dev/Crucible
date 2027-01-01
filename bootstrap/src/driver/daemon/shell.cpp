@@ -714,7 +714,7 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
                 }
                 if (command == "view") {
                     if (!terminal.set_mode(target.empty() ? "workspace" : target))
-                        throw std::runtime_error("view requires the interactive terminal; choose workspace, log or help");
+                        throw std::runtime_error("view requires the interactive terminal; choose workspace or help");
                     continue;
                 }
                 if (command == "sync") { std::cout << "[crucible] synchronized\n"; continue; }

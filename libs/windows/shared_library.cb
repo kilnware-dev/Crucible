@@ -21,13 +21,47 @@ namespace win32 {
 
 
 
-    export extern "system" fn LoadLibraryA(char* name) -> HMODULE;
+    extern "intrinsic" {
+        fn abstract_require_module_isolation();
+        fn abstract_acquire_module_lease(HMODULE handle);
+        fn abstract_require_module_lease(HMODULE handle);
+        fn abstract_observe_module_release(HMODULE handle, BOOL status);
+        template<typename element_t>
+        fn abstract_read_terminated_elements(element_t* pointer);
+    }
+
+    // Dynamic DLL code is trusted to respect the native boundary. The
+    // loader may re-enter native code; the isolation claim prevents any
+    // escaped mutable Cinnabar state from being carried through that effect.
+    // Read-only path bytes are consumed synchronously, not retained.
+    export extern "system" abstract fn LoadLibraryA(char* name) -> HMODULE {
+        abstract_require_module_isolation();
+        abstract_read_terminated_elements<char>(name);
+        HMODULE handle = LoadLibraryA(name);
+        if (handle != nullptr) { abstract_acquire_module_lease(handle); }
+        return handle;
+    }
     export extern "system" fn LoadLibraryW(LPCWSTR name) -> HMODULE;
     export extern "system" fn LoadLibraryExA(char* name, HANDLE file, LoadLibraryFlags flags) -> HMODULE;
     export extern "system" fn LoadLibraryExW(LPCWSTR name, HANDLE file, LoadLibraryFlags flags) -> HMODULE;
-    export extern "system" fn FreeLibrary(HMODULE handle) -> BOOL;
+    export extern "system" abstract fn FreeLibrary(HMODULE handle) -> BOOL {
+        abstract_require_module_isolation();
+        abstract_require_module_lease(handle);
+        BOOL status = FreeLibrary(handle);
+        // Release one lease only on the actual successful native result.
+        abstract_observe_module_release(handle, status);
+        return status;
+    }
     export extern "system" fn FreeLibraryAndExitThread(HMODULE handle, DWORD exitCode);
-    export extern "system" fn GetProcAddress(HMODULE handle, char* name) -> FARPROC;
+    // Lookup by name can still load a forwarded export. Its returned bits
+    // are opaque; a callable signature, effects and a live module-dependent
+    // symbol capability require a separate checked interface.
+    export extern "system" abstract fn GetProcAddress(HMODULE handle, char* name) -> FARPROC {
+        abstract_require_module_isolation();
+        abstract_require_module_lease(handle);
+        abstract_read_terminated_elements<char>(name);
+        return GetProcAddress(handle, name);
+    }
 
     export extern "system" fn SetDllDirectoryA(char* path) -> BOOL;
     export extern "system" fn SetDllDirectoryW(LPCWSTR path) -> BOOL;

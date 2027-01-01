@@ -1,0 +1,25 @@
+# Semantic-only regression sources; compiled by the embedded native conformance runner.
+
+[extra_indexed_write_may_overrun]
+source = "extra_indexed_write_may_overrun.cb"
+basis = "implementation"
+state-proofs = true
+reject = { code = "CAT1010" }
+
+[failed_push_cannot_establish_initialized_prefix]
+source = "failed_push_cannot_establish_initialized_prefix.cb"
+basis = "implementation"
+state-proofs = true
+reject = { code = "CAT1010" }
+
+[destructive_push_cannot_preserve_backing]
+source = "destructive_push_cannot_preserve_backing.cb"
+basis = "implementation"
+state-proofs = true
+reject = { code = "CAT1010" }
+
+[global_mutation_cannot_be_ignored]
+source = "global_mutation_cannot_be_ignored.cb"
+basis = "implementation"
+state-proofs = true
+reject = { code = "CAT1010" }

@@ -1,0 +1,20 @@
+// EXPECTED: REJECT - first object generation ended, even with adjacent alias live
+include <clib>; import <clib>;
+fn main(i32 argc,char** argv)->i32 {
+    mut void* p=clib::malloc(64);
+    if(p==nullptr){return 0;}
+    mut i32* q=(mut i32*)p;
+    new i32(42) @ (q);
+    new i32(13) @ (q+1);
+    mut i32& old=q[0];
+    mut i32& sibling=q[1];
+    discard $q[0];
+    mut i16* r=(mut i16*)p;
+    new i16(7) @ (r);
+    sibling=21;
+    i32 result=old;
+    discard $r[0];
+    discard $q[1];
+    clib::free(p);
+    return result;
+}

@@ -1,0 +1,161 @@
+include <clib>; import <clib>;
+class buffer {
+ public:
+    fn buffer() {}
+    fn ~buffer() {
+        @this.truncate(0);
+        clib::free(this.data);
+    }
+    fn truncate(mut this, usize target) {
+        while (this.length > target) {
+            this.length = this.length - 1;
+            discard $this.data[this.length];
+        }
+    }
+    mut usize* data;
+    usize length;
+}
+fn main(i32 argc, char** argv) -> i32 {
+
+    buffer b;
+    mut usize* p=(mut usize*)clib::malloc(128 * #sizeof(usize));
+    if (p==nullptr) { return 0; }
+    new usize(1) @ (p+0);
+    new usize(1) @ (p+1);
+    new usize(1) @ (p+2);
+    new usize(1) @ (p+3);
+    new usize(1) @ (p+4);
+    new usize(1) @ (p+5);
+    new usize(1) @ (p+6);
+    new usize(1) @ (p+7);
+    new usize(1) @ (p+8);
+    new usize(1) @ (p+9);
+    new usize(1) @ (p+10);
+    new usize(1) @ (p+11);
+    new usize(1) @ (p+12);
+    new usize(1) @ (p+13);
+    new usize(1) @ (p+14);
+    new usize(1) @ (p+15);
+    new usize(1) @ (p+16);
+    new usize(1) @ (p+17);
+    new usize(1) @ (p+18);
+    new usize(1) @ (p+19);
+    new usize(1) @ (p+20);
+    new usize(1) @ (p+21);
+    new usize(1) @ (p+22);
+    new usize(1) @ (p+23);
+    new usize(1) @ (p+24);
+    new usize(1) @ (p+25);
+    new usize(1) @ (p+26);
+    new usize(1) @ (p+27);
+    new usize(1) @ (p+28);
+    new usize(1) @ (p+29);
+    new usize(1) @ (p+30);
+    new usize(1) @ (p+31);
+    new usize(1) @ (p+32);
+    new usize(1) @ (p+33);
+    new usize(1) @ (p+34);
+    new usize(1) @ (p+35);
+    new usize(1) @ (p+36);
+    new usize(1) @ (p+37);
+    new usize(1) @ (p+38);
+    new usize(1) @ (p+39);
+    new usize(1) @ (p+40);
+    new usize(1) @ (p+41);
+    new usize(1) @ (p+42);
+    new usize(1) @ (p+43);
+    new usize(1) @ (p+44);
+    new usize(1) @ (p+45);
+    new usize(1) @ (p+46);
+    new usize(1) @ (p+47);
+    new usize(1) @ (p+48);
+    new usize(1) @ (p+49);
+    new usize(1) @ (p+50);
+    new usize(1) @ (p+51);
+    new usize(1) @ (p+52);
+    new usize(1) @ (p+53);
+    new usize(1) @ (p+54);
+    new usize(1) @ (p+55);
+    new usize(1) @ (p+56);
+    new usize(1) @ (p+57);
+    new usize(1) @ (p+58);
+    new usize(1) @ (p+59);
+    new usize(1) @ (p+60);
+    new usize(1) @ (p+61);
+    new usize(1) @ (p+62);
+    new usize(1) @ (p+63);
+    new usize(1) @ (p+64);
+    new usize(1) @ (p+65);
+    new usize(1) @ (p+66);
+    new usize(1) @ (p+67);
+    new usize(1) @ (p+68);
+    new usize(1) @ (p+69);
+    new usize(1) @ (p+70);
+    new usize(1) @ (p+71);
+    new usize(1) @ (p+72);
+    new usize(1) @ (p+73);
+    new usize(1) @ (p+74);
+    new usize(1) @ (p+75);
+    new usize(1) @ (p+76);
+    new usize(1) @ (p+77);
+    new usize(1) @ (p+78);
+    new usize(1) @ (p+79);
+    new usize(1) @ (p+80);
+    new usize(1) @ (p+81);
+    new usize(1) @ (p+82);
+    new usize(1) @ (p+83);
+    new usize(1) @ (p+84);
+    new usize(1) @ (p+85);
+    new usize(1) @ (p+86);
+    new usize(1) @ (p+87);
+    new usize(1) @ (p+88);
+    new usize(1) @ (p+89);
+    new usize(1) @ (p+90);
+    new usize(1) @ (p+91);
+    new usize(1) @ (p+92);
+    new usize(1) @ (p+93);
+    new usize(1) @ (p+94);
+    new usize(1) @ (p+95);
+    new usize(1) @ (p+96);
+    new usize(1) @ (p+97);
+    new usize(1) @ (p+98);
+    new usize(1) @ (p+99);
+    new usize(1) @ (p+100);
+    new usize(1) @ (p+101);
+    new usize(1) @ (p+102);
+    new usize(1) @ (p+103);
+    new usize(1) @ (p+104);
+    new usize(1) @ (p+105);
+    new usize(1) @ (p+106);
+    new usize(1) @ (p+107);
+    new usize(1) @ (p+108);
+    new usize(1) @ (p+109);
+    new usize(1) @ (p+110);
+    new usize(1) @ (p+111);
+    new usize(1) @ (p+112);
+    new usize(1) @ (p+113);
+    new usize(1) @ (p+114);
+    new usize(1) @ (p+115);
+    new usize(1) @ (p+116);
+    new usize(1) @ (p+117);
+    new usize(1) @ (p+118);
+    new usize(1) @ (p+119);
+    new usize(1) @ (p+120);
+    new usize(1) @ (p+121);
+    new usize(1) @ (p+122);
+    new usize(1) @ (p+123);
+    new usize(1) @ (p+124);
+    new usize(1) @ (p+125);
+    new usize(1) @ (p+126);
+    new usize(1) @ (p+127);
+
+    p[0]=7;
+    p[127]=11;
+    b.data=p; b.length=128;
+    mut usize& survivor=p[0];
+    mut usize& retired=p[127];
+    @b.truncate(64);
+
+    if (survivor != 7) { i32* bad=nullptr; discard *bad; }
+    return 0;
+}

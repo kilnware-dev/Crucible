@@ -35,8 +35,8 @@ struct TerminalTheme {
     std::string border(std::string_view text) const { return paint(text, TerminalTone::border); }
 
     std::string heading(std::string_view label, std::size_t cells) const {
-        if (cells <= 3 || label.empty()) return border(TerminalFrame::horizontal(cells));
-        auto text = clipped(label, cells - 3);
+        if (cells <= 4 || label.empty()) return border(TerminalFrame::horizontal(cells));
+        auto text = TerminalFrame::heading_label(label, cells);
         return border(TerminalFrame::horizontal(1)) + " " + paint(text, TerminalTone::accent) + " " +
             border(TerminalFrame::horizontal(cells - characters(text) - 3));
     }
@@ -52,15 +52,15 @@ struct TerminalTheme {
         std::string_view second, bool connect_left = false, bool connect_right = false) const {
         const auto bar = border(utf8_text(u8"\u2502"));
         return (connect_left ? border(utf8_text(u8"\u251c\u2500")) : bar + " ") + std::string(first) + " " +
-            (frame.split ? (connect_right ? border(utf8_text(u8"├─")) : bar + " ") + std::string(second) + " " : std::string{}) + bar;
+            (frame.split ? (connect_right ? border(utf8_text(u8"\u251c\u2500")) : bar + " ") + std::string(second) + " " : std::string{}) + bar;
     }
 
     // A heading divides only the right pane; the left log does not move.
     std::string right_divider(const TerminalFrame& frame, std::string_view first,
         std::string_view label, bool connect_left = false) const {
-        const auto bar = border(utf8_text(u8"│"));
-        return (connect_left ? border(utf8_text(u8"├─")) : bar + " ") + std::string(first) + " " +
-            border(utf8_text(u8"├")) + heading(label, frame.right) + border(utf8_text(u8"┤"));
+        const auto bar = border(utf8_text(u8"\u2502"));
+        return (connect_left ? border(utf8_text(u8"\u251c\u2500")) : bar + " ") + std::string(first) + " " +
+            border(utf8_text(u8"\u251c")) + heading(label, frame.right) + border(utf8_text(u8"\u2524"));
     }
 
     std::string pane(const TerminalFrame& frame, std::string_view left, TerminalTone left_tone,

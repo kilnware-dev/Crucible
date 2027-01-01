@@ -80,6 +80,36 @@ std::optional<bool> Engine::compare(const State& state, K op, const Value& a, co
         if (op != K::punc_equalequal && op != K::punc_exclamationequal) return {};
         const auto x = kind(state,a.address), y = kind(state,b.address);
         std::optional<bool> equal;
+        // Passing or copying one opaque pointer value preserves its actual
+        // representation even when no memory provenance is known. Unknown
+        // pointers cannot be offset, and integer-to-pointer conversion gets
+        // a new symbolic value. This proves equality of the same copied
+        // value only; it establishes no nonnullness, backing or lifetime.
+        if (a.type==b.type && a.symbol && a.symbol==b.symbol &&
+            x==AddressKind::Unknown && y==AddressKind::Unknown &&
+            !a.address.region && !b.address.region &&
+            !a.address.offset_symbol && !b.address.offset_symbol &&
+            !a.address.sum_member && !b.address.sum_member &&
+            a.address.offset.exact() && a.address.offset.low==0 &&
+            b.address.offset.exact() && b.address.offset.low==0 &&
+            !a.function && !b.function)
+            return op==K::punc_equalequal;
+        // Independently formed integer-to-pointer constants may denote the
+        // same native token (for example Win32 MAKEINTRESOURCE ordinals).
+        // Exact bits describe only the value's representation. Their use is
+        // restricted to base-less opaque addresses: never grant backing,
+        // construct an object, or infer equality against a region identity.
+        const auto opaque_bits = [&](const Value& value, AddressKind representation) {
+            const auto& address=value.address;
+            return value.type.pointer_depth && !value.type.reference_access &&
+                value.integer_bits && representation==AddressKind::Unknown &&
+                address.kind==AddressKind::Unknown && !address.region &&
+                !address.offset_symbol && !address.sum_member && !address.scalar_lifetime &&
+                !address.prefix_origin && address.offset.exact() && address.offset.low==0 &&
+                !value.function;
+        };
+        if (a.type==b.type && opaque_bits(a,x) && opaque_bits(b,y))
+            return op==K::punc_equalequal ? a.integer_bits==b.integer_bits : a.integer_bits!=b.integer_bits;
         // A retained concrete code address cannot be null. Distinct function
         // identities need not have distinct physical addresses (native/linker
         // aliases), so only equality of the same identity is exact.
@@ -461,13 +491,56 @@ Value Engine::binary(State& state, const I& ins, const Value& a, const Value& b)
     if (relation(ins.operation)) value.abstract_origin = a.abstract_origin.file ? a.abstract_origin : b.abstract_origin;
     const auto ak=builtin(a.type),bk=builtin(b.type);
     const auto pointer_size=program.target_layout.pointer_size;
+    using ExpressionKey=std::array<u64,6>;
+    const auto expression_key=[&](K operation)->std::optional<ExpressionKey> {
+        if (!state.running_program || state.infer_requirements || state.integer_expression_correlation_disabled ||
+            scalar_partition_probe_depth || retry_trace || independent_object_inference_probe_depth ||
+            ak!=bk || a.type.pointer_depth || b.type.pointer_depth || a.type.reference_access || b.type.reference_access ||
+            !same_object_type(a.type,b.type) || !integer_width(ak,pointer_size) || integer_width(ak,pointer_size)>64 ||
+            (operation!=K::punc_plus && operation!=K::punc_minus && operation!=K::punc_equalequal && operation!=K::punc_exclamationequal)) return {};
+        if ((operation==K::punc_plus || operation==K::punc_minus) && !same_object_type(a.type,ins.type)) return {};
+        const auto operand=[&](const Value& v)->std::optional<std::array<u64,2>> {
+            // Fixed literal bits can be freshly materialized on each evaluation.
+            // Other values must retain their exact immutable identity, not merely
+            // have coincidentally equal current intervals.
+            if (v.integer_bits || !v.symbol) {
+                if (auto bits=exact_integer(v,state.interval(v),ak,pointer_size))
+                    return std::array<u64,2>{0,bits->getZExtValue()};
+                return {};
+            }
+            const auto prior=state.symbols.find(v.symbol);
+            if (prior==state.symbols.end() || !same_object_type(prior->second.type,v.type) || prior->second.type.pointer_depth) return {};
+            return std::array<u64,2>{1,v.symbol};
+        };
+        auto x=operand(a),y=operand(b);
+        if (!x || !y) return {};
+        if (operation!=K::punc_minus && *y<*x) std::swap(x,y);
+        return ExpressionKey{static_cast<u64>(ak),static_cast<u64>(operation),(*x)[0],(*x)[1],(*y)[0],(*y)[1]};
+    };
+    const auto key=expression_key(ins.operation);
+    const auto correlated=[&](const std::optional<ExpressionKey>& phrase)->std::optional<Value> {
+        if (!phrase) return {};
+        const auto known=state.integer_expression_values.find(*phrase);
+        if (known==state.integer_expression_values.end()) return {};
+        const auto value=state.symbols.find(known->second);
+        if (value==state.symbols.end() || !same_object_type(value->second.type,ins.type)) return {};
+        return value->second;
+    };
+    const auto remember_expression=[&](Value v,bool checked) {
+        if (checked && key) if (auto existing=correlated(key)) return *existing;
+        auto remembered=state.remember(std::move(v));
+        if (checked && key && state.integer_expression_values.size()<256)
+            state.integer_expression_values.emplace(*key,remembered.symbol);
+        return remembered;
+    };
+    bool checked_arithmetic=false;
     const bool unsigned_origin=ak==bk && ak==builtin(ins.type) && a.symbol && b.symbol &&
         !a.type.pointer_depth && !b.type.pointer_depth && integer_width(ak,pointer_size) && !signed_integer_kind(ak);
     if (unsigned_origin && (ins.operation==K::punc_plus || ins.operation==K::punc_minus ||
         ins.operation==K::punc_star || ins.operation==K::punc_percent || ins.operation==K::punc_ampersand))
         value.numeric_origin=Value::NumericOrigin{ins.operation,a.symbol,b.symbol,false};
     const auto remember_numeric=[&](Value v) {
-        auto remembered=state.remember(std::move(v));
+        auto remembered=remember_expression(std::move(v),checked_arithmetic);
         if (remembered.numeric_origin && remembered.numeric_origin->no_wrap) {
             // Non-wrapping unsigned arithmetic gives mathematical order
             // facts even if operand intervals become sharper later.
@@ -628,11 +701,25 @@ Value Engine::binary(State& state, const I& ins, const Value& a, const Value& b)
                 else if (ins.operation==K::punc_star) { (void)x.umul_ov(y,unsigned_overflow); }
                 value.numeric_origin->no_wrap=!unsigned_overflow;
             }
+            checked_arithmetic=(ins.operation==K::punc_plus || ins.operation==K::punc_minus) &&
+                (sign || (value.numeric_origin && value.numeric_origin->no_wrap));
             set_exact_integer(value,bits,signed_integer_kind(builtin(ins.type)));
             return remember_numeric(std::move(value));
         }
     }
     if (relation(ins.operation)) {
+        // Rechecking a predicate over the same immutable operands retains
+        // its true OR false branch, including holes not representable by an
+        // interval (e.g. x != 2). The opposite predicate has the opposite bit.
+        if (auto existing=correlated(key)) return *existing;
+        if (key && (ins.operation==K::punc_equalequal || ins.operation==K::punc_exclamationequal))
+            if (auto opposite=correlated(expression_key(invert(ins.operation)))) {
+                const auto known=state.interval(*opposite);
+                if (known.exact()) {
+                    value.range=Interval::constant(!known.low);
+                    return remember_expression(std::move(value),true);
+                }
+            }
         if (auto known = compare(state, ins.operation, a, b)) {
             value.range = Interval::constant(*known);
             // A proved comparison is still useful as an immutable order
@@ -641,7 +728,7 @@ Value Engine::binary(State& state, const I& ins, const Value& a, const Value& b)
                 record_integer_order(state,*known?ins.operation:invert(ins.operation),a.symbol,b.symbol);
         } else if (a.symbol && b.symbol)
             value.condition = Value::Condition{ins.operation,a.symbol,b.symbol};
-        return state.remember(value);
+        return remember_expression(std::move(value),true);
     }
     if (ins.operation==K::punc_caret && builtin(ins.type)==K::kw_bool) {
         auto x=state.interval(a), y=state.interval(b);
@@ -738,6 +825,7 @@ Value Engine::binary(State& state, const I& ins, const Value& a, const Value& b)
             if (!signed_integer && ins.operation==K::punc_plus && guarded_unsigned_sum(state,a,b,ak,pointer_size,domain))
                 result->high=math_min(result->high,domain.high);
             if (within_math(*result,domain)) {
+                checked_arithmetic=ins.operation==K::punc_plus || ins.operation==K::punc_minus;
                 if (value.numeric_origin) value.numeric_origin->no_wrap=true;
                 set_math_range(value,*result);
             } else if (signed_integer) obligation("signed arithmetic requires proof that its result is representable");
@@ -779,6 +867,7 @@ Value Engine::binary(State& state, const I& ins, const Value& a, const Value& b)
         (!result_range.bounded() || !representable))
         obligation("signed arithmetic requires proof that its result is representable");
     if (representable) {
+        checked_arithmetic=ins.operation==K::punc_plus || ins.operation==K::punc_minus;
         value.range=candidate;
         if (value.numeric_origin) value.numeric_origin->no_wrap=true;
     }
@@ -787,6 +876,12 @@ Value Engine::binary(State& state, const I& ins, const Value& a, const Value& b)
 
 Value Engine::convert(State& state, const I& ins, const Value& source) {
     const auto target_kind=builtin(ins.type),source_kind=builtin(source.type);
+    // All pointer-to-integral bit representations, including truncated
+    // fragments, lose address identity. A bool truth result is not address
+    // bits. Revoke the additional witness before any numeric conversion.
+    if (source.type.pointer_depth && !ins.type.pointer_depth && target_kind!=K::kw_bool &&
+        integer_width(target_kind,program.target_layout.pointer_size))
+        expose_native_arguments(state,{source},0,true);
     const auto remember_integer_conversion=[&](Value converted) {
         auto result=state.remember(std::move(converted));
         const auto pointer_size=program.target_layout.pointer_size;
@@ -798,6 +893,21 @@ Value Engine::convert(State& state, const I& ins, const Value& source) {
             // identity, without granting the old resource-generation token
             // or changing the native return's actual bit representation.
             state.less_equal.emplace(source.symbol,result.symbol);state.less_equal.emplace(result.symbol,source.symbol);
+            if (const auto atom=state.native_window_class_encodings.find(source.symbol);
+                atom!=state.native_window_class_encodings.end() && state.native_window_classes.contains(atom->second))
+                state.native_window_class_encodings.emplace(result.symbol,atom->second);
+        }
+        // Only a live observed atom, preserved through its nonlossy integer
+        // casts, can become the encoded WCHAR* Win32 atom argument. This is
+        // not an address or a general integer-to-pointer memory capability.
+        if (result.type.pointer_depth==1 && !result.type.mutable_pointee() && !result.type.reference_access &&
+            builtin(Type{result.type.class_type})==K::kw_wchar && !source.type.pointer_depth && source.symbol &&
+            result.address.kind==AddressKind::Unknown) {
+            const auto atom=state.native_window_class_encodings.find(source.symbol);
+            const auto known=state.interval(source);
+            if (atom!=state.native_window_class_encodings.end() && state.native_window_classes.contains(atom->second) &&
+                known.bounded() && known.low>0 && known.high<=65535)
+                state.native_window_class_encodings.emplace(result.symbol,atom->second);
         }
         return result;
     };
@@ -849,7 +959,21 @@ Value Engine::convert(State& state, const I& ins, const Value& source) {
         if (!ins.type.reference_access && kind(state,source.address)==AddressKind::Sentinel) return out;
         check_scalar_lifetime(state,out,ins.span);
         if (ins.type.reference_access) out=bind_scalar_lifetime(state,std::move(out),designated);
-        return resolve_designation(state,out,designated); // casts never revive old object provenance
+        out=resolve_designation(state,out,designated); // casts never revive old object provenance
+        if (!Failure::InputWitness::same_designation(source.type,out.type) ||
+            source.address.kind!=out.address.kind || source.address.region!=out.address.region ||
+            source.address.offset!=out.address.offset || source.address.offset_symbol!=out.address.offset_symbol ||
+            source.address.sum_member!=out.address.sum_member || source.address.scalar_lifetime!=out.address.scalar_lifetime) {
+            // This legal conversion materializes a distinct designation.
+            // Its proof symbol may be retained, but its diagnostic origin
+            // must not match the old input through a local reinterpretation
+            // or a newly resolved lifetime. Give the new value its own
+            // diagnostic-only identity: if subsequently passed to a call,
+            // that actual caller can establish (or fail) its own predicate.
+            out.diagnostic_pointer_origin=state.fresh();
+            out.diagnostic_pointer_origin_blocked=false;
+        }
+        return out;
     }
     Value out;
     out.type = ins.type;
@@ -862,6 +986,15 @@ Value Engine::convert(State& state, const I& ins, const Value& source) {
             const auto native=bits->zextOrTrunc(program.target_layout.pointer_size*8);
             if (native.isZero()) out.address.kind=AddressKind::Null;
             else if (native.isAllOnes()) out.address.kind=AddressKind::Sentinel;
+            else if (native.getBitWidth()<=128) {
+                // Keep the exact native representation on a provenance-less
+                // pointer. Do not populate a scalar interval: these are bits
+                // for opaque pointer equality, not a numeric or memory bound.
+                std::array<u64,2> representation{};
+                for (unsigned index=0;index<native.getNumWords();++index)
+                    representation[index]=native.getRawData()[index];
+                out.integer_bits=representation;
+            }
         }
     } else if (source.type.pointer_depth && target_kind==K::kw_usize) {
         const auto width=program.target_layout.pointer_size*8;
@@ -880,8 +1013,14 @@ Value Engine::convert(State& state, const I& ins, const Value& source) {
     } else if (!source.type.pointer_depth && integer_width(source_kind,program.target_layout.pointer_size) &&
         integer_width(target_kind,program.target_layout.pointer_size) &&
         (wide_integer(source_kind,program.target_layout.pointer_size) || wide_integer(target_kind,program.target_layout.pointer_size))) {
-        const auto input=mathematical_range(state,source,source_kind,program.target_layout.pointer_size);
+        auto input=mathematical_range(state,source,source_kind,program.target_layout.pointer_size);
         const auto domain=integer_domain(target_kind,integer_width(target_kind,program.target_layout.pointer_size));
+        // A checked upper bound on a nonwrapping unsigned sum constrains
+        // its ordered predecessors too. Recover only existing proven
+        // order bounds when the cast's lower endpoint already fits; do
+        // not preserve expression identity across a potentially lossy cast.
+        if (target_kind!=K::kw_bool && !within_math(input,domain) && input.low.sge(domain.low))
+            input=ordered_upper_range(state,source,source_kind,program.target_layout.pointer_size);
         if (target_kind==K::kw_bool) {
             if (input.low.isStrictlyPositive() || input.high.isNegative()) out.range=Interval::constant(1);
         } else if (within_math(input,domain)) {
@@ -902,15 +1041,81 @@ Value Engine::convert(State& state, const I& ins, const Value& source) {
 
 Value Engine::offset(State& state, const I& ins, const Value& pointer, const Value& index) {
     check_scalar_lifetime(state,pointer,ins.span);
+    if (pointer.address.kind==AddressKind::Region && state.regions.at(pointer.address.region).native_module_lease)
+        fail(ins.span,"native module lease cannot be used for pointer arithmetic");
     if (kind(state,pointer.address)==AddressKind::Sentinel)
         fail(ins.span,"indexing an all-ones native address sentinel has no backing storage");
     if (pointer.address.kind == AddressKind::Null ||
         (pointer.address.kind == AddressKind::Region && state.regions.at(pointer.address.region).nullness == Nullness::Null))
-        fail(ins.span,"indexing a null pointer has no live constructed object on this path");
+        fail_input_predicate(state,pointer,ins.span,"indexing a null pointer has no live constructed object on this path",
+            "pointer != nullptr and designates a live object or array",
+            "Check for nullptr before calling; pass live storage covering the required index.");
     if (pointer.address.kind == AddressKind::Region && (state.regions.at(pointer.address.region).alive == Liveness::Dead ||
         state.regions.at(pointer.address.region).discarded_range))
         fail(ins.span,"pointer offset derives from an invalid region: its object lifetime has ended");
     const auto range = state.interval(index);
+    const auto remember_derived=[&](Value value) {
+        const auto& from=pointer.address;const auto& to=value.address;
+        const bool transparent=range.exact() && range.low==0 && Failure::InputWitness::same_designation(pointer.type,value.type) &&
+            from.kind==to.kind && from.region==to.region && from.offset==to.offset && from.offset_symbol==to.offset_symbol &&
+            from.sum_member==to.sum_member && from.scalar_lifetime==to.scalar_lifetime;
+        if (!transparent) {
+            value.diagnostic_pointer_origin={};
+            value.diagnostic_pointer_origin_blocked=true;
+        }
+        return state.remember(std::move(value));
+    };
+    if (ins.operation==K::punc_minus) {
+        // Retain the actual array backing, including its genuine one-past
+        // designation. No subtraction can manufacture a region or lifetime.
+        const auto width=size(ins.operand_type);
+        const auto pointer_bytes=program.target_layout.pointer_size;
+        if (!width || *width<=0 || !scalar(ins.operand_type) || !range.bounded() || range.low<0 ||
+            (pointer_bytes!=4 && pointer_bytes!=8) || pointer.address.kind!=AddressKind::Region ||
+            pointer.address.sum_member || !pointer.address.offset.exact() || pointer.address.offset.low<0)
+            fail(ins.span,"pointer retreat requires a live array and a bounded nonnegative index");
+        const auto& region=state.regions.at(pointer.address.region);
+        const auto* cls=program.find(region.object_type.class_type);
+        const bool fixed_array=(region.kind==RegionKind::Stack || region.kind==RegionKind::Global) && cls &&
+            cls->array_element.class_type && same_object_type(cls->array_element,ins.operand_type);
+        const bool typed_array=region.kind==RegionKind::Resource && region.typed_prefix &&
+            !region.retired_typed_prefix && region.retired_prefixes.empty() && same_object_type(region.typed_prefix->type,ins.operand_type);
+        if ((!fixed_array && !typed_array) || region.alive!=Liveness::Live || region.nullness!=Nullness::NonNull ||
+            region.discarded_range || region.storage_ended || region.native_exposed || region.foreign_consumed ||
+            region.backing || region.placement_object || region.quantified_index || region.native_module_lease ||
+            !covered(state,region,pointer.address,0) || (typed_array && !typed_prefix_covers(state,region,pointer.address,0)) ||
+            pointer.address.offset.low%*width)
+            fail(ins.span,"pointer retreat requires live original homogeneous array provenance");
+        // The general forward path checks child access after this point;
+        // retreat must perform the same exclusion before using a backing.
+        for (auto parent=region.parent;parent;parent=state.regions.at(parent).parent) {
+            const auto& outer=state.regions.at(parent);
+            if (outer.alive!=Liveness::Live || outer.storage_ended || outer.discarded_range)
+                fail(ins.span,"pointer retreat requires an enclosing live array owner");
+        }
+        thread_access(state,pointer.address.region,false,ins.span);
+        const i64 maximum_displacement=pointer_bytes==4?static_cast<i64>(std::numeric_limits<i32>::max()):maximum;
+        const auto lo=multiply_nonnegative(range.low,*width),hi=multiply_nonnegative(range.high,*width);
+        const auto start=pointer.address.offset.low;
+        if (!lo || !hi || *hi>maximum_displacement || start>maximum_displacement || *hi>start)
+            fail_input_predicate(state,pointer,ins.span,"pointer retreat is before the array start or its byte displacement is not representable",
+                "the nonnegative input index must retreat within the live original array extent and fit the target pointer displacement",
+                "Check the index against the number of array elements preceding the pointer.",&index);
+        Address destination=pointer.address;
+        destination.offset={start-*hi,start-*lo};destination.offset_symbol=0;
+        if (!range.exact()) {
+            const auto count=index.symbol?affine_symbol(state,index.symbol):std::optional<AffineBound>{};
+            const auto delta=count?affine_scale(*count,-*width):std::optional<AffineBound>{};
+            const auto bound=delta?affine_add(AffineBound{{},start},*delta):std::optional<AffineBound>{};
+            if (!bound) fail(ins.span,"varying pointer retreat requires its mathematical index identity");
+            destination.offset_symbol=state.remember_offset(*bound);
+        }
+        if (!covered(state,region,destination,0) || (typed_array && !typed_prefix_covers(state,region,destination,0)))
+            fail(ins.span,"pointer retreat is outside the live array provenance");
+        destination.scalar_lifetime=0;destination.scalar_origin=0;destination.prefix_origin.reset();
+        auto value=pointer;value.type=ins.type;value.address=destination;
+        return remember_derived(bind_scalar_lifetime(state,std::move(value),ins.operand_type));
+    }
     if (pointer.address.kind==AddressKind::Region) {
         // A heap context may already have been reclaimed by the running
         // child. Even deriving an interior address requires its lifetime.
@@ -926,7 +1131,7 @@ Value Engine::offset(State& state, const I& ins, const Value& pointer, const Val
         if (object.quantified_index) {
             if (!state.quantified_read_ok || !range.exact() || range.low!=0 || !same_object_type(object.object_type,ins.operand_type))
                 fail(ins.span,"offsetting an arbitrary typed input element requires a new range proof");
-            auto value=pointer;value.type=ins.type;return state.remember(std::move(value));
+            auto value=pointer;value.type=ins.type;return remember_derived(std::move(value));
         }
         // A pointer to an independently placed class retains the identity of
         // that live object as well as its verified backing allocation. Offset
@@ -946,10 +1151,11 @@ Value Engine::offset(State& state, const I& ins, const Value& pointer, const Val
                 fail(ins.span,"pointer offset uses an invalidated placement identity");
             if (range.exact() && range.low==0) {
                 auto value=pointer;value.type=ins.type;
-                return state.remember(value);
+                return remember_derived(std::move(value));
             }
             auto base=pointer;
             base.address={AddressKind::Region,object.backing,{object.backing_offset,object.backing_offset}};
+            base.diagnostic_pointer_origin={};base.diagnostic_pointer_origin_blocked=true;
             return offset(state,ins,base,index);
         }
         // An inferred element of a typed input array is not a new backing
@@ -963,6 +1169,7 @@ Value Engine::offset(State& state, const I& ins, const Value& pointer, const Val
                 fail(ins.span,"typed input array offset requires live original backing");
             auto base=pointer;
             base.address={AddressKind::Region,object.backing,{object.backing_offset,object.backing_offset}};
+            base.diagnostic_pointer_origin={};base.diagnostic_pointer_origin_blocked=true;
             return offset(state,ins,base,index);
         }
         const auto array=object.object_type;
@@ -996,7 +1203,7 @@ Value Engine::offset(State& state, const I& ins, const Value& pointer, const Val
                 Value value=pointer;
                 value.type=ins.type;
                 value.address={AddressKind::Region,target->second,{0,0}};
-                return state.remember(std::move(value));
+                return remember_derived(std::move(value));
             }
         }
     }
@@ -1041,7 +1248,7 @@ Value Engine::offset(State& state, const I& ins, const Value& pointer, const Val
                     state.regions.emplace(element,std::move(representative));
                 }
                 auto value=pointer;value.type=ins.type;value.address={AddressKind::Region,element,{0,0}};
-                return state.remember(std::move(value));
+                return remember_derived(std::move(value));
             }
         }
     }
@@ -1059,7 +1266,7 @@ Value Engine::offset(State& state, const I& ins, const Value& pointer, const Val
             if (auto end=cstring_relative_terminator(state,region,start,index)) {
                 auto value=pointer;value.type=ins.type;
                 value.address.offset=state.interval(state.symbols.at(*end));value.address.offset_symbol=*end;
-                return state.remember(std::move(value));
+                return remember_derived(std::move(value));
             }
             const auto& fact=*region.terminated_string;
             Id relative_length=start==0?fact.length:0;
@@ -1080,7 +1287,7 @@ Value Engine::offset(State& state, const I& ins, const Value& pointer, const Val
                     if (state.proves_order(index.symbol,relative_length,true)) state.strict_less.emplace(absolute.symbol,fact.length);
                     value.address.offset=state.interval(absolute);value.address.offset_symbol=absolute.symbol;
                 }
-                return state.remember(std::move(value));
+                return remember_derived(std::move(value));
             }
         }
     }
@@ -1093,6 +1300,9 @@ Value Engine::offset(State& state, const I& ins, const Value& pointer, const Val
     // establish its whole quantified range from stable affine bounds even
     // when the representative byte multiplication has no finite i64
     // projection. Actual closed calls still check concrete typed backing.
+    const bool native_argv_index=pointer.address.kind==AddressKind::Region && state.regions.contains(pointer.address.region) &&
+        state.regions.at(pointer.address.region).native_entry_argv_count && state.regions.at(pointer.address.region).typed_prefix &&
+        same_object_type(state.regions.at(pointer.address.region).typed_prefix->type,ins.operand_type);
     if (width && *width>0 && scalar(ins.operand_type) && !ins.operand_type.pointer_depth &&
         symbolic_index && index_nonnegative && pointer.address.kind==AddressKind::Region &&
         !pointer.address.sum_member && !state.loop_read_bounds.empty()) {
@@ -1106,7 +1316,7 @@ Value Engine::offset(State& state, const I& ins, const Value& pointer, const Val
                 indexed.offset_symbol=state.remember_offset(*bytes);
                 if (inferred_loop_read_bound(state,region,indexed,*width)) {
                     auto value=pointer;value.type=ins.type;value.address=indexed;
-                    return state.remember(std::move(value));
+                    return remember_derived(std::move(value));
                 }
             }
         }
@@ -1115,7 +1325,7 @@ Value Engine::offset(State& state, const I& ins, const Value& pointer, const Val
     // bounds. No synthetic machine multiply/add is assumed to fit a type.
     // This path is restricted to homogeneous scalar allocation backing;
     // ordinary class/array designations retain their existing rules.
-    if (width && *width>0 && scalar(ins.operand_type) && !ins.operand_type.pointer_depth &&
+    if (width && *width>0 && scalar(ins.operand_type) && (!ins.operand_type.pointer_depth || native_argv_index) &&
         symbolic_index && index_nonnegative && pointer.address.kind==AddressKind::Region &&
         !pointer.address.sum_member && ((!range.exact() && *width>1) || pointer.address.offset_symbol ||
             (pointer.address.offset.exact() && pointer.address.offset.low!=0 && !range.exact()))) {
@@ -1149,12 +1359,14 @@ Value Engine::offset(State& state, const I& ins, const Value& pointer, const Val
                     state.require(describe_region(state,pointer.address.region)+" requires live storage at mathematical byte offset #"+
                         std::to_string(destination.offset_symbol),ins.span);
                 } else if (region.alive!=Liveness::Live || !covered(state,region,destination,0))
-                    fail(ins.span,"pointer offset is outside the proven region");
+                    fail_input_predicate(state,pointer,ins.span,"pointer offset is outside the proven region",
+                        "the input index and pointer offset must stay within the live allocation extent",
+                        "Check the index and count against the supplied live allocation before calling.",&index);
                 // The old designation has already been checked. A newly
                 // derived live element bears its own generation witness.
                 destination.scalar_lifetime=0;destination.scalar_origin=0;destination.prefix_origin.reset();
                 auto value=pointer;value.type=ins.type;value.address=destination;
-                return state.remember(bind_scalar_lifetime(state,std::move(value),ins.operand_type));
+                return remember_derived(bind_scalar_lifetime(state,std::move(value),ins.operand_type));
             }
         }
     }
@@ -1166,21 +1378,38 @@ Value Engine::offset(State& state, const I& ins, const Value& pointer, const Val
             !region.retired_typed_prefix && state.infer_requirements && region.parameter) {
             state.require(describe_region(state,pointer.address.region) + " requires live storage at symbolic byte offset #" + std::to_string(index.symbol),ins.span);
             auto value=pointer; value.type=ins.type; value.address.offset=range; value.address.offset_symbol=index.symbol;
-            return state.remember(value);
+            return remember_derived(std::move(value));
         }
         Address indexed=pointer.address;indexed.offset=range;indexed.offset_symbol=index.symbol;
         if (inferred_loop_read_bound(state,region,indexed,1)) {
             auto value=pointer;value.type=ins.type;value.address=indexed;
-            return state.remember(std::move(value));
+            return remember_derived(std::move(value));
         }
-        if (!range.exact() && (region.declared_bytes || region.extent_symbol || region.typed_prefix) && (region.scalar_lifetimes.empty() || region.typed_prefix) &&
+        // Preserve the actual width-one symbolic index of a known
+        // immutable narrow literal, just as a checked counted byte buffer
+        // preserves its index. The former interval-only fallback discarded
+        // the relationship needed to prove an actual short-write suffix:
+        // index + remaining <= the original initialized literal extent.
+        // This is a designation of the same existing byte storage.
+        const bool narrow_literal=region.kind==RegionKind::Literal && region.read_only && region.readable &&
+            region.initialized_all && region.nullness==Nullness::NonNull && range.bounded() &&
+            !region.parent && !region.backing && !region.storage_ended && !region.discarded_range &&
+            !region.foreign_consumed && !region.initialization_forgotten && !region.has_objects() &&
+            !region.declared_bytes && !region.placement_object && !region.occupant &&
+            region.fields.empty() && region.object_regions.empty() && region.ended_objects.empty() &&
+            region.scalar_lifetimes.empty() && !region.retired_typed_prefix && region.retired_prefixes.empty() &&
+            region.possible_releases.empty() && !pointer.address.scalar_lifetime && !pointer.address.prefix_origin &&
+            !ins.operand_type.pointer_depth && !ins.operand_type.reference_access &&
+            builtin(ins.operand_type)==K::kw_char && same_object_type(region.object_type,ins.operand_type);
+        if (!range.exact() && (region.declared_bytes || region.extent_symbol || region.typed_prefix || narrow_literal) &&
+            (region.scalar_lifetimes.empty() || region.typed_prefix) &&
             region.alive == Liveness::Live && covered(state,region,indexed,0)) {
             auto value = pointer; value.type = ins.type; value.address.offset = range;
             value.address.offset_symbol = index.symbol;
             if (value.address.scalar_lifetime && region.typed_prefix) {
                 value.address.scalar_lifetime=0;value.address.scalar_origin=0;value.address.prefix_origin.reset();
             }
-            return state.remember(bind_scalar_lifetime(state,std::move(value),ins.operand_type));
+            return remember_derived(bind_scalar_lifetime(state,std::move(value),ins.operand_type));
         }
     }
     if (!width || !range.bounded() || range.low < 0 || pointer.address.sum_member ||
@@ -1195,7 +1424,9 @@ Value Engine::offset(State& state, const I& ins, const Value& pointer, const Val
         fail(ins.span, "pointer offset derives from an invalid region");
     auto destination=pointer.address;destination.offset={*low,*high};destination.offset_symbol=0;
     if (region.kind != RegionKind::Parameter && !covered(state,region,destination,0))
-        fail(ins.span, "pointer offset is outside the proven region");
+        fail_input_predicate(state,pointer,ins.span,"pointer offset is outside the proven region",
+            "the input index and pointer offset must stay within the live allocation extent",
+            "Check the index and count against the supplied live allocation before calling.",&index);
     if (region.kind == RegionKind::Parameter) {
         if (!state.infer_requirements) fail(ins.span,"caller has not established pointer offset provenance");
         state.require(describe_region(state,pointer.address.region) +
@@ -1235,7 +1466,7 @@ Value Engine::offset(State& state, const I& ins, const Value& pointer, const Val
             region.object_regions.emplace(*low,element);
         }
         auto value=pointer;value.type=ins.type;value.address={AddressKind::Region,element,{0,0}};
-        return state.remember(std::move(value));
+        return remember_derived(std::move(value));
     }
     auto value = pointer;
     value.type = ins.type;
@@ -1261,6 +1492,6 @@ Value Engine::offset(State& state, const I& ins, const Value& pointer, const Val
     value=bind_scalar_lifetime(state,std::move(value),ins.operand_type);
     // Preserve the actual generation of a live record reached by arithmetic;
     // an alias may not silently rebind after destruction or reconstruction.
-    return state.remember(resolve_designation(state,value,ins.operand_type));
+    return remember_derived(resolve_designation(state,value,ins.operand_type));
 }
 } // namespace intermediate::proof

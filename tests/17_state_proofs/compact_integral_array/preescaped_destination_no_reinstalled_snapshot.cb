@@ -1,0 +1,15 @@
+extern "C" abstract fn retain_bits(usize bits) { retain_bits(bits); }
+extern "C" abstract fn observe_retained() { observe_retained(); }
+fn main(i32 argc,char** argv)->i32 {
+    mut i32[8192] destination;
+    usize bits=(usize)&destination[0];
+    retain_bits(bits);
+    mut i32[8192] source;
+    mut i32 i=0;
+    mut i32 j=8191;
+    while(i<8192) { source[j]=i; i+=1; j-=1; }
+    destination=source;
+    observe_retained();
+    if(destination[4096]!=4095) { i32* bad=nullptr; discard *bad; }
+    return 0;
+}

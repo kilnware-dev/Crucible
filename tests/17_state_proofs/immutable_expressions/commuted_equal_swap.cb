@@ -1,0 +1,23 @@
+
+export namespace runtime { abstract #memory heap; }
+extern "C" abstract fn malloc(usize size) -> mut void* {
+    mut void* ptr = malloc(size);
+    if (ptr == nullptr) { return ptr; }
+    runtime::heap += { ptr, size, 16 };
+    return ptr;
+}
+extern "C" abstract fn free(mut void* ptr) {
+    free(ptr);
+    if (ptr == nullptr) { return; }
+    runtime::heap -= ptr;
+}
+fn main(i32 argc, char** argv) -> i32 {
+    mut void* p = malloc(64);
+    mut void* q = malloc(64);
+    mut void* tmp = p;
+    if (argc == 2) { p = q; }
+    if (2 == argc) { q = tmp; }
+    free(p);
+    free(q);
+    return 0;
+}

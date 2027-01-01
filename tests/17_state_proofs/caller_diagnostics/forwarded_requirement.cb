@@ -1,0 +1,12 @@
+
+fn read_value(i32* input) -> i32 {
+    return *input;
+}
+
+fn forward(i32* input) -> i32 {
+    return read_value(input);
+}
+fn main(i32 argc, char** argv) -> i32 {
+    i32* bad = nullptr;
+    return forward(bad); // expected primary
+}

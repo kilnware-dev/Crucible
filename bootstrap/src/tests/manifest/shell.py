@@ -224,7 +224,7 @@ if "--native" in sys.argv[2:]:
                            capture_output=True, text=True, timeout=30)
         assert result.returncode == 0 and "Process exited with code 0" in result.stdout, result
         cbi = root / ".build" / "debug" / "shader.cbi"
-        assert cbi.read_bytes().splitlines()[0] == b"CINNABAR-CBI-7"
+        assert cbi.read_bytes().splitlines()[0] == b"CINNABAR-CBI-8"
         print("PASS CBI exposes one producer-owned typed immutable byte array")
 
 # A real non-Cinnabar file generator supplies semantic declarations and a

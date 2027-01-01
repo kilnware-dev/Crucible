@@ -1,0 +1,35 @@
+include <clib>; import <clib>;
+class buffer {
+ public:
+    fn buffer() {}
+    fn ~buffer() {
+        @this.truncate(0);
+        clib::free(this.data);
+    }
+    fn extend(mut this, usize target) {
+        while (this.length < target) {
+            new usize() @ (this.data+this.length);
+            this.length=this.length+1;
+        }
+    }
+    fn truncate(mut this, usize target) {
+        while (this.length > target) {
+            this.length=this.length-1;
+            discard $this.data[this.length];
+        }
+    }
+    mut usize* data;
+    usize length;
+}
+fn main(i32 argc, char** argv)->i32 {
+    buffer b;
+    mut usize* p=(mut usize*)clib::malloc(128 * #sizeof(usize));
+    if(p==nullptr) { return 0; }
+    b.data=p;
+    new usize(7) @ (p);
+    b.length=1;
+    mut usize& old=p[0];
+    @b.extend(0);
+    if(old!=7) { i32* bad=nullptr; discard *bad; }
+    return 0;
+}

@@ -35,7 +35,7 @@ extern "C" abstract fn pthread_create(mut usize* handle, void* attributes, (exte
     abstract_thread_spawn(handle, entry, context);
     return status;
 }
-extern "C" abstract fn pthread_join(usize handle, mut void** result) -> i32 {
+extern "C" abstract fn pthread_join(usize handle, void mut** result) -> i32 {
     if (result != nullptr) { raise "thread result not supported"; }
     i32 status = pthread_join(handle, result);
     if (status != 0) { return status; }

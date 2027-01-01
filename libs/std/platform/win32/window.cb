@@ -1,5 +1,6 @@
 include "desktop/input.cb";
 include "desktop/event_queue.cb";
+include "desktop/callback_pin.cb";
 include "desktop/native.cb";
 include "desktop/state.cb";
 include "desktop/messages.cb";
@@ -7,6 +8,7 @@ include "desktop/messages.cb";
 export import "desktop/input.cb";
 import "desktop/native.cb";
 import "desktop/state.cb";
+import "desktop/callback_pin.cb";
 import "desktop/messages.cb";
 
 import <std::atomic>;
@@ -121,6 +123,13 @@ namespace std::desktop {
         // live thread. It must finish shutdown before another init.
         if (desktop_cleanup_owner != 0) { return desktop_thread_mismatch(); }
 
+        // Force creation of the thread message queue before publishing a
+        // callback address or allowing another thread to post a wake. An
+        // initialization failure may leave only an unused native queue.
+        {
+            win32::MSG message;
+            discard win32::PeekMessageW(&message, nullptr, (win32::UINT)0, (win32::UINT)0, 0);
+        }
         win32::HINSTANCE handle = win32::GetModuleHandleW(nullptr);
         if (handle == nullptr) { return module_handle_failed((u32)win32::GetLastError()); }
 
@@ -133,13 +142,7 @@ namespace std::desktop {
         wchar[16] name;
         char* ascii_name = "CinnabarDesktop";
         for (usize index = 0; index < 15; ++index) { name[index] = (wchar)(u08)ascii_name[index]; }
-        win32::WNDCLASSW description;
-        description.style = win32::ClassStyle::NONE;
-        description.lpfnWndProc = window_procedure();
-        description.hInstance = handle;
-        description.hCursor = win32::LoadCursorW(nullptr, (wchar*)(usize)32512);
-        description.lpszClassName = &name[0];
-        win32::ATOM registered = win32::RegisterClassW(&description);
+        win32::ATOM registered = register_desktop_class(handle, &name[0]);
         if ((u16)registered == 0) {
             u32 code = (u32)win32::GetLastError();
             if (win32::SetThreadDpiAwarenessContext(prior) == nullptr) {
@@ -153,10 +156,6 @@ namespace std::desktop {
             return class_registration_failed(code);
         }
 
-        // Force creation of the thread message queue before another thread
-        // is allowed to post a wake message.
-        win32::MSG message;
-        discard win32::PeekMessageW(&message, nullptr, (win32::UINT)0, (win32::UINT)0, 0);
         instance = handle;
         window_class = registered;
         previous_dpi_context = prior;
@@ -188,7 +187,7 @@ namespace std::desktop {
             return finish_desktop_restore();
         }
         if (owner != current) { return shutdown_failed(error_access_denied); }
-        if (desktop_operation_active || live_windows != 0) { return shutdown_failed(error_busy); }
+        if (desktop_operation_active || live_windows != 0 || desktop_registry_busy()) { return shutdown_failed(error_busy); }
 
         // Reentrant native callbacks cannot start an owner operation during
         // teardown. Wake is excluded by the held gate.
@@ -325,23 +324,37 @@ namespace std::desktop {
                 case allocation_failure failure: raise $failure;
             };
             mut window_state* allocated = @owned.get();
+            if (!begin_creation(@*allocated)) { raise creation_failed(error_busy); }
             native_window created = win32::CreateWindowExW(win32::ExtendedWindowStyle::NONE, class_identifier(), wide.data(),
                 win32::WindowStyle::OVERLAPPEDWINDOW, i32::min, i32::min, (i32)size.width, (i32)size.height,
                 nullptr, nullptr, instance, allocated);
-            if (created == nullptr) { raise creation_failed((u32)win32::GetLastError()); }
+            u32 creation_code = (u32)win32::GetLastError();
+            finish_creation(@*allocated, created);
+            if (created == nullptr) { raise creation_failed(creation_code); }
 
+            // The local unique owner retains allocated throughout all
+            // synchronous creation/resize/show callbacks, even on failure.
             set_client_size(created, size) ?? {
                 case void: yield;
                 case resize_failed failure: {
-                    if (win32::DestroyWindow(created) == win32::BOOL::FALSE) { clib::abort(); }
+                    if (state_for(created) != allocated || win32::DestroyWindow(created) == win32::BOOL::FALSE ||
+                        !retire_window_state(@*allocated)) { clib::abort(); }
                     raise creation_failed(failure.code);
                 }
             };
             win32::ShowWindow(created, win32::ShowCommand::SHOW);
             if (!update_framebuffer(created, @*allocated)) {
                 u32 code = (u32)win32::GetLastError();
-                if (win32::DestroyWindow(created) == win32::BOOL::FALSE) { clib::abort(); }
+                if (state_for(created) != allocated || win32::DestroyWindow(created) == win32::BOOL::FALSE ||
+                    !retire_window_state(@*allocated)) { clib::abort(); }
                 raise creation_failed(code);
+            }
+            // Native creation/resize/show can reenter another constructor.
+            // Check the count once more before this instance is published.
+            if (live_windows == u32::max) {
+                if (state_for(created) != allocated || win32::DestroyWindow(created) == win32::BOOL::FALSE ||
+                    !retire_window_state(@*allocated)) { clib::abort(); }
+                raise overflow();
             }
             this.handle = created;
             @this.state.reset(@owned.release());
@@ -398,6 +411,9 @@ namespace std::desktop {
                 if (current == nullptr && code != 0) { return resize_failed(code); }
                 return resize_failed(error_invalid_handle);
             }
+            mut window_state* owned = @this.state.get();
+            if (owned == nullptr) { return resize_failed(error_invalid_handle); }
+            callback_pin resizing = @owned->pin_callback();
             set_client_size(this.handle, size) ?? {
                 case void: return;
                 case resize_failed failure: return failure;
@@ -409,6 +425,9 @@ namespace std::desktop {
             if (!on_desktop_thread()) { return destroy_failed(error_access_denied); }
             desktop_operation_guard operation;
             if (!operation.acquired()) { return destroy_failed(error_busy); }
+            mut window_state* owned = @this.state.get();
+            if (owned == nullptr) { return destroy_failed(error_invalid_handle); }
+            if (owned->callbacks_active()) { return destroy_failed(error_busy); }
             // A native handle can be recycled. Only destroy the identity
             // whose WndProc still points at this window's owned state.
             if (win32::IsWindow(this.handle) != win32::BOOL::FALSE) {
@@ -418,12 +437,16 @@ namespace std::desktop {
                 // A failed native query is not proof of destruction. Keep
                 // both HWND and callback storage intact until a retry.
                 if (current == nullptr && code != 0) { return destroy_failed(code); }
-                if (current == this.state.get()) {
-                    if (win32::DestroyWindow(this.handle) == win32::BOOL::FALSE) {
-                        return destroy_failed((u32)win32::GetLastError());
-                    }
+                if (current != this.state.get()) { return destroy_failed(error_invalid_handle); }
+                // DestroyWindow can dispatch closing messages and user
+                // hooks. A nested destroy cannot release this state
+                // until this native operation has returned.
+                callback_pin destroying = @owned->pin_callback();
+                if (win32::DestroyWindow(this.handle) == win32::BOOL::FALSE) {
+                    return destroy_failed((u32)win32::GetLastError());
                 }
             }
+            if (!retire_window_state(@*owned)) { return destroy_failed(error_invalid_handle); }
             this.handle = nullptr;
             @this.state.reset();
             --live_windows;

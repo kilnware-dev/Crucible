@@ -1,0 +1,115 @@
+# Per-component pointer access and anti-laundering witnesses.
+
+[outer_mut_only]
+source = "outer_mut_only.cb"
+basis = "implementation"
+state-proofs = true
+check = true
+
+[base_mut_only]
+source = "base_mut_only.cb"
+basis = "implementation"
+state-proofs = true
+check = true
+
+[three_independent_components]
+source = "three_independent_components.cb"
+basis = "implementation"
+state-proofs = true
+check = true
+
+[alias_component]
+source = "alias_component.cb"
+basis = "implementation"
+state-proofs = true
+check = true
+
+[mutable_pointer_reference]
+source = "mutable_pointer_reference.cb"
+basis = "implementation"
+state-proofs = true
+check = true
+
+[readonly_pointer_reference]
+source = "readonly_pointer_reference.cb"
+basis = "implementation"
+state-proofs = true
+check = true
+
+[base_mut_does_not_grant_outer_write]
+source = "base_mut_does_not_grant_outer_write.cb"
+basis = "implementation"
+state-proofs = true
+reject = { code = "CAT1006" }
+
+[outer_mut_does_not_grant_base_write]
+source = "outer_mut_does_not_grant_base_write.cb"
+basis = "implementation"
+state-proofs = true
+reject = { code = "CAT1006" }
+
+[third_does_not_grant_middle_write]
+source = "third_does_not_grant_middle_write.cb"
+basis = "implementation"
+state-proofs = true
+reject = { code = "CAT1006" }
+
+[implicit_writable_outer_laundering_rejected]
+source = "implicit_writable_outer_laundering_rejected.cb"
+basis = "implementation"
+state-proofs = true
+reject = { code = "CAT1006" }
+
+[explicit_writable_outer_laundering_rejected]
+source = "explicit_writable_outer_laundering_rejected.cb"
+basis = "implementation"
+state-proofs = true
+reject = { code = "CAT1006" }
+
+[readonly_outer_weakening_allowed]
+source = "readonly_outer_weakening_allowed.cb"
+basis = "implementation"
+state-proofs = true
+check = true
+
+[raw_pointer_slot_laundering_rejected]
+source = "raw_pointer_slot_laundering_rejected.cb"
+basis = "implementation"
+state-proofs = true
+reject = { code = "CAT1010" }
+
+[raw_pointer_slot_write_laundering_rejected]
+source = "raw_pointer_slot_write_laundering_rejected.cb"
+basis = "implementation"
+state-proofs = true
+reject = { code = "CAT1010" }
+
+[dependent_mutable_pointer_reference]
+source = "dependent_mutable_pointer_reference.cb"
+basis = "implementation"
+state-proofs = true
+check = true
+
+[dependent_readonly_pointer_reference]
+source = "dependent_readonly_pointer_reference.cb"
+basis = "implementation"
+state-proofs = true
+check = true
+
+[dependent_readonly_pointer_reference_rejects_mutation]
+source = "dependent_readonly_pointer_reference_rejects_mutation.cb"
+basis = "implementation"
+state-proofs = true
+reject = { code = "CAT1006" }
+
+[direct_readonly_placement_rejected]
+source = "direct_readonly_placement_rejected.cb"
+basis = "implementation"
+state-proofs = true
+reject = { code = "CAT1006", message = "placement construction requires a mutable storage designation", line = 6 }
+
+[readonly_pointer_object_in_mutable_storage]
+source = "readonly_pointer_object_in_mutable_storage.cb"
+basis = "implementation"
+state-proofs = true
+check = true

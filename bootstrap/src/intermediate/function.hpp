@@ -132,9 +132,10 @@ struct Function {
         usize before_instruction{};
         Value::ID address;
         SourceSpan span{};
-        enum class Kind : u08 { Scope, Unsupported, DirectRelinquish, IndirectRelinquish, Discard, Abandon, MemberRelinquish, MemberEnd, CheckDestroy, DestroyMember, ConditionalScope, SumPayloadRelinquish, SumPayloadEnd };
+        enum class Kind : u08 { Scope, Unsupported, DirectRelinquish, IndirectRelinquish, Discard, Abandon, MemberRelinquish, MemberEnd, CheckDestroy, DestroyMember, ConditionalScope, SumPayloadRelinquish, SumPayloadEnd, ReplaceMember, ReplaceLocal, TransferTemporary };
         Kind kind{Kind::Scope};
         usize member_index{}; // semantic field/element slot for ordinary destruction
+        Value::ID relocation_destination{}; // actual generated sum/temporary transfer destination or assignment-only lexical replacement designation
     };
     std::vector<LifetimeEnd> lifetime_ends;
 
@@ -178,6 +179,11 @@ struct Function {
     // retains source rather than assigning a native instance symbol.
     bool source_replayed_template{};
     bool source_replayed_atomic_fence{}; // pure Cinnabar wrapper replayed in each source consumer
+    bool source_defer_candidate{}; // optional independent source inference, not an ABI decision
+    bool source_standalone_contracts_allowed{}; // exact conservative CBI publication gate; byte contracts have their own gate
+    bool source_private_abi_callback{}; // compiler-owned internal source-only ABI, actual retained address use requires proof
+    bool source_private_tls_accessor{}; // compiler-owned source-only per-thread initialization; actual-call root only
+    bool source_replayed_caller_requirements{}; // source-only caller-bound lifetime closure; never link an archived body
 };
 
 } // namespace intermediate

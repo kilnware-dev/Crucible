@@ -1,4 +1,5 @@
 #include "frontend/narrow_string.hpp"
+#include "frontend/wide_string.hpp"
 #include "core/integer_literal.hpp"
 #include "core/intrinsic.hpp"
 #include "intermediate/native_symbol.hpp"
@@ -173,25 +174,13 @@ core::Result<llvm::Value*> llvm_lowerer::lower_instruction(const intermediate::F
         // as symbolic template arguments. Only the other encodings use the
         // existing wide-literal path, never a failed narrow decoding.
         const auto encoding = frontend::string_literal_encoding(spelling);
-        std::string value;
-        if (encoding == frontend::StringLiteralEncoding::narrow) {
-            auto decoded = frontend::decode_narrow_string(spelling);
-            if (!decoded)
-                return std::unexpected(core::Error{core::ErrorCode::SemanticError, instruction.span,
-                    "invalid narrow string literal code-unit encoding"});
-            value = std::move(*decoded);
-        } else if (encoding == frontend::StringLiteralEncoding::wide) {
-            value = decode_string_literal(spelling);
-        } else {
-            return std::unexpected(core::Error{core::ErrorCode::SemanticError, instruction.span,
-                "invalid string literal encoding prefix"});
-        }
         if (builtin_kind(instruction.type) == frontend::Token::Kind::kw_wchar) {
-            llvm::SmallVector<llvm::UTF16, 32> utf16;
-            if (!llvm::convertUTF8ToUTF16String(value, utf16))
-                return std::unexpected(core::Error{core::ErrorCode::SemanticError, instruction.span, "invalid UTF-8 string literal"});
-            utf16.push_back(0);
-            auto* data = llvm::ConstantDataArray::get(context, llvm::ArrayRef<llvm::UTF16>(utf16));
+            auto utf16=frontend::decode_wide_string_units(spelling);
+            if (!utf16)
+                return std::unexpected(core::Error{core::ErrorCode::SemanticError, instruction.span,
+                    "invalid wide string literal code-unit encoding"});
+            utf16->push_back(0);
+            auto* data = llvm::ConstantDataArray::get(context, llvm::ArrayRef<std::uint16_t>(*utf16));
             auto* global = reuse_literal(instruction, data, false);
             if (!global) {
                 global = new llvm::GlobalVariable(module, data->getType(), true,
@@ -202,10 +191,16 @@ core::Result<llvm::Value*> llvm_lowerer::lower_instruction(const intermediate::F
             remember_literal(instruction, global, false);
             return global;
         }
-        auto* initializer = llvm::ConstantDataArray::getString(context, value, true);
+        std::optional<std::string> value;
+        if (encoding==frontend::StringLiteralEncoding::narrow) value=frontend::decode_narrow_string(spelling);
+        else if (encoding==frontend::StringLiteralEncoding::wide) value=frontend::decode_wide_string_bytes(spelling);
+        if (!value)
+            return std::unexpected(core::Error{core::ErrorCode::SemanticError,instruction.span,
+                "invalid string literal code-unit encoding"});
+        auto* initializer = llvm::ConstantDataArray::getString(context, *value, true);
         auto* global = reuse_literal(instruction, initializer, false);
         if (!global) {
-            global = builder.CreateGlobalString(value, "string", 0, &module);
+            global = builder.CreateGlobalString(*value, "string", 0, &module);
             if (replaying) literal_changes.insert(global);
         }
         remember_literal(instruction, global, false);
@@ -378,7 +373,22 @@ core::Result<llvm::Value*> llvm_lowerer::lower_instruction(const intermediate::F
             return std::unexpected(core::Error{core::ErrorCode::SemanticError, instruction.span,
                                                "IR pointer offset has an invalid pointer, index, or element type"});
         }
-        return builder.CreateGEP(element_type, pointer->second, index->second, "element.address");
+        auto* displacement=index->second;
+        if (instruction.operation==frontend::Token::Kind::punc_minus) {
+            // Negate at the target pointer index width, not at a narrow
+            // source integer width. The proof checks representability and
+            // the actual signed mathematical byte displacement first.
+            const auto& layout=module.getDataLayout();
+            const auto address_space=pointer->second->getType()->getPointerAddressSpace();
+            if (layout.getIndexSizeInBits(address_space)!=program.target_layout.pointer_size*8 ||
+                layout.getPointerSizeInBits(address_space)!=program.target_layout.pointer_size*8)
+                return std::unexpected(core::Error{core::ErrorCode::UnsupportedFeature,instruction.span,
+                    "pointer retreat target index width differs from its verified pointer displacement width"});
+            auto* index_type=llvm::IntegerType::get(context,layout.getIndexSizeInBits(address_space));
+            displacement=builder.CreateIntCast(displacement,index_type,instruction.boolean,"retreat.index");
+            displacement=builder.CreateNeg(displacement,"retreat.displacement");
+        }
+        return builder.CreateGEP(element_type, pointer->second, displacement, "element.address");
     }
 
     if (instruction.kind == intermediate::Function::Instruction::Kind::MakeResult) {

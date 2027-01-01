@@ -327,6 +327,13 @@ namespace std {
     class thread_payload {
         fn thread_payload(mut stop_state* state, callable_t$ callable) ! var
             : this.token = stop_token(state), this.callable = $callable {}
+        // The native system ABI entry invokes this concrete payload directly.
+        // Ownership of the payload is consumed by that entry on success.
+        fn invoke(mut this) {
+            callable_t& action = this.callable;
+            stop_token token(this.token);
+            action($token);
+        }
         stop_token token;
         callable_t callable;
     }
@@ -337,24 +344,10 @@ namespace std {
         unique<thread_payload<callable_t>, raw_thread_deleter<thread_payload<callable_t>>> raw(data);
         new thread_payload<callable_t>(state, $callable) @ (data);
         unique<thread_payload<callable_t>> data_owner(@raw.release());
-        mut thread_packet* packet = allocate_thread_storage<thread_packet>();
-        new thread_packet() @ (packet);
-        packet->data = data;
-        thread_action invoke = [](mut void* context) {
-            mut thread_payload<callable_t>* data = (mut thread_payload<callable_t>*)context;
-            callable_t& action = data->callable;
-            stop_token token(data->token);
-            action($token);
-            discard $*data;
-            free(data);
-        };
-        packet->invoke = invoke;
-        // The native entry may run immediately and consume both allocations.
+        // The native entry may run immediately and consume this allocation.
         discard @data_owner.release();
-        return start_native_thread(packet, @id) ?? {
+        return start_native_thread<thread_payload<callable_t>>(data, @id) ?? {
             raise default failure: {
-                discard $*packet;
-                free(packet);
                 discard $*data;
                 free(data);
                 raise $failure;

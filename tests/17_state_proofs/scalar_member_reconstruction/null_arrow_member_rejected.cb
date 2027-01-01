@@ -1,0 +1,6 @@
+class Pair { public: i32 left; i32 right; fn Pair(i32 l,i32 r): this.left=l,this.right=r {} }
+fn main(i32 argc,char** argv)->i32 {
+    mut Pair* pointer=nullptr;
+    discard $pointer->left;
+    return 0;
+}

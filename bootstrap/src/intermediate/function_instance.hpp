@@ -33,6 +33,10 @@ struct FunctionBuild {
     };
 
     Function function;
+    // Number of instructions prepended to the entry block by generated
+    // hidden-temporary setup. Earlier declaration slices relocate with
+    // that prefix, exactly as existing lifetime endpoints do.
+    usize entry_prefix_growth{};
     Type ordinary_return_type;
     bool deduce_lambda_result{};
     bool deduced_lambda_result{};

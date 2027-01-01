@@ -304,6 +304,30 @@ core::Result<Value::ID> ast_lowerer::lower_binary_expression(FunctionBuild& buil
                 return lower_member_call(build, call, expression.span, {}, {}, {}, false, *lvalue, true);
             }
         }
+        // The compiler-owned local binding's stable address is distinct
+        // from the actual old designation captured for this assignment.
+        // Evaluate the snapshot before the RHS, so nested replacement or
+        // relocation cannot silently renew an already evaluated alias.
+        Value::ID lexical_replacement_owner{};
+        if (program.state_proofs && binary.left.kind==context.expressions.kind<frontend::ast::expr::Reference>() &&
+            !lvalue->type.pointer_depth && builtin_kind(lvalue->type)==frontend::Token::Kind::none) {
+            const auto name=context.expressions.get<frontend::ast::expr::Reference>(binary.left).name;
+            const auto* binding=lookup_local(build.scopes,build.lookup_scope_floor,name,LocalLookupMode::addressable);
+            const auto* definition=program.find(lvalue->type.class_type);
+            if (binding && binding->address==lvalue->address && !binding->borrowed && !binding->parameter && !binding->readonly &&
+                !binding->relocated && !binding->owns_failure_storage && !binding->temporary_union_owner && binding->destruction_flag &&
+                definition && !definition->result_type && !definition->untagged_union && !definition->array_element.class_type && definition->virtual_slots.empty()) {
+                usize owners=0,allocations=0;
+                for (const auto& scope:build.scopes) for (const auto& candidate:scope)
+                    if (candidate.address==binding->address) ++owners;
+                for (const auto& block:build.function.blocks) for (const auto& ins:block.instructions)
+                    if (ins.result==binding->address && ins.kind==Function::Instruction::Kind::Allocate && !ins.boolean && ins.operand_type==binding->type) ++allocations;
+                if (owners==1 && allocations==1) {
+                    const auto snapshot=snapshot_owned_local_address(build,binding->address,expression.span);
+                    if (snapshot!=binding->address) {lexical_replacement_owner=binding->address;lvalue->address=snapshot;}
+                }
+            }
+        }
         auto value = lower_union_initializer(build, binary.right, lvalue->type);
         if (!value) {
             return std::unexpected(value.error());
@@ -320,11 +344,46 @@ core::Result<Value::ID> ast_lowerer::lower_binary_expression(FunctionBuild& buil
         if (object) {
             for (const auto& scope : build.scopes) {
                 for (const auto& binding : scope) {
-                    if (binding.address == lvalue->address && binding.relocated)
+                    if (binding.address == (lexical_replacement_owner?lexical_replacement_owner:lvalue->address) && binding.relocated)
                         return std::unexpected(core::Error {core::ErrorCode::SemanticError, expression.span,
                             "assignment source evaluation relocated the destination"});
                 }
             }
+            // A built-in member assignment is destruction followed by
+            // construction in the same member storage, not a write through
+            // the old member's ended subobject identities. Use a fresh
+            // assignment-only designation (the native conversion is an
+            // identity) so old pointers/references cannot be rebound when
+            // proof establishes the replacement's fresh lifetime.
+            const auto* replacement_type=program.find(lvalue->type.class_type);
+            const bool member_replacement=program.state_proofs &&
+                binary.left.kind==context.expressions.kind<frontend::ast::expr::MemberAccess>() &&
+                replacement_type && !replacement_type->result_type && !replacement_type->untagged_union &&
+                !replacement_type->array_element.class_type && replacement_type->virtual_slots.empty();
+            if (member_replacement) {
+                const auto address_type=build.value_types.at(lvalue->address);
+                const auto fresh=make_value(build,address_type,expression.span);
+                I identity{};identity.kind=I::Kind::Conversion;identity.result=fresh;
+                identity.type=address_type;identity.operand_type=address_type;
+                identity.arguments={lvalue->address};identity.span=expression.span;
+                append_instruction(build,std::move(identity));
+                lvalue->address=fresh;
+            }
+            const auto destroy_for_assignment=[&]()->core::Result<void> {
+                auto destroyed=destroy_object(build,lvalue->type,lvalue->address,expression.span);
+                if (!destroyed) return destroyed;
+                if (lexical_replacement_owner) {
+                    const auto point=build.function.blocks.at(build.current_block.index()).instructions.size();
+                    build.function.lifetime_ends.push_back({build.current_block,point,lexical_replacement_owner,expression.span,
+                        Function::LifetimeEnd::Kind::ReplaceLocal,0,lvalue->address});
+                } else if (member_replacement) {
+                    const auto point=build.function.blocks.at(build.current_block.index()).instructions.size();
+                    build.function.lifetime_ends.push_back({build.current_block,point,lvalue->address,expression.span,
+                        Function::LifetimeEnd::Kind::ReplaceMember});
+                    build.function.lifetime_transitions.push_back({build.current_block,point,lvalue->address,{},lvalue->type,expression.span,true});
+                }
+                return {};
+            };
             const auto found = build.designated_values.find(*value);
             if (found != build.designated_values.end()) {
                 auto allowed = implicit_copyable(lvalue->type, expression.span);
@@ -350,7 +409,7 @@ core::Result<Value::ID> ast_lowerer::lower_binary_expression(FunctionBuild& buil
                         .kind = Term::Kind::ConditionalBranch, .condition = same,
                         .target = done, .alternate_target = replace, .span = expression.span};
                     build.current_block = replace;
-                    auto destroyed = destroy_object(build, lvalue->type, lvalue->address, expression.span);
+                    auto destroyed = destroy_for_assignment();
                     if (!destroyed) return std::unexpected(destroyed.error());
                     // A fallible copy after destruction would require tracking an
                     // unoccupied destination on its failure paths. Reject for now.
@@ -363,7 +422,7 @@ core::Result<Value::ID> ast_lowerer::lower_binary_expression(FunctionBuild& buil
                     auto copied = copy_for_value(build, *value, expression.span);
                     if (!copied) return copied;
                     value = *copied;
-                    auto destroyed = destroy_object(build, lvalue->type, lvalue->address, expression.span);
+                    auto destroyed = destroy_for_assignment();
                     if (!destroyed) return std::unexpected(destroyed.error());
                     I store{};
                     store.kind = I::Kind::Store; store.type = lvalue->type;
@@ -372,12 +431,32 @@ core::Result<Value::ID> ast_lowerer::lower_binary_expression(FunctionBuild& buil
                 }
             } else {
                 consume_associated_value(build, *value, expression.span);
-                auto destroyed = destroy_object(build, lvalue->type, lvalue->address, expression.span);
+                auto destroyed = destroy_for_assignment();
                 if (!destroyed) return std::unexpected(destroyed.error());
                 I store{};
                 store.kind = I::Kind::Store; store.type = lvalue->type;
                 store.arguments = {lvalue->address, *value}; store.span = expression.span;
                 append_instruction(build, std::move(store));
+                // The fresh RHS construction is consumed by this actual
+                // representation transfer, not independently destroyed.
+                // Prove the destination received its complete value before
+                // retiring the temporary's old storage/aliases. A lexical
+                // or associated owner cannot masquerade as this temporary.
+                if (lexical_replacement_owner) {
+                    const auto temporary=build.construction_storage.find(*value);
+                    if (temporary!=build.construction_storage.end() && temporary->second!=lexical_replacement_owner &&
+                        !build.failure_storage.contains(temporary->second)) {
+                        bool local=false;
+                        for (const auto& scope:build.scopes) for (const auto& binding:scope)
+                            if (binding.address==temporary->second) local=true;
+                        if (!local) {
+                            const auto point=build.function.blocks.at(build.current_block.index()).instructions.size();
+                            build.function.lifetime_ends.push_back({build.current_block,point,temporary->second,expression.span,
+                                Function::LifetimeEnd::Kind::TransferTemporary,0,lvalue->address});
+                            build.construction_storage.erase(temporary);
+                        }
+                    }
+                }
             }
             const auto result = make_value(build, lvalue->type, expression.span);
             I load{};
@@ -494,15 +573,24 @@ core::Result<Value::ID> ast_lowerer::lower_binary_expression(FunctionBuild& buil
         left_type.mutable_pointers != right_type.mutable_pointers) {
         auto common = left_type;
         common.mutable_pointers &= right_type.mutable_pointers;
+        // A common comparison type must not expose a writable outer slot
+        // above any differing inner qualification.
+        const auto different=left_type.mutable_pointers ^ right_type.mutable_pointers;
+        for (u32 level=0;level<64;++level) {
+            const auto bit=u64{1}<<level;
+            if (different & bit) {common.mutable_pointers &= bit-1;break;}
+        }
         left = convert_implicit(build, *left, common, expression.span);
         if (!left) return left;
         right = convert_implicit(build, *right, common, expression.span);
         if (!right) return right;
         left_type = right_type = common;
     }
-    if (binary.operation == frontend::Token::Kind::punc_plus &&
+    const bool pointer_retreat=binary.operation==frontend::Token::Kind::punc_minus &&
+        left_type.pointer_depth>0 && is_integer_type(right_type);
+    if (pointer_retreat || (binary.operation == frontend::Token::Kind::punc_plus &&
         ((left_type.pointer_depth > 0 && is_integer_type(right_type)) ||
-         (right_type.pointer_depth > 0 && is_integer_type(left_type)))) {
+         (right_type.pointer_depth > 0 && is_integer_type(left_type))))) {
         const Type pointer_type = left_type.pointer_depth > 0 ? left_type : right_type;
         if (expected != Type{} && pointer_type != expected && !implicit_conversion_rank(pointer_type, expected)) {
             return std::unexpected(core::Error{core::ErrorCode::SemanticError, expression.span,
@@ -512,10 +600,19 @@ core::Result<Value::ID> ast_lowerer::lower_binary_expression(FunctionBuild& buil
             return std::unexpected(core::Error{core::ErrorCode::SemanticError, expression.span, "function pointer arithmetic is invalid"});
         Type element_type = pointer_type;
         element_type.remove_pointers();
+        if (pointer_retreat && is_void_type(element_type))
+            return std::unexpected(core::Error{core::ErrorCode::SemanticError, expression.span,"pointer retreat requires an object element type"});
         if (auto completed = complete_class(element_type, expression.span); !completed) return std::unexpected(completed.error());
         const Value::ID result = make_value(build, pointer_type, expression.span);
         Function::Instruction offset{};
         offset.kind = Function::Instruction::Kind::PointerOffset;
+        if (pointer_retreat) {
+            offset.operation=frontend::Token::Kind::punc_minus;
+            const auto index_kind=builtin_kind(right_type);
+            using K=frontend::Token::Kind;
+            offset.boolean=index_kind==K::kw_i08 || index_kind==K::kw_i16 || index_kind==K::kw_i32 ||
+                index_kind==K::kw_i64 || index_kind==K::kw_i128 || index_kind==K::kw_ptrdiff;
+        }
         offset.result = result;
         offset.type = pointer_type;
         offset.operand_type = element_type;

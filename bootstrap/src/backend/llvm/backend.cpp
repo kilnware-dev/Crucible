@@ -520,7 +520,13 @@ static core::Result<void> compile_impl(const intermediate::Program& program, con
     // must also supply the native implementation. Never re-open a mutable
     // library path after its producer evidence has been established.
     std::map<std::filesystem::path,std::filesystem::path> thread_archive_copies;
-    for (const auto& [link,bytes]:program.verified_thread_archives) {
+    auto exact_archives=program.verified_thread_archives;
+    for (const auto& [link,bytes]:program.verified_source_global_archives) {
+        if (auto prior=exact_archives.find(link);prior!=exact_archives.end()) {
+            if (!bytes || !prior->second || *prior->second!=*bytes) return fail("conflicting verified native archive bytes");
+        } else exact_archives.emplace(link,bytes);
+    }
+    for (const auto& [link,bytes]:exact_archives) {
         if (!bytes || std::find(program.native_links.begin(),program.native_links.end(),link)==program.native_links.end())
             return fail("verified thread archive lacks its native dependency");
         llvm::SmallVector<char,128> temporary;
@@ -650,7 +656,9 @@ static core::Result<void> compile_impl(const intermediate::Program& program, con
 
     return {};
 #elif defined(CRUCIBLE_LINKER_DRIVER)
-    std::string linker{CRUCIBLE_LINKER_DRIVER};
+    const auto tool = resolve_native_tool({"c++", "clang++", "g++"}, CRUCIBLE_LINKER_DRIVER);
+    if (!tool) return fail("native C++ linker driver not found; supply c++, clang++ or g++ beside crucible or on PATH");
+    const auto& linker = *tool;
     std::vector<std::string> argument_storage{linker};
     if (native_archive) argument_storage.push_back("-Wl,--whole-archive");
     argument_storage.push_back(object_path.string());

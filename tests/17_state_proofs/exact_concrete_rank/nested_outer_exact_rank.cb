@@ -1,0 +1,9 @@
+fn main(i32 argc, char** argv) -> i32 {
+    mut usize sum=0;
+    for (usize i=0; i<80; ++i) {
+        mut usize slot=1;
+        while(slot != 0) { slot=(slot+1)&1; sum=sum+1; }
+    }
+    if(sum!=80) { i32* bad=nullptr; discard *bad; }
+    return 0;
+}

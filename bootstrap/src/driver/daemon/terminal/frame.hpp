@@ -3,6 +3,7 @@
 #include <llvm/ADT/StringRef.h>
 #include <llvm/Support/Unicode.h>
 #include <algorithm>
+#include <optional>
 #include <string>
 #include <string_view>
 
@@ -79,8 +80,8 @@ struct TerminalFrame {
     std::size_t width, height, left, right;
     bool split;
 
-    TerminalFrame(std::size_t width, std::size_t height)
-        : width(width), height(height), left(width - 2), right(0), split(width >= 64 && height >= 13) {
+    TerminalFrame(std::size_t width, std::size_t height, bool allow_split = true)
+        : width(width), height(height), left(width - 2), right(0), split(allow_split && width >= 64 && height >= 13) {
         if (split) {
             // Source diagnostics need more cells than the status/log pane.
             // Keep at least a balanced split when the overall width is small.
@@ -94,9 +95,17 @@ struct TerminalFrame {
         return repeat_glyph(utf8_text(u8"\u2500"), count);
     }
 
+    static std::string heading_label(std::string_view label, std::size_t cells) {
+        // Keep a visible trailing rule and mark clipped headings explicitly.
+        if (cells <= 4) return {};
+        const auto available = cells - 4;
+        if (characters(label) <= available) return std::string(label);
+        return clipped(label, available - 1) + utf8_text(u8"\u2026");
+    }
+
     static std::string heading(std::string_view label, std::size_t cells) {
-        if (cells <= 3 || label.empty()) return horizontal(cells);
-        auto text = clipped(label, cells - 3);
+        if (cells <= 4 || label.empty()) return horizontal(cells);
+        auto text = heading_label(label, cells);
         return horizontal(1) + " " + text + " " + horizontal(cells - characters(text) - 3);
     }
 
@@ -112,9 +121,18 @@ struct TerminalFrame {
             (split ? bar + " " + padded(second, right - 2) + " " : std::string{}) + bar;
     }
 
-    std::string separator() const {
-        return utf8_text(u8"\u251c") + horizontal(left) +
-            (split ? utf8_text(u8"\u2534") + horizontal(right) : std::string{}) +
+    // A visible diagnostic gutter at the last body row meets this
+    // horizontal rule at its own column, not in an unjoined line segment.
+    // Gutters are content-relative cells (excluding the pane inset).
+    std::string separator(std::optional<std::size_t> left_gutter = {},
+                          std::optional<std::size_t> right_gutter = {}) const {
+        const auto rule = [](std::size_t cells, std::optional<std::size_t> gutter) {
+            if (!gutter || cells < 3 || *gutter >= cells - 2) return horizontal(cells);
+            const auto before = *gutter + 1;
+            return horizontal(before) + utf8_text(u8"\u2534") + horizontal(cells - before - 1);
+        };
+        return utf8_text(u8"\u251c") + rule(left, left_gutter) +
+            (split ? utf8_text(u8"\u2534") + rule(right, right_gutter) : std::string{}) +
             utf8_text(u8"\u2524");
     }
 

@@ -9,6 +9,7 @@
 #include "intermediate/proof/byte_contract.hpp"
 #include "intermediate/proof/thread_contract.hpp"
 #include <map>
+#include <set>
 #include "intermediate/instantiation/instantiator.hpp"
 
 #include <deque>
@@ -117,6 +118,20 @@ struct Program {
     std::map<std::string,proof::ThreadContract> imported_thread_contracts;
     std::map<usize,proof::ThreadContract> exported_thread_contracts;
     std::map<std::filesystem::path,std::shared_ptr<const std::string>> verified_thread_archives;
+    // Source-only storage never has a producer native symbol. It is
+    // materialized once, only by the final executable, under its owner/name.
+    bool materialize_source_globals{};
+    std::set<std::pair<std::string,std::string>> source_global_declarations;
+    std::set<usize> materialized_source_global_slots, omitted_source_global_slots;
+    // Exact compiler-lowered, straight-line declaration initializer slice.
+    // Only the ordinary immutable record projection consumes these ranges.
+    struct SourceGlobalInitializer {
+        Function::ID function;
+        Function::BasicBlock::ID block;
+        usize begin{}, end{};
+    };
+    std::map<usize,SourceGlobalInitializer> source_global_initializers;
+    std::map<std::filesystem::path,std::shared_ptr<const std::string>> verified_source_global_archives;
     struct DebugSource {
         std::filesystem::path path;
         std::shared_ptr<const std::string> raw;

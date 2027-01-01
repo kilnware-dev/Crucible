@@ -1,0 +1,1 @@
+fn set(const i32 mut*& p, auto(p) i32& out) { out=42; } fn main(i32 argc,char** argv)->i32 { i32 a=1; i32* p=&a; i32 out=0; set(@p,@out); return out; }

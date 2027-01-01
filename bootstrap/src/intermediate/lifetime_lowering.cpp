@@ -3,6 +3,7 @@
 #include "frontend/ast/decl/function.hpp"
 #include "frontend/ast/expr/reference.hpp"
 #include "frontend/ast/expr/unary.hpp"
+#include "frontend/numeric_literal.hpp"
 #include "intermediate/ast_lowerer.hpp"
 #include "intermediate/native_symbol.hpp"
 #include <limits>
@@ -176,18 +177,40 @@ core::Result<LValue> ast_lowerer::relocate_location(FunctionBuild& build, fronte
                             const auto k=builtin_kind(type);
                             return !type.reference_access && (type.pointer_depth || (k!=frontend::Token::Kind::none && k!=frontend::Token::Kind::kw_void));
                         };
-                        const auto* cls=program.find(location->type.class_type);
-                        bool supported=trivial(location->type);
-                        if (!supported && cls && !cls->untagged_union && !cls->result_type && !cls->array_element.class_type && cls->virtual_slots.empty() &&
-                            std::all_of(cls->fields.begin(),cls->fields.end(),[&](const auto& field){return trivial(field.type);})) {
-                            auto selected=move_constructor(location->type,operand.span);
-                            if (!selected) return std::unexpected(selected.error());
-                            supported=!*selected || function(*selected).defaulted;
-                        }
-                        // Arbitrary user-defined moves or nested object
-                        // effects need a full active-payload proof, not a
-                        // fabricated independent storage identity.
-                        if (supported) event=End::SumPayloadRelinquish;
+                        // Recursively generated moves of a bounded ordinary
+                        // record tree have an actual field-wise transition.
+                        // In particular an empty stateless member is a real
+                        // nested object, not grounds to discard ownership of
+                        // the enclosing sum. Arbitrary custom move bodies,
+                        // arrays, unions and virtual subobjects remain out of
+                        // this small generated-move proof slice.
+                        usize nodes=0;
+                        const auto generated=[&](auto&& self,Type type,usize depth)->core::Result<bool> {
+                            if (++nodes>64 || depth>16 || type.reference_access) return false;
+                            if (trivial(type)) return true;
+                            // This is an optional proof classification, not a
+                            // source-level request to make a hidden field type
+                            // visible. The enclosing completed layout already
+                            // validated its by-value fields. If the class does
+                            // not have a known layout, leave the event unsupported.
+                            const auto* cls=program.find(type.class_type);
+                            if (!cls || !cls->layout_complete || cls->incomplete || cls->untagged_union || cls->result_type ||
+                                cls->array_element.class_type || cls->function_signature || !cls->virtual_slots.empty() ||
+                                cls->builtin_type!=frontend::Token::Kind::none) return false;
+                            const auto fields=cls->fields; // move resolution can instantiate additional classes
+                            auto selected=move_constructor(type,operand.span);
+                            if (!selected) return false;
+                            if (*selected && !function(*selected).defaulted) return false;
+                            for (const auto& field:fields) {
+                                auto supported=self(self,field.type,depth+1);
+                                if (!supported) return std::unexpected(supported.error());
+                                if (!*supported) return false;
+                            }
+                            return true;
+                        };
+                        auto supported=generated(generated,location->type,0);
+                        if (!supported) return std::unexpected(supported.error());
+                        if (*supported) event=End::SumPayloadRelinquish;
                     }
             }
         }
@@ -728,34 +751,49 @@ core::Result<Value::ID> ast_lowerer::copy_object(FunctionBuild& build, Type type
                         return std::unexpected(core::Error {core::ErrorCode::SemanticError, span, "class has no copy constructor"});
                 }
             }
-            struct OwnerGuard {
-                FunctionBuild& build;
-                frontend::ast::decl::Class::ID saved;
-                ~OwnerGuard() { build.owner_class = saved; }
-            } guard {build, build.owner_class};
-            if (definition.declaration.index)
-                build.owner_class = frontend::ast::decl::Class::ID {static_cast<u32>(definition.declaration.index.index() + 1)};
-            for (usize index = 0; index < definition.fields.size(); ++index) {
-                const auto& member = definition.fields[index];
-                auto pointer = member.type;
-                ++pointer.pointer_depth;
-                auto address = [&](Value::ID object) {
-                    const auto result = make_value(build, pointer, member.span);
-                    I field {};
-                    field.kind = I::Kind::FieldAddress;
-                    field.result = result;
-                    field.type = pointer;
-                    field.operand_type = type;
-                    field.field_index = index;
-                    field.span = member.span;
-                    field.arguments = {object};
-                    append_instruction(build, std::move(field));
-                    return result;
-                };
-                const auto target = address(destination);
-                const auto origin = address(source);
-                auto copied = copy_object(build, member.type, target, origin, member.span, false, true);
-                if (!copied) return std::unexpected(copied.error());
+            const auto element=definition.array_element;
+            if (definition.layout_complete && definition.array_count && element.class_type &&
+                !element.pointer_depth && !element.reference_access && definition.virtual_slots.empty() &&
+                frontend::numeric_integer_kind(builtin_kind(element)).first) {
+                // A compiler-owned primitive integral array has no element
+                // copy constructor effects. Use its actual typed aggregate
+                // load/store, not synthesized element stores, so ordinary
+                // native code and proof snapshot semantics are identical.
+                const auto snapshot=make_value(build,type,span);
+                I load{};load.kind=I::Kind::Load;load.result=snapshot;load.type=type;
+                load.span=span;load.arguments={source};append_instruction(build,std::move(load));
+                I store{};store.kind=I::Kind::Store;store.type=type;
+                store.span=span;store.arguments={destination,snapshot};append_instruction(build,std::move(store));
+            } else {
+                struct OwnerGuard {
+                    FunctionBuild& build;
+                    frontend::ast::decl::Class::ID saved;
+                    ~OwnerGuard() { build.owner_class = saved; }
+                } guard {build, build.owner_class};
+                if (definition.declaration.index)
+                    build.owner_class = frontend::ast::decl::Class::ID {static_cast<u32>(definition.declaration.index.index() + 1)};
+                for (usize index = 0; index < definition.fields.size(); ++index) {
+                    const auto& member = definition.fields[index];
+                    auto pointer = member.type;
+                    ++pointer.pointer_depth;
+                    auto address = [&](Value::ID object) {
+                        const auto result = make_value(build, pointer, member.span);
+                        I field {};
+                        field.kind = I::Kind::FieldAddress;
+                        field.result = result;
+                        field.type = pointer;
+                        field.operand_type = type;
+                        field.field_index = index;
+                        field.span = member.span;
+                        field.arguments = {object};
+                        append_instruction(build, std::move(field));
+                        return result;
+                    };
+                    const auto target = address(destination);
+                    const auto origin = address(source);
+                    auto copied = copy_object(build, member.type, target, origin, member.span, false, true);
+                    if (!copied) return std::unexpected(copied.error());
+                }
             }
         }
     } else {
@@ -912,8 +950,10 @@ core::Result<Value::ID> ast_lowerer::finish_move(FunctionBuild& build, Type type
                 if (event.kind==End::MemberRelinquish) ending=End::MemberEnd;
                 if (event.kind==End::SumPayloadRelinquish) ending=End::SumPayloadEnd;
             }
-            build.function.lifetime_ends.push_back({build.current_block,
-                build.function.blocks.at(build.current_block.index()).instructions.size(),source,span,ending});
+            Function::LifetimeEnd endpoint{build.current_block,
+                build.function.blocks.at(build.current_block.index()).instructions.size(),source,span,ending};
+            if (ending==End::SumPayloadEnd) endpoint.relocation_destination=destination;
+            build.function.lifetime_ends.push_back(std::move(endpoint));
         }
     }
     if (*outcome) {

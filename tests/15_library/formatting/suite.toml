@@ -8,6 +8,11 @@ basis = "implementation"
 source = "limits.cb"
 run = { exit = 0, stdout = "0\n340282366920938463463374607431768211455\n-170141183460469231731687303715884105728\ntrue\n\"\"\n[]\n\"\\\"\\\\\\n\\t\\0\"\n" }
 
+[stdlib_owned_decimal_widths]
+basis = "implementation"
+source = "decimal_owned_widths.cb"
+run = { exit = 0, stdout = "-128\n127\n255\n-32768\n32767\n65535\n-2147483648\n2147483647\n4294967295\n-9223372036854775808\n9223372036854775807\n18446744073709551615\n0\n" }
+
 [concept_satisfied]
 basis = "implementation"
 source = "concept_satisfied.cb"

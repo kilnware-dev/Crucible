@@ -16,9 +16,10 @@ inline void print_usage(std::ostream& out) {
         "  crucible --batch build <manifest> <target>  Build a target and its prerequisites, then exit.\n"
         "  crucible --batch check <manifest> <target>  Validate source and static proofs without running tests.\n"
         "  crucible --batch test <manifest> <target>   Build if needed and run native tests.\n"
+        "  crucible test-suite [--jobs N]           Compile and run the embedded compiler regression catalog (development builds).\n"
         "  crucible --enable-mcp <manifest>         Expose an MCP workspace endpoint.\n"
         "  crucible --mcp --workspace <identity>    Connect to an existing MCP workspace.\n"
-        "  crucible --version                       Show compiler, language and CBI versions.\n"
+        "  crucible --version, -v                   Show compiler version and exit.\n"
         "  crucible --help                          Show this help and exit.\n\n"
         "Examples:\n"
         "  crucible\n"
@@ -74,11 +75,11 @@ inline constexpr ShellCommandHelp shell_help[] = {
         "Cancels the current revision, not future edits. Defaults to the selected target.", ShellCompletionKind::target},
     {"info", "info", "Show the open workspace and active configuration.",
         "Includes manifest path, target, profile, platform, native emission mode, and output directory."},
-    {"view", "view [workspace | log | help]", "Switch the interactive terminal view.",
-        "Shift+Tab cycles views; F1 opens help, F2 the workspace, F3 the log. Tab completes commands and Right accepts ghost text. PgUp/PgDn scroll logs and help. "
+    {"view", "view [workspace | help]", "Switch the interactive terminal view.",
+        "Shift+Tab switches views; F1 opens help, F2 command input, F3 enters workspace selection. Tab completes commands in input or switches selection pane. Arrow keys move the cursor, Shift+arrows select, Ctrl+C copies without interrupting. "
         "Available only in the full-screen terminal.", ShellCompletionKind::view},
     {"copy", "copy [diagnostics | log]", "Copy the selected target diagnostic or full terminal log.",
-        "Ctrl+Shift+C copies diagnostics (or the log when viewing it) when the terminal forwards the shortcut. Use copy log to copy all retained output. Full-screen terminal only.", ShellCompletionKind::copy},
+        "Ctrl+Shift+C copies diagnostics in input mode. In selection mode, Ctrl+C copies the highlighted range (or current row). Use copy log to copy all retained output. Full-screen terminal only.", ShellCompletionKind::copy},
     {"help", "help [command]", "Show this command reference or detailed help.",
         "Example: help build", ShellCompletionKind::command},
     {"exit", "exit | quit", "Close the workspace console.",

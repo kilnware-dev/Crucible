@@ -15,6 +15,8 @@ struct Verification {
     std::map<usize,ByteContract> byte_contracts;
     std::map<usize,std::string> record_contracts;
     std::map<usize,ThreadContract> thread_contracts;
+    std::set<usize> deferred_source_roots; // source-only unresolved caller obligations, no native binding
+    std::set<usize> verified_source_roots; // independent optional inference succeeded; preserve native binding
     bool cancelled{};
 };
 

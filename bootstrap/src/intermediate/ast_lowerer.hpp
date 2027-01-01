@@ -168,9 +168,10 @@ private:
     core::Result<Value::ID> lower_lambda_call(FunctionBuild& build, Value::ID callee,
         std::span<const frontend::ast::Expression::ID> arguments, SourceSpan span,
         bool mutable_receiver = false, std::span<const frontend::ast::Type::ID> explicit_arguments = {});
+    bool supported_lambda_pointer(Type target) const;
     core::Result<Value::ID> lambda_address(FunctionBuild& build, Type closure, Type target, SourceSpan span);
     core::Result<Function::ID> compile_lambda(LambdaClosure& closure, std::vector<Type> parameter_types,
-        std::vector<TemplateArgument> arguments, bool mutable_receiver);
+        std::vector<TemplateArgument> arguments, bool mutable_receiver, std::string native_abi = {});
     core::Result<std::pair<std::vector<Type>, std::vector<TemplateArgument>>> lambda_signature(
         const LambdaClosure& closure, std::span<const Type> actual, std::span<const Type> explicit_types, SourceSpan span);
     std::vector<Function::ID> instance_to_function;
@@ -499,6 +500,7 @@ private:
     core::Result<Value::ID> virtual_slot_address(FunctionBuild& build, Type type, Value::ID object, const std::vector<usize>& path, SourceSpan span);
     std::optional<std::vector<usize>> public_base_path(Class::ID source, Class::ID target) const;
     core::Result<Value::ID> qualify_reference(FunctionBuild& build, Value::ID value, Type target, SourceSpan span);
+    Value::ID snapshot_owned_local_address(FunctionBuild& build, Value::ID address, SourceSpan span);
     core::Result<Type> resolve_type(frontend::ast::Type::ID type, TypeSubstitution substitution, SourceSpan use_span);
     core::Result<std::vector<frontend::ast::Expression::ID>> expand_arguments(FunctionBuild& build,
         const std::vector<frontend::ast::Expression::ID>& arguments);

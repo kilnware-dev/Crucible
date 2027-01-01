@@ -1,0 +1,14 @@
+fn step(i32* source) -> i32 {
+    i32 copy=*source;
+    i32* local=&copy;
+    if (*local==0) { return 1; }
+    return *local+1;
+}
+fn main(i32 argc,char** argv)->i32 {
+    i32 count=0;
+    for (usize i=0;i<48;++i) {
+        count=step(&count);
+    }
+    if (count!=48) { i32* bad=nullptr; discard *bad; }
+    return 0;
+}

@@ -1,0 +1,25 @@
+
+abstract #memory heap;
+extern "C" abstract fn malloc(usize size) -> mut void* {
+    mut void* ptr = malloc(size);
+    if (ptr != nullptr) { heap += { ptr, size, 16 }; }
+    return ptr;
+}
+extern "C" abstract fn free(mut void* ptr) {
+    free(ptr);
+    if (ptr != nullptr) { heap -= ptr; }
+}
+#["state": {"operation": "terminate"}]
+extern "C" fn abort();
+
+fn main(i32 argc, char** argv) -> i32 {
+    mut void* p = malloc(64);
+    mut void* q = malloc(64);
+    if (argc == 2) {
+        mut void* tmp = p;
+        q = tmp; // causal assignment
+    }
+    free(p);
+    free(q); // expected primary
+    return 0;
+}

@@ -1,0 +1,40 @@
+include <clib>; import <clib>;
+class owned_buffer {
+  public:
+    fn owned_buffer() {}
+    fn data(mut this) -> mut char* { return this.storage; }
+    fn fill(mut this, usize count) {
+        for (usize index = 0; index <= count; ++index) {
+            @this.data()[index] = 'B';
+        }
+    }
+    mut char* storage;
+    u32 preserved;
+}
+class outer_buffer {
+  public:
+    fn outer_buffer() {}
+    fn fill(mut this, usize count) {
+        for (usize index = 0; index <= count; ++index) {
+            @this.inner.data()[index] = 'B';
+        }
+    }
+    owned_buffer inner;
+}
+fn main(i32 argc, char** argv) -> i32 {
+    outer_buffer buffer;
+    buffer.inner.preserved = 7;
+    mut char* scratch = (mut char*)clib::malloc(128);
+    if (scratch == nullptr) { return 0; }
+    for (usize index = 0; index < 128; ++index) { new char(void) @ (scratch + index); }
+    clib::memset(scratch, 65, 128);
+    buffer.inner.storage = scratch;
+    @buffer.fill(128);
+    if (buffer.inner.preserved != 7 || scratch[0] != 'B' || scratch[127] != 'B') {
+        i32* bad = nullptr; discard *bad;
+    }
+    for (usize index = 0; index < 128; ++index) { discard $scratch[index]; }
+    clib::free(scratch);
+    buffer.inner.storage = nullptr;
+    return 0;
+}

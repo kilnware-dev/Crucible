@@ -38,7 +38,7 @@ def load_suites(root):
         prefix = suite.parent.relative_to(root).as_posix()
         for name, case in data.items():
             label = f"{prefix}/{name}" if prefix != "." else name
-            if not isinstance(case, dict) or set(case) - {"source", "compile", "run", "reject", "platforms", "basis", "source-paths", "proofs"}:
+            if not isinstance(case, dict) or set(case) - {"source", "compile", "check", "run", "reject", "platforms", "basis", "source-paths", "proofs", "state-proofs"}:
                 raise TestError(f"{label}: expected a test table with known fields")
             source = case.get("source")
             if not isinstance(source, str) or not source or Path(source).is_absolute():
@@ -46,20 +46,31 @@ def load_suites(root):
             source_path = (suite.parent / source).resolve()
             if not source_path.is_relative_to(suite.parent.resolve()) or not source_path.is_file():
                 raise TestError(f"{label}: source must be an existing file inside the suite directory")
-            outcomes = set(case) & {"compile", "run", "reject"}
+            outcomes = set(case) & {"compile", "check", "run", "reject"}
             if len(outcomes) != 1:
-                raise TestError(f"{label}: specify exactly one of compile, run, or reject")
+                raise TestError(f"{label}: specify exactly one of compile, check, run, or reject")
             kind = next(iter(outcomes))
             expectation = case[kind]
-            if kind == "compile" and expectation is not True:
-                raise TestError(f"{label}: compile must be true")
+            if kind in ("compile", "check") and expectation is not True:
+                raise TestError(f"{label}: {kind} must be true")
             if kind == "reject":
-                if isinstance(expectation, dict):
-                    if (set(expectation) != {"code", "message"} or
-                        any(not isinstance(value, str) or not value for value in expectation.values())):
-                        raise TestError(f"{label}: reject needs a code and message substring")
-                elif not isinstance(expectation, str) or not expectation:
-                    raise TestError(f"{label}: reject must be a diagnostic code")
+                possibilities = expectation if isinstance(expectation, list) else [expectation]
+                if not possibilities:
+                    raise TestError(f"{label}: reject alternatives cannot be empty")
+                for diagnostic in possibilities:
+                    if isinstance(diagnostic, str) and diagnostic:
+                        continue
+                    if (not isinstance(diagnostic, dict) or set(diagnostic) - {"code", "message", "line", "contains", "excludes"} or
+                        not isinstance(diagnostic.get("code"), str) or not diagnostic["code"] or
+                        ("message" in diagnostic and (not isinstance(diagnostic["message"], str) or not diagnostic["message"])) or
+                        ("line" in diagnostic and (type(diagnostic["line"]) is not int or diagnostic["line"] < 1)) or
+                        any(not isinstance(diagnostic.get(key, []), list) or
+                            any(not isinstance(item, str) or not item for item in diagnostic.get(key, []))
+                            for key in ("contains", "excludes"))):
+                        raise TestError(f"{label}: invalid expected rejection diagnostic")
+            state_proof = case.get("state-proofs", False)
+            if type(state_proof) is not bool or (state_proof and kind not in ("check", "reject")):
+                raise TestError(f"{label}: state-proofs must be a boolean on check/reject cases")
             if kind == "run":
                 if (not isinstance(expectation, dict) or set(expectation) - {"exit", "stdout", "stderr"}
                     or type(expectation.get("exit")) is not int or not 0 <= expectation["exit"] <= 255
@@ -87,7 +98,7 @@ def load_suites(root):
                 any(not isinstance(key, str) or not proofs.CLAIM_ID.fullmatch(key) for key in claim_ids) or
                 len(claim_ids) != len(set(claim_ids)) or ("proofs" in case and not claim_ids)):
                 raise TestError(f"{label}: proofs must be a nonempty list of distinct claim IDs")
-            cases.append((label, source_path, kind, expectation, tuple(platforms), basis, tuple(source_paths), tuple(claim_ids)))
+            cases.append((label, source_path, kind, expectation, tuple(platforms), basis, tuple(source_paths), tuple(claim_ids), state_proof))
     return cases
 
 
@@ -325,6 +336,11 @@ class SharedLibraries:
 
 def run_case(compiler, case, work, timeout, shared_libraries=None, batch=False, residents=None, state_proofs=False):
     label, source, kind, expected = case[:4]
+    state_proofs = state_proofs or (len(case) > 8 and case[8])
+    if state_proofs:
+        shared_libraries = None  # never satisfy a proof fixture from unchecked shared archives
+    semantic = kind in ("check", "reject")
+    terminal_expected = b"Check failed" if kind == "reject" else b"Check succeeded" if semantic else b"Build succeeded"
     output = work / ".build" / "debug" / ("program.exe" if os.name == "nt" else "program")
     manifest = work / "cinnabar.yaml"
     repo = ROOT.parent
@@ -362,7 +378,7 @@ def run_case(compiler, case, work, timeout, shared_libraries=None, batch=False, 
     # shell after a batch failure.
     batch = batch and not fixture.is_file()
     if batch:
-        command = [str(compiler), "--batch", "check" if kind == "reject" else "build",
+        command = [str(compiler), "--batch", "check" if semantic else "build",
                    str(manifest), "program"]
         if residents is None:
             result = execute(command, work, timeout)
@@ -373,7 +389,7 @@ def run_case(compiler, case, work, timeout, shared_libraries=None, batch=False, 
                 raise TestError(f"could not complete resident batch {command!r}: {exc}") from exc
     else:
         command = [str(compiler), str(manifest)]
-        result = execute(command, work, timeout, b"check program\nexit\n" if kind == "reject" else b"build program\nexit\n")
+        result = execute(command, work, timeout, b"check program\nexit\n" if semantic else b"build program\nexit\n")
     # Reject results if the shared source/compiler changed while this case
     # was compiling. The private copy may otherwise represent a stale build.
     if private_libraries is not None:
@@ -384,12 +400,12 @@ def run_case(compiler, case, work, timeout, shared_libraries=None, batch=False, 
         # Exit 2 (including dependency failure), cancellation and crashes must
         # never be mistaken for an expected source diagnostic.
         expected_code = 1 if kind == "reject" else 0
-        terminal = b"Check failed" if kind == "reject" else b"Build succeeded"
+        terminal = terminal_expected
         statuses = STATUS.findall(result.stdout)
         if (result.returncode != expected_code or not statuses or statuses[-1] != terminal or
                 b"dependency check failed:" in result.stderr):
             raise TestError(f"unexpected batch compilation result (expected exit {expected_code})\n{context}")
-        if kind == "reject" and output.exists():
+        if semantic and output.exists():
             raise TestError(f"batch check unexpectedly produced an executable\n{context}")
     else:
         # Do not let a dependency diagnostic satisfy a negative program test.
@@ -409,19 +425,35 @@ def run_case(compiler, case, work, timeout, shared_libraries=None, batch=False, 
             if not statuses:
                 raise TestError(f"missing terminal compilation status\n{context}")
             terminal = statuses[-1]
-            if terminal != (b"Check failed" if kind == "reject" else b"Build succeeded"):
+            if terminal != terminal_expected:
                 raise TestError(f"unexpected terminal compilation status {terminal!r}\n{context}")
     if kind == "reject":
         if not batch and (result.returncode != 0 or b"Check failed" not in result.stdout):
             raise TestError(f"expected diagnostic failure from check\n{context}")
         diagnostics = getattr(result, "command_results", [result.stdout])[-1]
-        errors = re.findall(rb"error (CAT[0-9]+):([^\r\n]*)", diagnostics)
-        code = expected["code"] if isinstance(expected, dict) else expected
-        messages = [message for actual, message in errors if actual == code.encode()]
-        if not messages:
-            raise TestError(f"expected diagnostic {code!r}; got {errors!r}\n{context}")
-        if isinstance(expected, dict) and not any(expected["message"].encode() in message for message in messages):
-            raise TestError(f"expected diagnostic message {expected['message']!r}\n{context}")
+        if output.exists():
+            raise TestError(f"rejected check produced an executable\n{context}")
+        possibilities = expected if isinstance(expected, list) else [expected]
+        def matches(spec):
+            spec = {"code": spec} if isinstance(spec, str) else spec
+            errors = list(re.finditer(rb"(?m)^([^\r\n]*?)error (CAT[0-9]+):([^\r\n]*)", diagnostics))
+            for i, error in enumerate(errors):
+                if error[2] != spec["code"].encode() or spec.get("message", "").encode() not in error[3]:
+                    continue
+                if "line" in spec and not re.search(re.escape(source.name.encode()) + rb"\(" + str(spec["line"]).encode() + rb",\d+\):\s*$", error[1]):
+                    continue
+                end = errors[i + 1].start() if i + 1 < len(errors) else len(diagnostics)
+                notes = re.findall(rb"(?m)^(?:[^\r\n]*?: (?:note|help):|\s*= (?:note|help):)[^\r\n]*", diagnostics[error.end():end])
+                detail = b"\n".join(notes)
+                if all(text.encode() in detail for text in spec.get("contains", [])) and all(text.encode() not in diagnostics for text in spec.get("excludes", [])):
+                    return True
+            return False
+        if not any(matches(spec) for spec in possibilities):
+            raise TestError(f"expected diagnostic {expected!r}\n{context}")
+        return
+    if kind == "check":
+        if result.returncode != 0 or b"Check succeeded" not in result.stdout or output.exists():
+            raise TestError(f"semantic check failed or produced an executable\n{context}")
         return
     if fixture.is_file() and (b"Build failed" in result.stdout or b"dependency cycle" in result.stderr):
         raise TestError(f"library startup failed\n{context}")

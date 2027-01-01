@@ -1,0 +1,14 @@
+fn main(i32 argc, char** argv) -> i32 {
+    wchar* value = L"\u00e9\0\U0001f600";
+    if (value[0] != (wchar)0x00e9 || value[1] != (wchar)0 ||
+        value[2] != (wchar)0xd83d || value[3] != (wchar)0xde00 || value[4] != (wchar)0) { return 1; }
+    wchar* numeric = L"\xD83D\xDE00";
+    if (numeric[0] != value[2] || numeric[1] != value[3] || numeric[2] != (wchar)0) { return 2; }
+    wchar* raw = LR"(é\u00e9)";
+    if (raw[0] != value[0] || raw[1] != (wchar)92 || raw[2] != (wchar)117 || raw[7] != (wchar)0) { return 3; }
+    wchar* actual = L"é😀";
+    if (actual[0] != value[0] || actual[1] != value[2] || actual[2] != value[3] || actual[3] != (wchar)0) { return 4; }
+    wchar* empty = L"";
+    if (empty[0] != (wchar)0) { return 5; }
+    return 0;
+}

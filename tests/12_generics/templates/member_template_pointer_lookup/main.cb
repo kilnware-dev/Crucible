@@ -4,7 +4,7 @@ fn answer() -> i32 { return 42; }
 class loader {
   public:
     template<typename F>
-    fn get_address(this, mut F*& output, bool found) -> void ! missing {
+    fn get_address(this, F mut*& output, bool found) -> void ! missing {
         if (!found) { raise missing(); }
         callback address = &answer;
         output = (F*)address;

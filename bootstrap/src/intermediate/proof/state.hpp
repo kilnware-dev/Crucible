@@ -56,6 +56,7 @@ struct Address {
     // lifetime epoch at formation; later suffix retirements, not growth,
     // invalidate this designation if they can overlap that origin.
     std::shared_ptr<const AffineBound> prefix_origin;
+    bool operator==(const Address&) const = default;
 };
 
 struct Value {
@@ -67,11 +68,23 @@ struct Value {
     std::optional<std::array<u64,2>> integer_bits; // exact up-to-128-bit integer representation
     std::optional<u64> float_bits; // exact IEEE representation, otherwise unknown
     Id symbol{}; // preserves identity through loads/copies for branch refinement
+    Id diagnostic_pointer_slot{}; // actual local pointer load provenance, diagnostics only
+    Id diagnostic_pointer_origin{}; // identity across pointer copies/reborrows, never proof provenance
+    bool diagnostic_pointer_origin_blocked{}; // a changed designation must not inherit the previous input
     SourceSpan abstract_origin{}; // where a proof-only field fact was established
     Function::ID function; // statically known indirect-call target
     std::optional<usize> alternative;
     std::shared_ptr<Value> payload;
     std::shared_ptr<std::map<i64,Value>> array_elements;
+    // Immutable exact scalar-array value snapshot:
+    // index = first_index - index_step*t, value = first_value + value_step*t,
+    // 0 <= t < count. No pointer/lifetime identity is encoded in it.
+    struct IntegralArrayRun {
+        static constexpr usize override_limit=64; // bound copy-on-write precision, not proof iteration
+        i64 first_index{},index_step{},count{},first_value{},value_step{};
+        bool operator==(const IntegralArrayRun&) const = default;
+    };
+    std::optional<IntegralArrayRun> integral_array_run;
     std::shared_ptr<std::map<usize,Value>> record_elements;
     bool array_initialized{};
     // A comparison refers to symbolic values by ID. Its condition can
@@ -79,12 +92,16 @@ struct Value {
     struct Condition {
         K operation{K::none};
         Id left{}, right{};
+        bool operator==(const Condition&) const = default;
     };
     std::optional<Condition> condition;
     // Symbolic integer identity. no_wrap certifies mathematical arithmetic
     // (including nonzero modulo divisor); K::none is a value-preserving cast.
-    struct NumericOrigin { K operation{K::none}; Id left{},right{}; bool no_wrap{}; };
+    struct NumericOrigin { K operation{K::none}; Id left{},right{}; bool no_wrap{}; bool operator==(const NumericOrigin&) const = default; };
     std::optional<NumericOrigin> numeric_origin;
+    // Strict preservation witness only: immutable aggregate snapshots must
+    // retain shared identity; newly rebuilt but equal snapshots may decline.
+    bool operator==(const Value&) const = default;
 };
 
 enum class RegionKind { Parameter, Stack, Resource, Global, Literal, External };
@@ -93,6 +110,7 @@ enum class Nullness { Unknown, Null, NonNull };
 struct Cell {
     Type type;
     Value value;
+    bool operator==(const Cell&) const = default;
 };
 struct Region {
     RegionKind kind{};
@@ -101,6 +119,10 @@ struct Region {
     std::optional<bool> all_ones_address; // native pointer representation, not a backing or lifetime identity
     bool native_synchronous{}; // proved blocking native I/O capability, never memory backing
     bool native_inheritable{}; // actual native handle capability, not a byte permission
+    bool native_module_lease{}; // distinct loader reference-count lease, never host storage
+    bool native_process_instance{}; // actual GetModuleHandleW(nullptr) observation only
+    bool native_thread_dpi_context{}; // actual SetThreadDpiAwarenessContext result only
+    bool native_system_arrow{}; // actual LoadCursorW(null, IDC_ARROW) observation only
     std::optional<usize> parameter;
     std::string parameter_path; // semantic path within a root argument, not a byte offset
     bool parameter_typed_lifetime{}; // pointer-range facts alone do not prove a class lifetime
@@ -111,6 +133,7 @@ struct Region {
     Id occupant{}; // latest replacement lifetime in this original storage
     bool storage_ended{};
     bool placement_object{};
+    bool lexical_replacement_storage{}; // ordinary owning local generation in its original physical slot
     Id parent{}; // semantic field subregion; never an inferred byte layout
     std::map<usize,Id> fields;
     Interval extent{0, std::numeric_limits<i64>::max(), true, false};
@@ -124,7 +147,7 @@ struct Region {
     bool readable{true};
     bool initialized_all{};
     bool initialization_forgotten{}; // native output replaced unknown prior byte representation
-    struct InitializedRange { i64 offset{}; Interval count; Id count_symbol{}; };
+    struct InitializedRange { i64 offset{}; Interval count; Id count_symbol{}; bool operator==(const InitializedRange&) const = default; };
     std::vector<InitializedRange> initialized_ranges;
     std::optional<i64> literal_first_nul;
     // Trusted borrowed foreign character representation, distinct from
@@ -135,12 +158,20 @@ struct Region {
         // Each observed strlen result is a first terminator relative to its
         // exact source offset. A later observation may share the same base
         // first terminator, or find an earlier zero than a mere upper bound.
-        struct Suffix { Id length{}, terminator{}; };
+        struct Suffix { Id length{}, terminator{}; bool operator==(const Suffix&) const = default; };
         std::map<i64,Suffix> suffixes;
+        bool operator==(const TerminatedString&) const = default;
     };
     std::optional<TerminatedString> terminated_string;
     bool borrowed_value{}; // read-only native scalar, lifetime bounded by native observations
-    bool native_exposed{}; // actual native argument reached this storage identity
+    bool native_exposed{}; // actual or conservatively published native reachability
+    // Nonzero only when every exposure was publication through this exact
+    // source-owned global. An actual native argument or ambiguous publication
+    // irreversibly clears the witness while leaving native_exposed true.
+    Id native_global_publication{};
+    bool native_global_publication_blocked{}; // actual/ambiguous observation is monotone
+    bool compact_array_blocked{}; // exact scalar array storage escaped; never reinstall compact facts
+
     bool failure_storage{}; // compiler-owned heap storage for a raised payload
     bool failure_released{}; // backing release is separate from logical lifetime end
     u64 sum_generation{};
@@ -153,6 +184,11 @@ struct Region {
     bool discarded_range{};
     SourceSpan invalidating_call{};
     SourceSpan explicit_end_origin{};
+    // Diagnostic-only witness; never grants ownership or changes acceptance.
+    SourceSpan owner_overwrite_origin{};
+    Id owner_overwrite_replacement{};
+    SourceSpan alias_assignment_origin{}; // diagnostics only, not a proof fact
+    Id alias_assignment_slot{}, first_release_slot{};
     SourceSpan abandonment_origin{};
     SourceSpan construction_origin{}; // first explicit byte-lifetime obligation
     bool foreign_consumed{};
@@ -169,12 +205,21 @@ struct Region {
         AffineBound count;
         AffineBound initialized;
         Id generation{}; // current lifetime epoch
+        bool operator==(const TypedPrefix&) const = default;
     };
     struct RetiredPrefix {
         AffineBound first,last;
         Id generation{};
+        bool operator==(const RetiredPrefix&) const = default;
     };
     std::optional<TypedPrefix> typed_prefix;
+    // Native executable main receives this borrowed CRT argument vector.
+    // The count is the actual argc symbol, not an independently inferred
+    // pointer extent or owned construction debt. Its elements are immutable
+    // for the supported readonly main signature.
+    Id native_entry_argv_count{};
+    Id native_entry_string_source{}; // actual argv vector identity
+    bool native_entry_argv_invalidated{}; // sticky even without optional native-borrow tracking
     std::vector<RetiredPrefix> retired_prefixes;
     bool retired_typed_prefix{};
     // Contiguous live class range [first,end). Materialized elements
@@ -188,6 +233,7 @@ struct Region {
         Id end_symbol{};
         Value prototype;
         bool opaque_input{};
+        bool operator==(const ClassTail&) const = default;
     };
     std::optional<ClassTail> class_tail;
     bool class_range_known{}; // an ended range cannot be inferred live again
@@ -196,6 +242,7 @@ struct Region {
         Id generation{};
         std::set<Id> retained_storage,retained_handles;
         bool handles_installed{};
+        bool operator==(const NativeOpaqueObject&) const = default;
     };
     std::optional<NativeOpaqueObject> native_opaque;
     bool has_objects() const { return !objects.empty() || typed_prefix.has_value() || class_tail.has_value() || native_opaque.has_value(); }
@@ -207,6 +254,7 @@ struct Region {
     // is not known and must never be treated as an exact byte address.
     Id quantified_index{};
     bool quantified_read_origin{};
+    bool operator==(const Region&) const = default;
 };
 
 enum class AccessMode { Ordinary, Binding, Atomic, NativeOpaque };
@@ -276,6 +324,13 @@ struct State {
     std::map<std::pair<Id,usize>,AbstractFieldFact> abstract_fields;
     std::set<std::pair<Id,Id>> abstract_distinct;
     std::map<usize,Id> global_slots;
+    // A native call receiving a callable address may retain a way to re-enter
+    // source globals. Do not invent later publication-only provenance.
+    bool native_unknown_global_observer{};
+    bool compact_array_unknown_observer{}; // unresolved native observation defeats future compact array facts
+    // Monotone process-wide evidence of a native observer potentially
+    // reaching Cinnabar state before abnormal process termination.
+    bool native_abort_observer{};
     struct GlobalCleanup { Function::ID function; usize slot{}; SourceSpan span; };
     std::vector<GlobalCleanup> global_cleanup;
     bool running_program{};
@@ -284,6 +339,24 @@ struct State {
     // Only certified immutable storage survives in this context.
     bool independent_library_globals{};
     std::map<Id,Id> pending_relinquish; // complete local -> responsibility-bearing frame
+    // Path-local evaluated immutable integer expressions: typed operation,
+    // two exact constants or immutable SSA symbols. A result identity carries
+    // only the facts of its actual evaluation along this same proof path.
+    std::map<std::array<u64,6>,Id> integer_expression_values;
+    bool integer_expression_correlation_disabled{};
+    // Native class atoms retain exactly one observed callback identity. A
+    // token is not backing memory and does not prove a callback invocation.
+    struct NativeWindowClass {
+        Function::ID entry;
+        Id instance_symbol{};
+        Type instance_type;
+        bool operator==(const NativeWindowClass&) const = default;
+    };
+    std::map<Id,NativeWindowClass> native_window_classes;
+    bool native_window_class_effect{};
+    // Exact value-preserving casts of an observed atom, including the
+    // pointer-width integer representation passed to Win32 (no backing).
+    std::map<Id,Id> native_window_class_encodings;
     std::map<Id, Value> symbols;
     std::map<Id, Interval> intervals;
     std::vector<std::string> assumptions;
@@ -292,6 +365,18 @@ struct State {
     std::vector<RequirementOrigin> requirement_origins;
     std::vector<std::string> effects;
     std::vector<ByteEffect> inferred_byte_effects;
+    // Path-local caller obligations for an independent complete-object
+    // destruction. These are source inference evidence only; region IDs
+    // are revision-local and are never serialized as a callable CBI.
+    struct InferredIndependentObjectEnd {
+        usize parameter{};
+        std::string parameter_path;
+        Type type;
+        Id raw_backing{};
+        SourceSpan origin{};
+        bool completed{};
+    };
+    std::map<Id,InferredIndependentObjectEnd> inferred_independent_object_ends;
     std::set<std::pair<Id, Id>> disjoint;
     std::set<std::pair<Id, Id>> less_equal;
     std::map<Id,usize> parameter_symbols;
@@ -306,6 +391,10 @@ struct State {
     // Function parameters owned by the top-level symbolic invocation. Its
     // callers may instantiate the resulting requirements; closed roots may not.
     bool infer_requirements{true};
+    // Only the actual independent source-root evaluator grants permission
+    // to infer a new complete-object destruction requirement. A speculative
+    // helper that creates its own symbolic State does not inherit it.
+    bool infer_independent_object_end{};
     // During one speculative inductive iteration, only stable incoming
     // parameter values may bound a newly inferred *read-only* byte range.
     // Other numeric/lifetime inference stays disabled in the widened state.
@@ -335,6 +424,10 @@ struct State {
     }
     Value remember(Value v) {
         v.symbol = fresh();
+        if (v.type.pointer_depth && (!v.diagnostic_pointer_origin || v.diagnostic_pointer_origin_blocked)) {
+            v.diagnostic_pointer_origin=v.symbol;
+            v.diagnostic_pointer_origin_blocked=false;
+        }
         symbols.emplace(v.symbol, v);
         if (!v.type.pointer_depth) intervals.emplace(v.symbol, v.range);
         return v;
@@ -352,6 +445,15 @@ struct State {
         }
         if (r.extent_symbol) if (auto at = intervals.find(r.extent_symbol); at != intervals.end()) return at->second;
         return r.extent;
+    }
+    AddressKind observed_address_kind(const Address& address) const {
+        if (address.kind==AddressKind::Region && !address.sum_member && !address.offset_symbol &&
+            address.offset.exact() && address.offset.low==0) {
+            const auto& region=regions.at(address.region);
+            if (region.nullness==Nullness::Null) return AddressKind::Null;
+            if (region.all_ones_address.value_or(false)) return AddressKind::Sentinel;
+        }
+        return address.kind;
     }
     Interval interval(const Value& v) const {
         if (v.symbol) if (auto at = intervals.find(v.symbol); at != intervals.end()) return at->second;
@@ -398,8 +500,14 @@ struct PreservationSnapshot {
     std::map<Id,std::string> native_scalar_witnesses;
     std::map<std::pair<Id,usize>,std::optional<std::string>> abstract_witnesses;
     std::map<usize,Id> global_slots;
+    bool native_unknown_global_observer{};
+    bool compact_array_unknown_observer{}; // unresolved native observation defeats future compact array facts
+    // Monotone process-wide evidence of a native observer potentially
+    // reaching Cinnabar state before abnormal process termination.
+    bool native_abort_observer{};
     std::vector<State::GlobalCleanup> global_cleanup;
     std::map<Id,Id> pending_lifetimes;
+    std::map<Id,State::NativeWindowClass> native_window_classes;
     Id excluded{}, diagnostic{};
 };
 struct Frame {
@@ -421,13 +529,29 @@ struct Frame {
     std::set<std::pair<Id,usize>> abstract_opaque_storage_inputs,abstract_opaque_lifetime_inputs;
     std::map<std::pair<Id,Id>,std::pair<Id,std::set<Id>>> abstract_handle_array_inputs;
     std::vector<std::pair<Value,Value>> abstract_element_reads,abstract_element_writes;
+    bool abstract_utf8_conversion_checked{},abstract_utf8_conversion_observed{};
+    bool abstract_aligned_crt_checked{},abstract_aligned_crt_release{},abstract_aligned_crt_transition{};
+    bool abstract_scoped_synchronous_io_checked{};
+    bool abstract_system_arrow_query_checked{},abstract_thread_dpi_context_checked{};
+    bool abstract_nonretaining_fill_checked{},abstract_nonretaining_fill_observed{};
+    std::optional<Value> abstract_nonretaining_fill_result;
     bool abstract_thread_transition{};
     bool abstract_thread_guarded{}; // actual native result participates in a path guard
+    bool abstract_module_isolated{}; // direct loader claim, rechecked at native observation
+    bool abstract_module_transition{}; // one acquire/release transition per native observation
+    std::optional<State::NativeWindowClass> abstract_window_registration;
+    Id abstract_window_class_token{};
+    bool abstract_window_class_transition{};
+    bool abstract_isolated_queue_seed_checked{},abstract_isolated_queue_seed_observed{};
     std::vector<std::pair<Value,std::optional<AffineBound>>> abstract_terminated_reads,abstract_terminated_writes;
     SourceSpan abstract_call_site{};
     std::vector<SourceSpan> abstract_branch_origins;
     std::map<usize, Value> values;
     std::map<usize, usize> visits;
+    // Path-local witness for an exact finite concrete traversal only.
+    // nullopt permanently disables the fallback on this path/header.
+    std::map<usize,std::optional<i64>> exact_loop_rank;
+
     std::map<usize,std::shared_ptr<const PreservationSnapshot>> harness_snapshots;
 };
 

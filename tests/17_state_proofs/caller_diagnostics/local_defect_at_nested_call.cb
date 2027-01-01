@@ -1,0 +1,12 @@
+
+fn read_value(i32* input) -> i32 {
+    return *input;
+}
+
+fn outer(i32* input) -> i32 {
+    i32* local = nullptr;
+    return read_value(local); // expected primary
+}
+fn main(i32 argc, char** argv) -> i32 {
+    return outer(nullptr);
+}

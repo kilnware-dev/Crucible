@@ -1,0 +1,14 @@
+
+extern "C" abstract fn rand() -> i32 { return rand(); }
+fn test(i32 i, i32 j) -> i32 {
+    i32[10] arr = { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+    if (i >= 0 && j >= 0 && i < 10 && j < 10 && i + j < 10) {
+        i32 changed = j; changed = 9; return arr[i + changed];
+    }
+    return 0;
+}
+fn main(i32 argc, char** argv) -> i32 {
+    i32 i = rand();
+    i32 j = rand();
+    return test(i, j);
+}

@@ -1,0 +1,55 @@
+# Semantic-only ascending scalar lifetime and initialized prefix induction.
+
+[fresh_large_initialized_extension]
+source = "fresh_large_initialized_extension.cb"
+basis = "implementation"
+state-proofs = true
+check = true
+
+[preserve_independent_live_generations]
+source = "preserve_independent_live_generations.cb"
+basis = "implementation"
+state-proofs = true
+check = true
+
+[preserve_compact_live_generations]
+source = "preserve_compact_live_generations.cb"
+basis = "implementation"
+state-proofs = true
+check = true
+
+[dynamic_extension]
+source = "dynamic_extension.cb"
+basis = "implementation"
+state-proofs = true
+check = true
+
+[no_body_preserves_values]
+source = "no_body_preserves_values.cb"
+basis = "implementation"
+state-proofs = true
+check = true
+
+[out_of_bounds_placement_rejected]
+source = "out_of_bounds_placement_rejected.cb"
+basis = "implementation"
+state-proofs = true
+reject = { code = "CAT1010", excludes = ["loop did not converge"] }
+
+[stale_after_suffix_retirement_rejected]
+source = "stale_after_suffix_retirement_rejected.cb"
+basis = "implementation"
+state-proofs = true
+reject = { code = "CAT1010", excludes = ["loop did not converge"], message = "invalidated lifetime", line = 32 }
+
+[wrong_placement_index_rejected]
+source = "wrong_placement_index_rejected.cb"
+basis = "implementation"
+state-proofs = true
+reject = { code = "CAT1010", excludes = ["loop did not converge"] }
+
+[rank_two_creates_gap_rejected]
+source = "rank_two_creates_gap_rejected.cb"
+basis = "implementation"
+state-proofs = true
+reject = { code = "CAT1010", excludes = ["loop did not converge"] }

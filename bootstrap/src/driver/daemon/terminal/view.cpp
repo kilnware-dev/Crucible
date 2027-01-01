@@ -5,6 +5,7 @@
 #include "driver/daemon/terminal/completion.hpp"
 #include "driver/daemon/terminal/theme.hpp"
 #include "driver/daemon/terminal/log.hpp"
+#include "driver/daemon/terminal/selection.hpp"
 #include "driver/daemon/shell_help.hpp"
 #include "driver/daemon/shell_progress.hpp"
 
@@ -22,7 +23,7 @@
 namespace driver::daemon {
 
 struct TerminalView::Impl {
-    enum class Mode { workspace, log, help };
+    enum class Mode { workspace, help };
     enum class Focus { input, log, diagnostics, help };
     struct LogBuffer : std::streambuf {
         Impl& owner;
@@ -51,10 +52,8 @@ struct TerminalView::Impl {
     std::deque<std::string> lines;
     std::vector<std::string> help_lines, history, displayed_rows;
     std::vector<TerminalLogRow> wrapped_log;
-    std::size_t log_width{}, log_generation{}, wrapped_generation{}, displayed_width{}, first_log_line{};
-    struct LogAnchor { std::size_t line, row; };
-    std::optional<LogAnchor> log_anchor;
-    std::size_t log_start{}, log_max{}, log_page{1}, help_start{}, diagnostic_start{}, diagnostic_max{}, diagnostic_page{1};
+    std::size_t log_width{}, log_generation{}, wrapped_generation{}, displayed_width{};
+    std::size_t diagnostic_start{}, diagnostic_max{}, diagnostic_page{1};
     std::string displayed_diagnostic_target;
     bool split_view{};
     std::map<std::string, std::string> targets, diagnostic_text;
@@ -72,6 +71,8 @@ struct TerminalView::Impl {
     bool automatic{};
     Mode mode{Mode::workspace};
     Focus focus{Focus::input};
+    TerminalSelection selection;
+    std::string selection_key, selection_caption, copy_notice;
 
     explicit Impl(bool requested) : terminal(requested), output(*this, std::cout.rdbuf()),
         error(*this, std::cerr.rdbuf()), logging(*this, std::clog.rdbuf()) {
@@ -112,7 +113,7 @@ struct TerminalView::Impl {
     void push(std::string row) {
         lines.push_back(std::move(row));
         ++log_generation;
-        if (lines.size() > 4000) { lines.pop_front(); ++first_log_line; }
+        if (lines.size() > 4000) lines.pop_front();
     }
 
     void append(LogBuffer& sink, std::string_view bytes) {
@@ -219,19 +220,27 @@ struct TerminalView::Impl {
         const auto row = [&](std::size_t y, std::string text) {
             screen.at(y - 1) = std::move(text);
         };
-        TerminalWorkspaceLayout geometry(width, height, targets.size());
+        TerminalWorkspaceLayout geometry(width, height, targets.size(), mode != Mode::help);
         const auto& layout = geometry.frame;
         split_view = layout.split;
-        if (!split_view && focus == Focus::diagnostics) focus = Focus::log;
+        if (!split_view && focus == Focus::diagnostics) { focus = Focus::log; selection.reset(); }
         const auto target_heading = "TARGETS " + std::to_string(targets.size()) +
             (geometry.target_rows < targets.size() ? " (" + std::to_string(geometry.target_rows) + " shown)" : "");
         row(1, theme.top(layout, "Crucible / " + project, target_heading));
         const auto body = geometry.body;
         const auto left_width = layout.left - 2;
         const auto right_width = layout.split ? layout.right - 2 : left_width;
-        std::string tabs = mode == Mode::workspace ? "[WORKSPACE] " : "Workspace ";
-        tabs += mode == Mode::log ? " [LOG] " : " Log ";
-        tabs += mode == Mode::help ? " [HELP]" : " Help";
+        const auto tabs = terminal_tabs(mode == Mode::help);
+        std::optional<std::pair<std::size_t,std::size_t>> selection_cursor;
+        const auto selection_needs_snapshot = [&](std::string_view key,std::size_t cells) {
+            return !selection.initialized || selection.width != cells || selection_key != key;
+        };
+        const auto selection_snapshot = [&](std::vector<TerminalSelection::Row> rows, std::string key,
+                std::size_t cells, std::size_t start, std::size_t page) {
+            selection_key=std::move(key);
+            selection.begin(std::move(rows),cells,start,page);
+            copy_notice.clear();
+        };
 
         // A background build cannot replace the progress of a running test
         // process or a completed test verdict. An explicit operation duration,
@@ -260,7 +269,7 @@ struct TerminalView::Impl {
             const auto live_elapsed = tests.elapsed + (tests.finished ? std::chrono::milliseconds{} :
                 std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - test_updated_at));
             const auto last = tests.last.count() == 0 ?
-                (tests.passed || tests.failed ? std::string("<1ms") : std::string("—")) : terminal_duration(tests.last);
+                (tests.passed || tests.failed ? std::string("<1ms") : utf8_text(u8"\u2014")) : terminal_duration(tests.last);
             elapsed = "Elapsed " + terminal_duration(live_elapsed) + " / Last " + last;
             if (characters(elapsed) > right_width) elapsed = terminal_duration(live_elapsed) + " / last " + last;
             if (characters(counters) > right_width) {
@@ -282,18 +291,19 @@ struct TerminalView::Impl {
 
         std::vector<std::string> right(body, std::string(right_width, ' '));
         std::vector<bool> right_connect(body);
+        std::optional<std::size_t> right_gutter, left_gutter;
         const auto put_right = [&](std::size_t at, std::string_view text, TerminalTone style = TerminalTone::text) {
             if (at < right.size()) right[at] = theme.paint(padded(terminal_ellipsis(text, right_width), right_width), style);
         };
         std::string diagnostic_heading;
         if (layout.split) {
             put_right(TerminalWorkspaceLayout::profile_row, profile_text, TerminalTone::subdued);
-            put_right(TerminalWorkspaceLayout::operation_row, heading, tone);
-            put_right(TerminalWorkspaceLayout::bar_row, bar, tone);
+            put_right(geometry.operation_row, heading, tone);
+            put_right(geometry.bar_row, bar, tone);
             // Exactly three reserved rows under the bar, even when idle.
-            put_right(TerminalWorkspaceLayout::detail_begin, stage, tone);
-            put_right(TerminalWorkspaceLayout::detail_begin + 1, counters, TerminalTone::text);
-            put_right(TerminalWorkspaceLayout::detail_begin + 2, elapsed, TerminalTone::subdued);
+            put_right(geometry.detail_begin, stage, tone);
+            put_right(geometry.detail_begin + 1, counters, TerminalTone::text);
+            put_right(geometry.detail_begin + 2, elapsed, TerminalTone::subdued);
             auto target = targets.begin();
             const auto active_target = targets.find(selected);
             for (std::size_t i = 0; i < geometry.target_rows; ++i) {
@@ -305,7 +315,7 @@ struct TerminalView::Impl {
                 const auto marker = target->first == selected ? "> " : "  ";
                 const auto selected_tone = target->first == selected ? TerminalTone::selected : TerminalTone::text;
                 const auto label = terminal_ellipsis(marker + target->first, right_width - 2);
-                right[TerminalWorkspaceLayout::targets_begin + i] = theme.paint(target_glyph(target->second), target_tone(target->second)) + " " +
+                right[geometry.targets_begin + i] = theme.paint(target_glyph(target->second), target_tone(target->second)) + " " +
                     theme.paint(padded(label, right_width - 2), selected_tone);
                 ++target;
             }
@@ -319,7 +329,28 @@ struct TerminalView::Impl {
             diagnostic_start = std::min(diagnostic_start, diagnostic_max);
             if (diagnostic_max) diagnostic_heading += " " + std::to_string(diagnostic_start + 1) + "/" +
                 std::to_string(diagnostic_rows.size());
-            if (diagnostic_rows.empty()) put_right(geometry.diagnostics_begin, "No diagnostics", TerminalTone::subdued);
+            if (focus == Focus::diagnostics) {
+                if (selection_needs_snapshot("diagnostics",right_width)) {
+                    std::vector<TerminalSelection::Row> snapshot;
+                    for (const auto& item : diagnostic_rows) snapshot.push_back({item.plain(),item.tone});
+                    selection_caption=name;
+                    selection_snapshot(std::move(snapshot), "diagnostics", right_width, diagnostic_start, diagnostic_page);
+                } else selection.resize_page(diagnostic_page);
+                diagnostic_heading="Diagnostics"+(selection_caption.empty()?std::string{}:" / "+selection_caption);
+                if (selection.maximum()) diagnostic_heading+=" "+std::to_string(selection.start+1)+"/"+std::to_string(selection.rows.size());
+                if (selection.rows.empty()) put_right(geometry.diagnostics_begin,"No diagnostics",TerminalTone::subdued);
+                else {
+                    for (std::size_t i=0; i<diagnostic_page; ++i) {
+                        const auto index=selection.start+i, at=geometry.diagnostics_begin+i;
+                        right[at]=selection.paint(index,theme);
+                        if (at+1==body && index<selection.rows.size())
+                            if (auto gutter=diagnostic_gutter(selection.rows[index].text))
+                                right_gutter=characters(gutter->number)-2;
+                    }
+                    selection_cursor=std::pair{geometry.diagnostics_begin+2+selection.cursor.row-selection.start,
+                        layout.left+4+std::min(right_width-1,selection.column())};
+                }
+            } else if (diagnostic_rows.empty()) put_right(geometry.diagnostics_begin, "No diagnostics", TerminalTone::subdued);
             else {
                 const auto count = std::min(diagnostic_rows.size() - diagnostic_start, diagnostic_page);
                 for (std::size_t i = 0; i < count; ++i) {
@@ -327,6 +358,7 @@ struct TerminalView::Impl {
                     auto& item = diagnostic_rows[diagnostic_start + i];
                     right[at] = item.paint(theme, right_width);
                     right_connect[at] = item.connect_left;
+                    if (at + 1 == body) right_gutter = item.diagnostic_column();
                 }
             }
         }
@@ -337,9 +369,11 @@ struct TerminalView::Impl {
             left.push_back(terminal_ellipsis(text, left_width));
             left_tones.push_back(style);
         };
-        if (layout.split) {
-            left_line(tabs, TerminalTone::accent);
-            left_line("Tab complete  F1 Help  F2 Input  F3 Scroll", TerminalTone::subdued);
+        if (mode == Mode::help || layout.split) {
+            if (body>1) left_line(tabs, TerminalTone::accent);
+            if (body>2) left_line(mode == Mode::help ? "F2 Workspace  F3 Select  Shift+arrows select" :
+                "Tab complete  F1 Help  F2 Input  F3 Select", TerminalTone::subdued);
+            if (body > left.size()+1) left_line("",TerminalTone::text);
         } else {
             // A narrow viewport keeps a compact, dimension-dependent header;
             // the complete scrolling log remains available in the same view.
@@ -349,40 +383,44 @@ struct TerminalView::Impl {
             if (slots >= 3) left_line(heading + " " + repeat_glyph(utf8_text(u8"\u2501"), std::min<std::size_t>(filled, 8)), tone);
             if (slots >= 2) left_line(stage + (counters.empty() ? "" : " / " + counters), tone);
             if (slots >= 1) left_line(elapsed.empty() ? heading + " / " + stage : elapsed, elapsed.empty() ? tone : TerminalTone::subdued);
+            if (body > left.size()+1) left_line("",TerminalTone::text);
         }
         const auto& log = log_rows(left_width);
         std::vector<std::string> wrapped_help;
         if (mode == Mode::help) for (const auto& line : help_lines) append_wrapped(wrapped_help, line, left_width);
         const auto content_size = mode == Mode::help ? wrapped_help.size() : log.size();
         const auto available = body > left.size() ? body - left.size() : 0;
-        log_page = std::max<std::size_t>(1, available);
-        log_max = content_size > available ? content_size - available : 0;
-        std::size_t start{}, end = content_size;
-        if (mode == Mode::help) {
-            start = help_start = std::min(help_start, log_max);
-        } else {
-            start = log_max;
-            if (log_anchor) {
-                const auto relative = log_anchor->line > first_log_line ? log_anchor->line - first_log_line : 0;
-                const auto row = log_anchor->line >= first_log_line ? log_anchor->row : 0;
-                auto it = std::lower_bound(log.begin(), log.end(), std::pair{relative, row},
-                    [](const auto& entry, const auto& location) {
-                        return std::pair{entry.logical_line, entry.logical_row} < location;
-                    });
-                // A narrower/wider wrap may remove the sub-row. Keep the
-                // same source record when possible, rather than jumping one.
-                if (it != log.begin() && (it == log.end() || it->logical_line > relative) &&
-                    std::prev(it)->logical_line == relative) --it;
-                start = std::min(log_max, static_cast<std::size_t>(std::distance(log.begin(), it)));
-            }
+        const auto maximum=content_size>available?content_size-available:0;
+        const auto start=mode==Mode::help?std::size_t{}:maximum;
+        const auto end=std::min(content_size,start+available);
+        const bool selecting_left = focus == Focus::log || focus == Focus::help;
+        if (selecting_left) {
+            const auto key=mode==Mode::help?"help":"log";
+            if (selection_needs_snapshot(key,left_width)) {
+                std::vector<TerminalSelection::Row> snapshot;
+                if (mode == Mode::help) for (const auto& item : wrapped_help) snapshot.push_back({item,TerminalTone::text});
+                else for (const auto& item : log) snapshot.push_back({item.plain(),item.tone});
+                selection_snapshot(std::move(snapshot),key,left_width,start,available);
+            } else selection.resize_page(available);
+            if (available && !selection.rows.empty()) selection_cursor = std::pair{2+left.size()+selection.cursor.row-selection.start,
+                3+std::min(left_width-1,selection.column())};
         }
-        log_start = start;
-        end = std::min(content_size, start + available);
         for (std::size_t i = 0; i < body; ++i) {
             const auto index = i >= left.size() ? start + i - left.size() : end;
             std::string first;
-            const bool connection = mode != Mode::help && index < end && log[index].connect_left;
-            if (mode != Mode::help && index < end) first = log[index].paint(theme, left_width);
+            const bool selection_content = selecting_left && i >= left.size();
+            const auto selection_index = selection_content ? selection.start+i-left.size() : 0;
+            const bool connection = selection_content ? selection_index<selection.rows.size() &&
+                diagnostic_rule(selection.rows[selection_index].text) : mode != Mode::help && index < end && log[index].connect_left;
+            if (selection_content) {
+                first=selection.paint(selection_index,theme);
+                if (i+1==body && selection_index<selection.rows.size())
+                    if (auto gutter=diagnostic_gutter(selection.rows[selection_index].text))
+                        left_gutter=characters(gutter->number)-2;
+            } else if (mode != Mode::help && index < end) {
+                first = log[index].paint(theme, left_width);
+                if (i + 1 == body) left_gutter = log[index].diagnostic_column();
+            }
             else {
                 const auto value = i < left.size() ? std::string_view(left[i]) :
                     index < end ? std::string_view(wrapped_help[index]) : std::string_view{};
@@ -394,7 +432,7 @@ struct TerminalView::Impl {
             else row(i + 2, theme.inset_panes(layout, first, layout.split ? right[i] : std::string{}, connection,
                 layout.split && right_connect[i]));
         }
-        row(height - 2, theme.border(layout.separator()));
+        row(height - 2, theme.border(layout.separator(left_gutter, right_gutter)));
         const auto offset = [&] {
             std::size_t start = 0;
             while (characters(std::string_view(input).substr(start, cursor - start)) + 6 >= width && start < cursor)
@@ -404,8 +442,9 @@ struct TerminalView::Impl {
         if (focus == Focus::input) row(height - 1, theme.command(layout, std::string_view(input).substr(offset), ghost()));
         else {
             const auto focused = focus == Focus::log ? "LOG" : focus == Focus::diagnostics ? "DIAGNOSTICS" : "HELP";
-            const auto label = std::string("[") + focused + " SCROLL] ↑↓ PgUp/PgDn Home/End" +
-                (layout.split && focus != Focus::help ? "  Tab switch" : "") + "  Ctrl+C copy  Esc/F2 input";
+            const auto hint = std::string("[") + focused + utf8_text(u8" SELECT] \u2190\u2191\u2192\u2193 Shift+arrows select") +
+                (layout.split && focus != Focus::help ? "  Tab pane" : "") + "  Ctrl+C copy  Esc/F2 input";
+            const auto label = copy_notice.empty() ? hint : copy_notice + "  |  " + hint;
             row(height - 1, theme.inset_panes(TerminalFrame(width, 6), theme.paint(padded(label, width - 4), TerminalTone::accent), {}));
         }
         row(height, theme.border(layout.bottom()));
@@ -423,38 +462,29 @@ struct TerminalView::Impl {
         if (focus == Focus::input) {
             frame << "\x1b[" << height - 1 << ';' << (5 + characters(std::string_view(input).substr(offset, cursor - offset))) << 'H';
             if (repaint) frame << "\x1b[?25h";
-        } else if (repaint) frame << "\x1b[?25l";
+        } else if (selection_cursor) {
+            frame << "\x1b[" << selection_cursor->first << ';' << selection_cursor->second << "H\x1b[?25h";
+        } else frame << "\x1b[?25l";
         terminal.write(frame.str());
     }
 
     void choose(Mode value, Focus next = Focus::input) {
         mode = value;
         focus = next;
+        selection.reset(); selection_key.clear(); selection_caption.clear(); copy_notice.clear();
+        // Help always starts at its first row. The workspace follows live
+        // output until a keyboard selection snapshot is entered again.
         draw();
     }
 
-    void navigate(TerminalKeyKind key) {
-        using K = TerminalKeyKind;
-        const bool right = focus == Focus::diagnostics;
-        const auto page = right ? diagnostic_page : log_page;
-        const auto maximum = right ? diagnostic_max : log_max;
-        auto at = right ? diagnostic_start : mode == Mode::help ? help_start : log_start;
-        switch (key) {
-        case K::up: if (at) --at; break;
-        case K::down: at = std::min(maximum, at + 1); break;
-        case K::page_up: at = at > page ? at - page : 0; break;
-        case K::page_down: at = std::min(maximum, at + page); break;
-        case K::home: at = 0; break;
-        case K::end: at = maximum; break;
-        default: return;
-        }
-        if (right) diagnostic_start = at;
-        else if (mode == Mode::help) help_start = at;
-        else if (at == maximum || wrapped_log.empty()) log_anchor.reset();
-        else {
-            const auto& entry = wrapped_log.at(at);
-            log_anchor = LogAnchor{first_log_line + entry.logical_line, entry.logical_row};
-        }
+    void navigate(TerminalKeyKind key, bool extend = false) {
+        copy_notice.clear();
+        selection.move(key,extend);
+        draw();
+    }
+
+    void copy_selection() {
+        copy_notice=terminal.copy_text(selection.copy());
         draw();
     }
 
@@ -489,27 +519,19 @@ struct TerminalView::Impl {
                 case K::eof: return false;
                 case K::escape: case K::workspace: choose(Mode::workspace); break;
                 case K::help: choose(Mode::help, Focus::help); break;
-                case K::log: choose(Mode::log, Focus::log); break;
-                case K::tab: case K::cycle_view:
-                    if (split_view && focus != Focus::help) {
-                        focus = focus == Focus::log ? Focus::diagnostics : Focus::log;
-                        draw();
-                    }
+                case K::log: choose(mode, mode == Mode::help ? Focus::help : Focus::log); break;
+                case K::tab:
+                    if (split_view && focus != Focus::help)
+                        choose(Mode::workspace,focus == Focus::log ? Focus::diagnostics : Focus::log);
                     break;
-                case K::copy: case K::interrupt:
-                    if (focus == Focus::help) {
-                        std::string text;
-                        for (const auto& line : help_lines) text += line + '\n';
-                        push(terminal.copy_text(text));
-                        draw();
-                    } else copy(focus == Focus::diagnostics ? "diagnostics" : "log");
+                case K::cycle_view:
+                    if (mode == Mode::help) choose(Mode::workspace);
+                    else choose(Mode::help,Focus::help);
                     break;
+                case K::copy: case K::interrupt: copy_selection(); break;
+                case K::left: case K::right: case K::word_left: case K::word_right:
                 case K::up: case K::down: case K::page_up: case K::page_down: case K::home: case K::end:
-                    // Test output may have coalesced without updating the
-                    // wrapped rows. Refresh immediately before navigation.
-                    draw();
-                    navigate(key.kind);
-                    break;
+                    draw(); navigate(key.kind,key.extend_selection); break;
                 case K::resize: draw(); break;
                 default: break;
                 }
@@ -561,8 +583,8 @@ struct TerminalView::Impl {
                 input = history_index < history.size() ? history[history_index] : std::string{};
                 cursor = input.size(); break;
             case K::page_up: case K::page_down:
-                choose(mode == Mode::help ? Mode::help : Mode::log, mode == Mode::help ? Focus::help : Focus::log);
-                navigate(key.kind);
+                choose(mode, mode == Mode::help ? Focus::help : Focus::log);
+                navigate(key.kind,key.extend_selection);
                 break;
             case K::tab: {
                 const auto chosen = completion.accept(input, cursor, completion_context());
@@ -570,14 +592,13 @@ struct TerminalView::Impl {
                 break;
             }
             case K::cycle_view:
-                if (mode == Mode::workspace) choose(Mode::log, Focus::log);
-                else if (mode == Mode::log) choose(Mode::help, Focus::help);
+                if (mode == Mode::workspace) choose(Mode::help, Focus::help);
                 else choose(Mode::workspace);
                 break;
-            case K::copy: copy(mode == Mode::log ? "log" : "diagnostics"); break;
+            case K::copy: copy("diagnostics"); break;
             case K::help: choose(Mode::help, Focus::help); break;
             case K::workspace: choose(Mode::workspace); break;
-            case K::log: choose(Mode::log, Focus::log); break;
+            case K::log: choose(mode, mode == Mode::help ? Focus::help : Focus::log); break;
             case K::escape: case K::interrupt: input.clear(); cursor = 0; break;
             default: break;
             }
@@ -702,7 +723,7 @@ bool TerminalView::set_mode(std::string_view name) {
     if (!enabled()) return false;
     std::lock_guard lock(impl->mutex);
     if (name == "workspace") impl->choose(Impl::Mode::workspace);
-    else if (name == "log") impl->choose(Impl::Mode::log);
+    else if (name == "log") impl->choose(Impl::Mode::workspace,Impl::Focus::log);
     else if (name == "help") impl->choose(Impl::Mode::help);
     else return false;
     return true;

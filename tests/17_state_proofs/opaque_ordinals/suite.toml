@@ -1,0 +1,64 @@
+# Semantic-only regression sources; compiled by the embedded native conformance runner.
+
+[ordinal_identity]
+source = "ordinal_identity.cb"
+basis = "implementation"
+state-proofs = true
+platforms = ["win32"]
+check = true
+
+[ordinal_cast_and_replace]
+source = "ordinal_cast_and_replace.cb"
+basis = "implementation"
+state-proofs = true
+platforms = ["win32"]
+check = true
+
+[ordinal_not_storage]
+source = "ordinal_not_storage.cb"
+basis = "implementation"
+state-proofs = true
+platforms = ["win32"]
+reject = { code = "CAT1010", message = "memory access requires a live region" }
+
+[ordinal_not_array]
+source = "ordinal_not_array.cb"
+basis = "implementation"
+state-proofs = true
+platforms = ["win32"]
+reject = { code = "CAT1010", message = "pointer offset requires a region" }
+
+[system_arrow_cursor]
+source = "system_arrow_cursor.cb"
+basis = "implementation"
+state-proofs = true
+platforms = ["win32"]
+check = true
+
+[different_cursor]
+source = "different_cursor.cb"
+basis = "implementation"
+state-proofs = true
+platforms = ["win32"]
+reject = { code = "CAT1010", message = "only the predefined system arrow cursor is modeled" }
+
+[opaque_window_query]
+source = "opaque_window_query.cb"
+basis = "implementation"
+state-proofs = true
+platforms = ["win32"]
+check = true
+
+[window_query_not_storage]
+source = "window_query_not_storage.cb"
+basis = "implementation"
+state-proofs = true
+platforms = ["win32"]
+reject = { code = "CAT1010", message = "memory access requires a live region" }
+
+[window_query_other_index]
+source = "window_query_other_index.cb"
+basis = "implementation"
+state-proofs = true
+platforms = ["win32"]
+reject = { code = "CAT1010", message = "only the opaque user-data observation is modeled" }

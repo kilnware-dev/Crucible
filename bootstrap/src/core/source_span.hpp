@@ -11,4 +11,5 @@ struct SourceSpan {
     usize offset{};
     usize length{};
     identifier<frontend::SourceFile> file{};
+    bool operator==(const SourceSpan&) const = default;
 };

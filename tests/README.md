@@ -47,6 +47,74 @@ references and native/exported ABI obligations are preserved. An omitted
 `tests` option preserves previous build behavior. Library-only targets
 and compile-rejection/process-isolation testing are not replaced by this mode.
 
+## Fast proof regression checks in one native process
+
+Development builds (`BUILD_TESTING=ON` or `CRUCIBLE_BUILD_CONFORMANCE=ON`)
+embed the existing conformance runner directly in the compiler. From the
+bootstrap directory, configure the usual Release preset and build the dedicated
+suite target once:
+
+```text
+cmake --preset release
+cmake --build --preset release --target CrucibleTestSuite
+..\.build\release\bootstrap\crucible.exe test-suite --jobs 8
+```
+
+This runs the full embedded catalog: expected successful compilation, native
+runtime exit/output checks and expected diagnostics. On other platforms use
+the corresponding compiler path. Runtime witnesses execute their own isolated
+native artifacts, but compilation and diagnostics run inside this single
+compiler invocation, never in per-case compiler subprocesses. No additional
+compiler/test executable is needed; production builds can omit the catalog.
+
+To run only the proof regression lane:
+
+```text
+crucible test-suite --proof-regressions --jobs 8
+```
+
+The existing `crucible_test --conformance` and standalone
+`crucible_conformance` commands remain available for compatibility.
+
+This selects the source fixtures marked `state-proofs = true` in the embedded
+conformance catalog. Positive fixtures use `check = true`; negative fixtures
+specify the expected structured `reject` diagnostic. Both are semantic checks,
+not native fixture builds or executions. One runner process owns a shared
+immutable source snapshot, bounded worker-local syntax caches, and the result
+summary. Each fixture gets a fresh compiler session and proof state, so an
+intentionally invalid program cannot prevent another fixture from compiling.
+Use `--suite 17_state_proofs/caller_diagnostics` or `--test ID` to narrow the
+selection. The runner reports semantic time and must report zero native builds
+and zero child runs for this lane.
+
+This complements `#["test"]` class and function harnesses: real runtime tests
+can share the same executable and proven-preserved harness instance, whereas a
+compiler rejection witness is data supplied to the compiler, never ill-formed
+code linked into the executable. Actual archive/CBI and external process
+integration tests remain independent because they need emitted native artifacts.
+
+Example catalog entries:
+
+```toml
+[valid_array]
+source = "valid_array.cb"
+basis = "implementation"
+state-proofs = true
+check = true
+
+[bad_access]
+source = "bad_access.cb"
+basis = "implementation"
+state-proofs = true
+reject = { code = "CAT1010", message = "memory access", line = 8 }
+```
+
+`reject` can also require `contains` or forbid `excludes` diagnostic notes/help,
+and accept an explicit list of valid path-specific diagnostics. Line numbers
+are one-based source lines; the primary error must correspond to the fixture.
+The legacy Python runner supports the same catalog for compatibility, but the
+native proof-regression command avoids launching a compiler subprocess per case.
+
 ## Isolated compiler regression tests
 
 

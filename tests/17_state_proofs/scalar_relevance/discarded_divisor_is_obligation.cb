@@ -1,0 +1,8 @@
+fn checked(i32 value, i32 divisor) -> i32 {
+    discard 12 / divisor;
+    return value * 7;
+}
+fn main(i32 argc, char** argv) -> i32 {
+    if (checked(1, 3) != 7) { return 1; }
+    return checked(1, 0);
+}

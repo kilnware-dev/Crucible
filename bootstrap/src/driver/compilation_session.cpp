@@ -17,6 +17,7 @@
 #include "driver/session/semantic_diagnostics.hpp"
 #include "driver/session/semantic_graph.hpp"
 #include "intermediate/proof/state_proof.hpp"
+#include "intermediate/source_global_projection.hpp"
 
 #include <algorithm>
 #include <set>
@@ -255,6 +256,9 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
     const auto builtin_registration_started = std::chrono::steady_clock::now();
     intermediate::Program intermediate_program{interner};
     intermediate_program.state_proofs = project->state_proofs;
+    intermediate_program.materialize_source_globals=project->state_proofs &&
+        requested_target==backend::ArtifactKind::executable && project->native_objects.empty() &&
+        project->foreign_link.empty() && project->foreign_runtime.empty();
     intermediate_program.optimization = project->target.optimization;
     intermediate_program.debug = project->target.debug;
     intermediate_program.target_triple = triple.str();
@@ -469,6 +473,12 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
     report(CompilationStage::semantic_analysis);
     const auto intermediate_started = std::chrono::steady_clock::now();
     intermediate::instantiation::Instantiator instantiator{};
+    // A materialized source slot is internal, but a competing arbitrary
+    // native object/link could still provide the old archive storage name.
+    // Keep that build outside this bounded source-only storage projection.
+    if (!std::all_of(project->native_links.begin(),project->native_links.end(),source_project_link) ||
+        std::any_of(sources.all().begin(),sources.all().end(),[](const auto& file){return file->foreign_source;}))
+        intermediate_program.materialize_source_globals=false;
     intermediate::ast_lowerer lowerer{context, sources, diagnostics, instantiator, intermediate_program};
     instantiator.record_dependencies(retain_semantics);
     intermediate::ast_lowerer::RootFilter retain_root;
@@ -664,6 +674,134 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
             }
             if (closed && fences==1) fn.source_replayed_atomic_fence=true;
         }
+
+        // Match frontend/library/build.cpp's standalone scalar, record and
+        // thread publication gate. Include the native inputs installed below
+        // this proof stage; on any ambiguity prefer exact caller source
+        // replay rather than promising a contract that cannot be published.
+        const auto dependency_names=sources.library_dependencies();
+        const bool standalone_source_contracts=validation_target==backend::ArtifactKind::static_library &&
+            !native_test_target && program->globals.empty() && program->startup_functions.empty() &&
+            sources.native_binding_names().empty() && std::none_of(dependency_names.begin(),dependency_names.end(),[&](const auto& dep) {
+                return (project->library_name.empty() || dep!=project->library_name) && !sources.is_private_generated_library(dep);
+            }) && program->native_objects.empty() && program->native_links.empty() && program->foreign_sources.empty() &&
+            project->native_objects.empty() && project->native_links.empty() && project->foreign_link.empty() && project->foreign_runtime.empty() &&
+            std::none_of(sources.all().begin(),sources.all().end(),[](const auto& file){return file->foreign_source;});
+        // Source lowering/instantiation is not a native callable entry.
+        // Own rich static CBI exports may attempt an independent inference
+        // to retain their established native binding; failure merely means
+        // that exact source must be verified by a concrete consumer. Private
+        // implementations and unbound imported source are contextual bodies,
+        // not independent proof roots. A native ABI/address entry never
+        // receives optional-probe status. Source-only retained implementations
+        // have internal linkage, and omitted implementations have no body.
+        for (auto& fn:program->functions) {
+            fn.source_defer_candidate=false;
+            fn.source_standalone_contracts_allowed=false;
+            fn.source_replayed_caller_requirements=false;
+            fn.source_private_abi_callback=false;
+            fn.source_private_tls_accessor=false;
+            if (!project->state_proofs || !fn.id || fn.blocks.empty() || fn.external ||
+                fn.native_extern || fn.abstract_contract || fn.inline_imported || fn.meta_inline ||
+                fn.program_lifetime_helper || fn.anonymous_lambda ||
+                !fn.native_symbol.empty() || interner.find(fn.name)=="main" || !sources.contains(fn.span.file)) continue;
+            const auto& file=sources.get(fn.span.file);
+            if (file.interface_only || file.foreign_source || file.private_generated_source) continue;
+            const bool executable_body=validation_target==backend::ArtifactKind::executable;
+            const bool static_body=validation_target==backend::ArtifactKind::static_library;
+            if (!fn.function_abi.empty()) {
+                // A private ABI callback has no public source/native entry.
+                // Only an actual address/reference edge from a retained root
+                // can make its internal body callable. Rich CBI preserves
+                // this declaration as source, never an externally linked
+                // ABI symbol. Native exports, ordinary ABI definitions with
+                // no source callback address, module-public declarations,
+                // implicit class/virtual references and foreign bindings
+                // are deliberately excluded.
+                using SourceFunction=frontend::ast::decl::Function;
+                const bool private_free_function=fn.declaration.kind==context.declarations.kind<SourceFunction>() &&
+                    [&] {
+                        const auto& declaration=context.declarations.pool<SourceFunction>().at(fn.declaration.index.index());
+                        return declaration.kind==SourceFunction::Kind::Ordinary && !declaration.owner_class;
+                    }();
+                const bool retained_own_source=static_body && source_module && file.library_owner.empty() &&
+                    !file.imported_library_source && address_taken.contains(fn.id.index());
+                const bool replayed_source=(static_body || executable_body) && file.imported_library_source;
+                if (private_free_function && !fn.exported && !frontend::symbol_context(file,fn.span.offset) &&
+                    fn.function_abi!=core::intrinsic_binding && !fn.dynamic_import &&
+                    (retained_own_source || replayed_source)) {
+                    fn.source_private_abi_callback=true;
+                    fn.source_replayed_caller_requirements=true;
+                }
+                continue;
+            }
+            if (executable_body || (static_body && (fn.source_replayed_template || file.imported_library_source ||
+                    sources.is_source_library(file.library_owner)))) {
+                fn.source_replayed_caller_requirements=true;
+                continue;
+            }
+            // Rich CBI actually retains own ordinary source (not a generated
+            // declaration or a directory provider not in this archive).
+            if (!static_body || !source_module || !file.library_owner.empty()) continue;
+            if (address_taken.contains(fn.id.index())) continue;
+            const bool exposed=fn.exported || frontend::symbol_context(file,fn.span.offset);
+            // The rich-interface writer cannot bind template owners,
+            // deduced mutability instances or nonordinary declarations to
+            // these callable contract formats. Keep their exact source
+            // instead of inferring an unpublished concrete symbol.
+            using SourceFunction=frontend::ast::decl::Function;
+            using SourceClass=frontend::ast::decl::Class;
+            bool callable_declaration=false;
+            if (fn.declaration.kind==context.declarations.kind<SourceFunction>()) {
+                const auto& declaration=context.declarations.pool<SourceFunction>().at(fn.declaration.index.index());
+                const auto& types=context.parameter_lists.at(declaration.parameters.index()).types;
+                const bool deduced=declaration.receiver_deduced || std::any_of(types.begin(),types.end(),[&](auto id) {
+                    return context.types.get(id).kind==frontend::ast::TypeKind::Dependent &&
+                        context.type_syntax.get(context.types.dependent(id).syntax).qualifier==frontend::Token::Kind::kw_auto;
+                });
+                callable_declaration=declaration.kind==SourceFunction::Kind::Ordinary && !deduced &&
+                    context.template_parameter_lists.at(declaration.template_parameters.index()).parameters.empty() &&
+                    (!declaration.owner_class || context.template_parameter_lists.at(context.declarations.pool<SourceClass>().at(
+                        declaration.owner_class.index()).template_parameters.index()).parameters.empty());
+            }
+            const bool byte_candidate=std::any_of(fn.parameters.begin(),fn.parameters.end(),[](const auto& parameter) {
+                return parameter.type.pointer_depth || parameter.type.reference_access;
+            });
+            if (exposed && callable_declaration && (standalone_source_contracts || byte_candidate)) {
+                fn.source_defer_candidate=true;
+                fn.source_standalone_contracts_allowed=standalone_source_contracts;
+            } else fn.source_replayed_caller_requirements=true;
+        }
+    }
+
+    // The compiler-generated private source TLS accessor has no independent
+    // execution simply because its storage type was resolved. Like other
+    // source bodies, every actual call is checked in its own thread state.
+    // Producer-only accessors may be omitted only outside the final native
+    // reference closure; final-consumer accessors materialize one real TLS
+    // slot and guard and are never externally callable ABI bindings.
+    if (project->state_proofs) {
+        const bool own_module=std::any_of(sources.all().begin(),sources.all().end(),[](const auto& file) {
+            return !file->imported_library_source && file->library_owner.empty() && !file->modules.empty();
+        });
+        for (const auto& [slot,id]:program->thread_local_accessors) {
+            if (!id || id.index()>=program->functions.size()) continue;
+            auto& accessor=program->functions.at(id.index());
+            if (accessor.external || accessor.native_extern || accessor.blocks.empty() || !accessor.function_abi.empty()) continue;
+            const bool source_producer=validation_target==backend::ArtifactKind::static_library && own_module &&
+                !native_test_target && project->native_objects.empty() &&
+                std::all_of(project->native_links.begin(),project->native_links.end(),source_project_link) &&
+                std::none_of(sources.all().begin(),sources.all().end(),[](const auto& file){return file->foreign_source;}) &&
+                intermediate::source_global_projection_eligible(*program,context,sources,slot,false);
+            const bool source_consumer=validation_target==backend::ArtifactKind::executable &&
+                program->materialized_source_global_slots.contains(slot) &&
+                intermediate::source_global_projection_eligible(*program,context,sources,slot,true);
+            if (source_producer || source_consumer) {
+                accessor.source_private_tls_accessor=true;
+                accessor.source_replayed_caller_requirements=true;
+                accessor.source_defer_candidate=false;
+            }
+        }
     }
 
     // A directory source provider exposes names to this target's source
@@ -702,6 +840,16 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
 
     std::set<usize> omitted_private_functions;
     if (project->state_proofs) {
+        // Re-check the actual initializer materialized from retained CBI
+        // source. Archive absence is not evidence that an arbitrary
+        // initializer is nonobservable or safe to move to program startup.
+        for (auto slot:program->materialized_source_global_slots)
+            if (intermediate::source_global_record_candidate(*program,context,slot) &&
+                !intermediate::source_global_record_initializer(*program,slot)) {
+                diagnostics.errors.emplace_back(core::ErrorCode::StateProofFailed,context.globals.at(slot).declaration.span,
+                    "source-owned immutable record requires its exact nonobservable initializer and constructor");
+                return finish(CompilationStatus::diagnostics_error);
+            }
         auto immutable_storage = generated->bind_verified_storage(sources, context, *program, project->native_objects);
         if (!immutable_storage) {
             diagnostics.errors.push_back(immutable_storage.error());
@@ -744,7 +892,124 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
             validation_target==backend::ArtifactKind::shared_library;
         if (native_provider_elision)
             omitted_private_functions = intermediate::proof::unreachable_provider_functions(verification_program, sources, interner, test_entry);
+        const auto preliminary_omitted=omitted_private_functions;
         auto proof = intermediate::proof::verify(verification_program, sources, interner, *layouts, request.cancellation, validation_target==backend::ArtifactKind::static_library,test_entry,preserving_tests,harness_boundaries,test_diagnostics,validation_target==backend::ArtifactKind::executable,omitted_private_functions,*immutable_storage,validation_target==backend::ArtifactKind::shared_library);
+        if (!proof.cancelled && proof.diagnostics.empty() &&
+            std::any_of(program->functions.begin(),program->functions.end(),[](const auto& fn) {return fn.source_defer_candidate;})) {
+            // Restore only successfully inferred public native entries.
+            // A deferred ordinary body can remain as an internal callee of
+            // such an entry, but its actual transition was checked in that
+            // caller's inference. Never publish its independent native ABI.
+            for (auto& fn:program->functions) if (fn.source_defer_candidate) {
+                const bool verified=proof.verified_source_roots.contains(fn.id.index());
+                const bool deferred=proof.deferred_source_roots.contains(fn.id.index());
+                if (verified==deferred) {
+                    proof.diagnostics.emplace_back(core::ErrorCode::StateProofFailed,fn.span,
+                        "ordinary source inference did not establish its native-binding decision");
+                    continue;
+                }
+                fn.source_replayed_caller_requirements=deferred;
+                fn.source_defer_candidate=false;
+            }
+            if (native_provider_elision)
+                omitted_private_functions=intermediate::proof::unreachable_provider_functions(*program,sources,interner,test_entry);
+            // Restoring an optionally inferred public native contract must
+            // never materialize an ABI callback whose independent proof was
+            // omitted in the preliminary actual-entry graph.
+            for (auto index:preliminary_omitted) if (!omitted_private_functions.contains(index) &&
+                program->functions.at(index).source_private_abi_callback)
+                proof.diagnostics.emplace_back(core::ErrorCode::StateProofFailed,program->functions.at(index).span,
+                    "restored native entry reaches a private ABI callback without an independent retained-context proof");
+        }
+        // An omitted private default source global must have no reference
+        // from the final retained native graph except its own generated
+        // direct initializer store. Its declaration/initializer are carried
+        // by rich CBI and re-lowered once by the final source consumer.
+        const bool has_source_module=std::any_of(sources.all().begin(),sources.all().end(),[](const auto& file) {
+            return !file->imported_library_source && file->library_owner.empty() && !file->modules.empty();
+        });
+        if (validation_target==backend::ArtifactKind::static_library && has_source_module &&
+            !native_test_target && !proof.cancelled && proof.diagnostics.empty() && project->native_objects.empty() &&
+            std::all_of(project->native_links.begin(),project->native_links.end(),source_project_link) &&
+            std::none_of(sources.all().begin(),sources.all().end(),[](const auto& file){return file->foreign_source;})) {
+            using Kind=intermediate::Function::Instruction::Kind;
+            std::set<usize> startup_ids;
+            for (auto id:program->startup_functions) if (id) startup_ids.insert(id.index());
+            for (usize slot=0;slot<context.globals.size();++slot) {
+                if (!intermediate::source_global_projection_eligible(*program,context,sources,slot,false)) continue;
+                if (intermediate::source_global_record_candidate(*program,context,slot)) {
+                    if (!intermediate::source_global_record_initializer(*program,slot)) continue;
+                    const auto& range=program->source_global_initializers.at(slot);
+                    bool valid=true;
+                    for (const auto& function:program->functions) {
+                        if (!function.id || omitted_private_functions.contains(function.id.index())) continue;
+                        for (const auto& block:function.blocks)
+                            for (usize index=0;index<block.instructions.size();++index) {
+                                const auto& ins=block.instructions[index];
+                                if (ins.field_index!=slot) continue;
+                                if (ins.kind==Kind::RegisterDestruction) valid=false;
+                                if (ins.kind==Kind::GlobalAddress &&
+                                    !(function.id==range.function && block.id==range.block &&
+                                      index>=range.begin && index<range.end)) valid=false;
+                            }
+                    }
+                    if (valid) program->omitted_source_global_slots.insert(slot);
+                    continue;
+                }
+                if (auto tls=program->thread_local_accessors.find(slot);tls!=program->thread_local_accessors.end()) {
+                    const auto* accessor=program->find(tls->second);
+                    if (!accessor || !accessor->source_private_tls_accessor) continue;
+                    if (!omitted_private_functions.contains(accessor->id.index())) {
+                        proof.diagnostics.emplace_back(core::ErrorCode::StateProofFailed,accessor->span,
+                            "source-owned TLS accessor has a retained native reference; an executable inter-thread storage contract is required");
+                        continue;
+                    }
+                    std::set<usize> guard_slots;
+                    bool valid=true;
+                    for (const auto& block:accessor->blocks) for (const auto& ins:block.instructions) {
+                        if (ins.kind==Kind::RegisterDestruction && ins.field_index==slot) valid=false;
+                        if (ins.kind==Kind::GlobalAddress && ins.field_index!=slot) {
+                            if (ins.field_index<program->named_storage.size() || !program->thread_local_slots.contains(ins.field_index)) valid=false;
+                            else guard_slots.insert(ins.field_index);
+                        }
+                    }
+                    // The generated guard and TLS object are private to the
+                    // exact omitted accessor; no native body may use either.
+                    for (const auto& fn:program->functions) if (!omitted_private_functions.contains(fn.id.index()))
+                        for (const auto& block:fn.blocks) for (const auto& ins:block.instructions)
+                            if ((ins.kind==Kind::GlobalAddress || ins.kind==Kind::RegisterDestruction) &&
+                                (ins.field_index==slot || guard_slots.contains(ins.field_index))) valid=false;
+                    if (!valid || guard_slots.size()!=1) {
+                        proof.diagnostics.emplace_back(core::ErrorCode::StateProofFailed,accessor->span,
+                            "source-owned TLS accessor lacks its exact private default storage and initialization guard");
+                        continue;
+                    }
+                    program->omitted_source_global_slots.insert(slot);
+                    program->omitted_source_global_slots.insert(guard_slots.begin(),guard_slots.end());
+                    continue;
+                }
+                bool valid=true;unsigned initializers=0;
+                for (const auto& function:program->functions) {
+                    if (!function.id || omitted_private_functions.contains(function.id.index())) continue;
+                    for (const auto& block:function.blocks) for (const auto& ins:block.instructions) {
+                        if (ins.kind==Kind::RegisterDestruction && ins.field_index==slot) valid=false;
+                        if (ins.kind!=Kind::GlobalAddress || ins.field_index!=slot) continue;
+                        if (!startup_ids.contains(function.id.index()) || !ins.boolean || !ins.result || ++initializers!=1) {valid=false;continue;}
+                        unsigned stores=0;
+                        for (const auto& use_block:function.blocks) {
+                            if (use_block.terminator.value==ins.result || use_block.terminator.condition==ins.result) valid=false;
+                            for (const auto& use:use_block.instructions) for (usize arg=0;arg<use.arguments.size();++arg)
+                                if (use.arguments[arg]==ins.result) {
+                                    if (use.kind==Kind::Store && arg==0 && use.arguments.size()==2) ++stores;
+                                    else valid=false;
+                                }
+                        }
+                        if (!stores) valid=false;
+                    }
+                }
+                if (valid && initializers==1) program->omitted_source_global_slots.insert(slot);
+            }
+        }
         if (source_interface && !proof.cancelled && proof.diagnostics.empty())
             proof.report="{\"status\":\"deferred_source_interface\","
                 "\"reason\":\"source-only CBI carries no native bodies; executable transitions are verified in the consuming target\","
@@ -872,6 +1137,10 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
             return finish(CompilationStatus::diagnostics_error);
         }
         for (const auto& [slot, id] : program->thread_local_accessors) if (omitted_private_functions.contains(id.index())) {
+            const auto* accessor=program->find(id);
+            if (accessor && accessor->source_private_tls_accessor &&
+                (program->omitted_source_global_slots.contains(slot) || program->materialized_source_global_slots.contains(slot)))
+                continue; // no retained native reference; this is a source-only initializer
             diagnostics.errors.emplace_back(core::ErrorCode::StateProofFailed, SourceSpan{},
                 "native TLS accessor references a deferred source-provider body");
             return finish(CompilationStatus::diagnostics_error);
@@ -883,6 +1152,42 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
     // body before native emission. A bodyless ordinary declaration retains
     // the original mangled identity only for type bookkeeping; it cannot
     // supply callable native code or be exported by this target's CBI.
+    // Remove exactly the proved-unused default initializer stores and their
+    // storage designations from producer startup. Default scalar/null
+    // initializer values have no side effects; unrelated startup remains.
+    // A backend attempt to access an omitted slot is rejected, not emitted.
+    if (!program->omitted_source_global_slots.empty()) for (auto id:program->startup_functions) {
+        auto& startup=program->functions.at(id.index());
+        using Kind=intermediate::Function::Instruction::Kind;
+        // Whole immutable-record declaration slices contain only local
+        // scalar evaluation and the checked nonobservable constructor.
+        // Remove in reverse index order; unrelated initializer order stays.
+        std::map<usize,std::vector<std::pair<usize,usize>>> omitted_records;
+        for (auto slot:program->omitted_source_global_slots) {
+            const auto found=program->source_global_initializers.find(slot);
+            if (found!=program->source_global_initializers.end() && found->second.function==id)
+                omitted_records[found->second.block.index()].emplace_back(found->second.begin,found->second.end);
+        }
+        for (auto& [block,ranges]:omitted_records) {
+            std::sort(ranges.rbegin(),ranges.rend());
+            auto& instructions=startup.blocks.at(block).instructions;
+            for (const auto& [begin,end]:ranges)
+                instructions.erase(instructions.begin()+begin,instructions.begin()+end);
+        }
+        std::set<usize> omitted_addresses;
+        for (const auto& block:startup.blocks) for (const auto& ins:block.instructions)
+            if (ins.kind==Kind::GlobalAddress && program->omitted_source_global_slots.contains(ins.field_index))
+                omitted_addresses.insert(ins.result.index());
+        if (omitted_addresses.empty() && omitted_records.empty()) continue;
+        for (auto& block:startup.blocks) std::erase_if(block.instructions,[&](const auto& ins) {
+            return (ins.kind==Kind::GlobalAddress && ins.result && omitted_addresses.contains(ins.result.index())) ||
+                (ins.kind==Kind::Store && !ins.arguments.empty() && ins.arguments.front() && omitted_addresses.contains(ins.arguments.front().index()));
+        });
+        // Debug/proof-only indices referred to the pre-projection startup;
+        // proof was already completed, and startup is compiler-generated.
+        startup.debug_bindings.clear();startup.debug_scopes.clear();
+        startup.lifetime_ends.clear();startup.lifetime_transitions.clear();
+    }
     const intermediate::NativeMangler mangler(*program, interner);
     for (auto index : omitted_private_functions) {
         auto& fn = program->functions.at(index);

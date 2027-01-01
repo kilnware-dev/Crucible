@@ -1,0 +1,39 @@
+// EXPECTED: ACCEPT - exact status==WAIT_OBJECT_0 carried through helper proves child joined; read after close
+include "../../../libs/windows/types.cb";
+include "../../../libs/windows/concurrency.cb";
+import "../../../libs/windows/types.cb";
+import "../../../libs/windows/concurrency.cb";
+include <clib>;
+import <clib>;
+
+extern "system" fn worker(mut void* context) -> u32 {
+    mut i32* value = (mut i32*)context;
+    *value = 7;
+    return 0;
+}
+
+fn completed(u32 status)->bool { return status==win32::WAIT_OBJECT_0; }
+
+fn main(i32 argc, char** argv) -> i32 {
+    mut i32 value = 2;
+    mut i32& alias = value;
+    mut void* thread = win32::CreateThread(nullptr, 0, &worker, &value, 0, nullptr);
+    if (thread == nullptr) {
+        return 1;
+    }
+
+    // Uncomment either line to test compile-time race detection:
+    // i32 before_join = alias;
+    // alias = 9;
+
+    u32 status=win32::WaitForSingleObject(thread, win32::INFINITE);
+    bool joined=completed(status);
+    if (!joined) {
+        clib::abort();
+    }
+    if (win32::CloseHandle(thread) == win32::BOOL::FALSE) {
+        clib::abort();
+    }
+    // Successful join publishes the worker's write through the same provenance.
+    return alias - 7;
+}

@@ -1,0 +1,6 @@
+namespace std {
+    export class library_close_error {
+        u32 code;
+        fn library_close_error(u32 code) : this.code = code {}
+    }
+}

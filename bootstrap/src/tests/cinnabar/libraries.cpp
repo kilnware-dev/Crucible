@@ -75,7 +75,7 @@ TEST_CASE("One current CBI schema round-trips compact and source interfaces") {
         REQUIRE(encode(decode(bytes)) == bytes);
         for (auto obsolete : {"CINNABAR-CBI-1", "CINNABAR-CBI-2", "CINNABAR-CBI-3",
                               "CINNABAR-CBI-4", "CINNABAR-CBI-5", "CINNABAR-CBI-6",
-                              "CINNABAR-CBI-8", "invalid"}) {
+                              "CINNABAR-CBI-7", "CINNABAR-CBI-9", "invalid"}) {
             auto rejected = bytes;
             rejected.replace(0, cbi_schema.size(), obsolete);
             REQUIRE_THROWS_AS(decode(rejected), std::runtime_error);
@@ -121,7 +121,7 @@ TEST_CASE("Compiled library interface and provider resolve actual module calls")
     descriptor.close();
     REQUIRE(current.starts_with(std::string(frontend::library::cbi_schema) + "\n"));
     auto obsolete = current;
-    obsolete.replace(0, frontend::library::cbi_schema.size(), "CINNABAR-CBI-5");
+    obsolete.replace(0, frontend::library::cbi_schema.size(), "CINNABAR-CBI-7");
     f.write("math/math.cbi", obsolete);
     auto rejected = app.validate();
     REQUIRE(rejected.status == CompilationStatus::diagnostics_error);
@@ -443,7 +443,7 @@ TEST_CASE("Thread forwarding CBI requires exact same-process producer bytes") {
     f.write("bridge/api.cb", R"CB(#["state": {"operation": "spawn", "family": "pthread", "handle": "handle", "entry": "entry", "context": "context", "success": 0, "arguments": {"attributes": nullptr}}]
 extern "C" fn pthread_create(mut usize* handle, void* attributes, (extern "C" fn(mut void*) -> mut void*)* entry, mut void* context) -> i32;
 #["state": {"operation": "join", "family": "pthread", "handle": "handle", "success": 0, "arguments": {"result": nullptr}}]
-extern "C" fn pthread_join(usize handle, mut void** result) -> i32;
+extern "C" fn pthread_join(usize handle, void mut** result) -> i32;
 export fn start(mut usize& handle, (extern "C" fn(mut void*) -> mut void*)* callback, mut void* context) -> i32 {
     return pthread_create(&handle, nullptr, callback, context);
 }

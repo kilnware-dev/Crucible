@@ -65,6 +65,10 @@ struct TypeSyntax {
     SourceSpan span;
     Token::Kind builtin{Token::Kind::none};
     u32 pointer_depth{};
+    // Qualifiers on written pointer components (bit 0 = first written '*').
+    // The leading qualifier belongs to the base component, not the last pointer.
+    u64 mutable_pointer_components{};
+    u64 const_pointer_components{};
     bool pack_expansion{};
     Expression::ID value_pattern;
     std::vector<Type::ID> template_arguments;
@@ -81,6 +85,17 @@ struct TypeSyntax {
         Expression::ID index;
     };
     std::vector<Suffix> suffixes;
+    Token::Kind immediate_qualifier() const {
+        if (pointer_depth<=1) return qualifier;
+        if (pointer_depth>65) return Token::Kind::none;
+        const auto bit=u64{1}<<(pointer_depth-2);
+        if (mutable_pointer_components&bit) return Token::Kind::kw_mut;
+        if (const_pointer_components&bit) return Token::Kind::kw_const;
+        // Indexed declarations retain their established qualifier rule.
+        for (const auto& suffix:suffixes)
+            if (suffix.kind==Token::Kind::punc_lbracket) return qualifier;
+        return Token::Kind::none;
+    }
 };
 
 class TypeStorage {

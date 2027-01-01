@@ -1,0 +1,21 @@
+include "../../../libs/windows/types.cb";
+include "../../../libs/windows/concurrency.cb";
+include "../../../libs/windows/shared_library.cb";
+import "../../../libs/windows/types.cb";
+import "../../../libs/windows/concurrency.cb";
+import "../../../libs/windows/shared_library.cb";
+#["state": {"operation": "terminate"}]
+extern "C" fn abort();
+
+        extern "intrinsic" fn abstract_require_module_isolation();
+        extern "C" abstract fn loader_with_scalar(usize bits) -> mut void* {
+            abstract_require_module_isolation();
+            return loader_with_scalar(bits);
+        }
+    fn main(i32 argc, char** argv) -> i32 {
+
+        i32 value = 7;
+        discard loader_with_scalar((usize)&value);
+
+return 0;
+}

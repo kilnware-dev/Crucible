@@ -200,6 +200,40 @@ bool Engine::counted_extent_fits(const State& state,const Region& region,const A
     return false;
 }
 
+// A retired scalar tombstone forbids access only to the vacant bytes
+// that have not yet been reconstructed. A fresh placement may cover a
+// strict subrange: keep the residual bytes as one-byte tombstones, never
+// as live objects. Aliases retain their original scalar generation, which
+// was already erased by the actual lifetime end and cannot be revived.
+void Engine::reuse_retired_scalar_bytes(Region& region,i64 start,i64 finish,SourceSpan span) {
+    std::vector<std::pair<i64,Type>> residual;
+    std::optional<Type> byte_type;
+    for (auto retired=region.ended_objects.begin();retired!=region.ended_objects.end();) {
+        const auto width=size(retired->second);
+        const auto end=width?add(retired->first,*width):std::optional<i64>{};
+        if (!width || *width<=0 || !end) fail(span,"retired object has no checked layout");
+        if (retired->first>=finish || *end<=start) {++retired;continue;}
+        if (retired->first<start || *end>finish) {
+            // Only native bounded scalar layouts are split here. A retired
+            // complete class lifetime requires its own range proof.
+            if (!scalar(retired->second) || retired->second.reference_access || *width>16)
+                fail(span,"placement partially overlaps a retired nonscalar object range");
+            if (!byte_type) for (const auto& cls:program.classes)
+                if (cls.builtin_type==K::kw_u08 && !cls.scoped_enum && !cls.unscoped_enum &&
+                    !cls.array_element.class_type) {byte_type=Type{cls.id,0};break;}
+            if (!byte_type || size(*byte_type)!=1)
+                fail(span,"retired scalar fragment has no checked one-byte layout");
+            for (i64 offset=retired->first;offset<std::min(start,*end);++offset)
+                residual.emplace_back(offset,*byte_type);
+            for (i64 offset=std::max(finish,retired->first);offset<*end;++offset)
+                residual.emplace_back(offset,*byte_type);
+        }
+        retired=region.ended_objects.erase(retired);
+    }
+    for (const auto& [offset,fragment]:residual)
+        region.ended_objects.insert_or_assign(offset,fragment);
+}
+
 void Engine::typed_prefix_transition(State& state,const Value& pointer,const Value& count,Type type,bool begin,SourceSpan span,bool counted) {
     const auto& address=pointer.address;
     auto& region=state.regions.at(address.region);
@@ -301,15 +335,7 @@ void Engine::typed_prefix_transition(State& state,const Value& pointer,const Val
                 if (!total) fail(span,"typed prefix extent overflows");
                 for (i64 index=0;index<length.low;++index) {
                     const auto offset=index**stride;
-                    for (auto retired=region.ended_objects.begin();retired!=region.ended_objects.end();) {
-                        const auto end=add(retired->first,size(retired->second).value_or(0));
-                        if (!end) fail(span,"retired scalar layout is not established");
-                        if (retired->first<offset+*stride && *end>offset) {
-                            if (retired->first<offset || *end>offset+*stride)
-                                fail(span,"counted scalar placement partially overlaps a retired object");
-                            retired=region.ended_objects.erase(retired);
-                        } else ++retired;
-                    }
+                    reuse_retired_scalar_bytes(region,offset,offset+*stride,span);
                     region.objects.emplace(offset,type);
                     region.scalar_lifetimes.emplace(offset,state.fresh());
                 }
@@ -369,6 +395,7 @@ void Engine::typed_prefix_transition(State& state,const Value& pointer,const Val
 }
 
 void Engine::lifetime_transition(State& state, Frame& frame, const Function::LifetimeTransition& event) {
+    if (receiver_trace) fail(event.span,"receiver induction cannot change an element or backing lifetime");
     std::optional<Value> range_count;
     if (event.count) {
         auto count=lookup(frame,event.count);
@@ -466,7 +493,10 @@ void Engine::lifetime_transition(State& state, Frame& frame, const Function::Lif
             const auto& enclosing=state.regions.at(parent);
             if (enclosing.alive==Liveness::Live && !enclosing.read_only) {
                 const auto occupant=root.occupant?root.occupant:backing;
-                for (const auto& [index,member]:enclosing.fields) if (member==occupant) {slot=index;break;}
+                for (const auto& [index,member]:enclosing.fields) if (member==occupant) {
+            if (slot) fail(event.span,"scalar member placement requires one unique current storage slot");
+            slot=index;
+        }
             }
         }
         const bool available=parent?slot.has_value():(root.kind==RegionKind::Stack && root.storage_frame==frame.id);
@@ -489,6 +519,93 @@ void Engine::lifetime_transition(State& state, Frame& frame, const Function::Lif
     }
     const auto width = size(event.type);
     if (!width || !scalar(event.type)) fail(event.span,"placement lifetime needs a supported scalar type");
+    // The retired value and the storage slot have distinct identities.
+    // Ordinary scalar members do not use the raw allocation object map;
+    // reconstruct only their exact vacated slot in a still-live parent.
+    // Replacing the parent's current member region creates a fresh lifetime,
+    // while aliases to every previous occupant remain permanently dead.
+    if (event.begin && !event.count && region.parent) {
+        const auto backing=region.backing?region.backing:id;
+        auto& root=state.regions.at(backing);
+        const auto parent=root.parent;
+        if (!parent || region.parent!=parent || region.alive!=Liveness::Dead ||
+            !pointer.address.offset.exact() || pointer.address.offset.low!=0 || pointer.address.offset_symbol ||
+            region.object_type!=event.type || root.object_type!=event.type ||
+            root.alive!=Liveness::Dead || root.storage_ended || root.discarded_range || root.foreign_consumed ||
+            root.read_only || root.failure_storage || root.has_objects() || root.declared_bytes ||
+            root.typed_prefix || root.retired_typed_prefix || region.storage_ended || region.foreign_consumed ||
+            region.read_only || !root.extent.exact() || root.extent.low!=*width ||
+            !root.alignment || root.alignment!=native_alignment(event.type))
+            fail(event.span,"scalar member placement requires its exact vacant writable storage slot");
+        const auto& enclosing=state.regions.at(parent);
+        const auto* cls=program.find(enclosing.object_type.class_type);
+        const auto occupant=root.occupant?root.occupant:backing;
+        const auto& previous=state.regions.at(occupant);
+        std::optional<usize> slot;
+        for (const auto& [index,member]:enclosing.fields) if (member==occupant) {
+            if (slot) fail(event.span,"scalar member placement requires one unique current storage slot");
+            slot=index;
+        }
+        if (!slot || !cls || !record(enclosing.object_type) || cls->result_type || cls->untagged_union ||
+            *slot>=cls->fields.size() || cls->fields[*slot].type!=event.type ||
+            previous.parent!=parent || previous.object_type!=event.type || previous.alive!=Liveness::Dead ||
+            previous.storage_ended || previous.foreign_consumed || previous.read_only ||
+            state.pending_relinquish.contains(occupant))
+            fail(event.span,"scalar member placement requires its exact vacant writable storage slot");
+        // Every enclosing object/backing must still be live; a dead ancestor
+        // cannot be revived by using an old field address.
+        for (auto ancestor=parent;ancestor;) {
+            const auto& owner=state.regions.at(ancestor);
+            if (owner.alive!=Liveness::Live || owner.nullness!=Nullness::NonNull || owner.storage_ended ||
+                owner.discarded_range || owner.foreign_consumed || owner.read_only || owner.kind==RegionKind::Parameter ||
+                owner.kind==RegionKind::External)
+                fail(event.span,"scalar member placement requires live writable enclosing storage");
+            if (owner.parent) {
+                const auto& containing=state.regions.at(owner.parent);
+                const auto* containing_class=program.find(containing.object_type.class_type);
+                std::optional<usize> current_slot;
+                for (const auto& [index,member]:containing.fields) if (member==ancestor) {
+                    if (current_slot) fail(event.span,"scalar member placement requires one unique current enclosing slot");
+                    current_slot=index;
+                }
+                if (!current_slot || !containing_class || !record(containing.object_type) ||
+                    containing_class->result_type || containing_class->untagged_union ||
+                    *current_slot>=containing_class->fields.size() || containing_class->fields[*current_slot].type!=owner.object_type)
+                    fail(event.span,"scalar member placement requires its current enclosing subobject identity");
+            } else if (owner.backing) {
+                const auto& physical=state.regions.at(owner.backing);
+                if (physical.kind==RegionKind::Resource || physical.object_regions.contains(owner.backing_offset)) {
+                    const auto object=physical.object_regions.find(owner.backing_offset);
+                    const auto layout=physical.objects.find(owner.backing_offset);
+                    const auto owner_width=size(owner.object_type),owner_alignment=native_alignment(owner.object_type);
+                    const auto finish=owner_width?add(owner.backing_offset,*owner_width):std::optional<i64>{};
+                    const auto alignment=proved_alignment(state,physical);
+                    if (physical.alive!=Liveness::Live || physical.nullness!=Nullness::NonNull || physical.storage_ended ||
+                        physical.foreign_consumed || physical.discarded_range || physical.read_only ||
+                        object==physical.object_regions.end() || object->second!=ancestor ||
+                        layout==physical.objects.end() || layout->second!=owner.object_type ||
+                        !owner_width || !owner_alignment || *owner_alignment<=0 || owner.backing_offset<0 || !finish ||
+                        !proven_extent_at_least(state,physical,*finish) || !alignment || *alignment<*owner_alignment ||
+                        owner.backing_offset%*owner_alignment!=0)
+                        fail(event.span,"scalar member placement requires live writable allocation backing");
+                } else if (physical.storage_ended || physical.foreign_consumed || physical.read_only ||
+                    physical.occupant!=ancestor || physical.object_type!=owner.object_type)
+                    fail(event.span,"scalar member placement requires live writable enclosing storage");
+            }
+            ancestor=owner.parent;
+        }
+        const auto fresh=state.fresh();
+        Region object;object.kind=root.kind;object.alive=Liveness::Live;object.nullness=Nullness::NonNull;
+        object.owner_frame=enclosing.owner_frame;object.backing=backing;object.parent=parent;
+        object.object_type=event.type;object.extent=Interval::constant(*width);object.alignment=native_alignment(event.type);
+        state.regions.emplace(fresh,std::move(object));
+        root.occupant=fresh;
+        state.regions.at(parent).fields.insert_or_assign(*slot,fresh);
+        pointer.address={AddressKind::Region,fresh,{0,0}};
+        assign(frame,event.address,state.remember(std::move(pointer)));
+        state.effects.push_back("construct fresh scalar member lifetime in its existing storage slot");
+        return;
+    }
     const bool is_byte = builtin(event.type) == K::kw_u08 && !event.type.pointer_depth;
     const auto base = pointer.address.offset.exact() && pointer.address.offset.low == 0 && !pointer.address.offset_symbol;
     const auto end_range = [&] {
@@ -573,17 +690,7 @@ void Engine::lifetime_transition(State& state, Frame& frame, const Function::Lif
             if (!end || (start < *last && *end > offset))
                 fail(event.span,"placement overlaps an existing live typed object");
         }
-        for (auto retired=region.ended_objects.begin();retired!=region.ended_objects.end();) {
-            const auto end=add(retired->first,size(retired->second).value_or(0));
-            if (!end) fail(event.span,"retired object has no checked layout");
-            if (retired->first < *last && *end > offset) {
-                if (retired->first<offset || *end>*last)
-                    fail(event.span,"placement partially overlaps a retired object range");
-                // All aliases bearing the old immutable generation remain
-                // invalid, even if a fresh object has the same byte address.
-                retired=region.ended_objects.erase(retired);
-            } else ++retired;
-        }
+        reuse_retired_scalar_bytes(region,offset,*last,event.span);
         // A single explicitly constructed u08 is a real lifetime too.
         // A one-byte backing uses the same range model as counted placement;
         // a partial placement records just its exact object, not the rest of

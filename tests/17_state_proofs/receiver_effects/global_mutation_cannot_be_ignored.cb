@@ -1,0 +1,126 @@
+mut usize observed = 0;
+namespace clib {
+  abstract #memory heap;
+
+  extern "C" abstract fn malloc(usize size) -> mut void* {
+    mut void* storage = malloc(size);
+    if (storage == nullptr) { return storage; }
+    if (size >= 16) {
+      heap += { storage, size, 16 };
+    } else if (size >= 8) {
+      heap += { storage, size, 8 };
+    } else if (size >= 4) {
+      heap += { storage, size, 4 };
+    } else if (size >= 2) {
+      heap += { storage, size, 2 };
+    } else {
+      heap += { storage, size };
+    }
+    return storage;
+  }
+
+  extern "C" abstract fn free(mut void* storage) {
+    free(storage);
+    if (storage == nullptr) { return; }
+    heap -= storage;
+  }
+}
+
+class byte_vector {
+  public:
+    fn byte_vector() {}
+
+    fn ~byte_vector() {
+      @this.release();
+    }
+
+    fn reserve(mut this, usize capacity) -> bool {
+      if (capacity <= this.capacity) {
+        return true;
+      }
+
+      mut u08* storage = (mut u08*)clib::malloc(capacity);
+      if (storage == nullptr) {
+        return false;
+      }
+
+      for (usize index = 0; index < capacity; ++index) {
+        new u08(void) @ (storage + index);
+      }
+      for (usize index = 0; index < this.length; ++index) {
+        storage[index] = this.data[index];
+      }
+
+      if (this.data != nullptr) {
+        for (usize index = 0; index < this.capacity; ++index) {
+          discard $this.data[index];
+        }
+        clib::free((mut void*)this.data);
+      }
+
+      this.data = storage;
+      this.capacity = capacity;
+      return true;
+    }
+
+    fn push_back(mut this, u08 value) -> bool {
+      if (this.length == this.capacity) {
+        usize grown = 1;
+        if (this.capacity != 0) {
+          grown = this.capacity * 2;
+          if (grown <= this.capacity) {
+            return false;
+          }
+        }
+        if (!@this.reserve(grown)) {
+          return false;
+        }
+      }
+
+      this.data[this.length] = value;
+      observed = observed + 1;
+      this.length = this.length + 1;
+      return true;
+    }
+
+    fn operator[](auto this, usize index) -> auto(this) u08& {
+      return @this.data[index];
+    }
+
+    fn size(this) -> usize {
+      return this.length;
+    }
+
+    fn capacity(this) -> usize {
+      return this.capacity;
+    }
+
+  private:
+    fn release(mut this) {
+      if (this.data == nullptr) {
+        return;
+      }
+      for (usize index = 0; index < this.capacity; ++index) {
+        discard $this.data[index];
+      }
+      clib::free((mut void*)this.data);
+      this.data = nullptr;
+      this.capacity = 0;
+      this.length = 0;
+    }
+
+    mut u08* data;
+    usize capacity;
+    usize length;
+};
+
+
+fn main(i32 argc, char** argv) -> i32 {
+    usize n = (usize)argc;
+    if (n < 2 || n > 100) { return 0; }
+    byte_vector bytes;
+    if (!@bytes.reserve(n)) { return 0; }
+    for (usize i = 0; i < n; ++i) { discard @bytes.push_back(1); }
+    if (observed == n) { i32* bad = nullptr; discard *bad; }
+    return 0;
+}

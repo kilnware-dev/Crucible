@@ -1,0 +1,37 @@
+# Semantic-only regression sources; compiled by the embedded native conformance runner.
+
+[irrelevant_symbolic_and_exact_input]
+source = "irrelevant_symbolic_and_exact_input.cb"
+basis = "implementation"
+state-proofs = true
+check = true
+
+[discarded_divisor_is_obligation]
+source = "discarded_divisor_is_obligation.cb"
+basis = "implementation"
+state-proofs = true
+reject = { code = "CAT1010", message = "nonzero divisor" }
+
+[branch_decision_remains_relevant]
+source = "branch_decision_remains_relevant.cb"
+basis = "implementation"
+state-proofs = true
+reject = { code = "CAT1010", message = "null" }
+
+[returned_value_remains_relevant]
+source = "returned_value_remains_relevant.cb"
+basis = "implementation"
+state-proofs = true
+reject = { code = "CAT1010", message = "null" }
+
+[caller_argument_evaluation_remains_checked]
+source = "caller_argument_evaluation_remains_checked.cb"
+basis = "implementation"
+state-proofs = true
+reject = { code = "CAT1010", message = "nonzero divisor" }
+
+[local_slot_flow_remains_relevant]
+source = "local_slot_flow_remains_relevant.cb"
+basis = "implementation"
+state-proofs = true
+reject = { code = "CAT1010", message = "null" }

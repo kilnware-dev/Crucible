@@ -36,6 +36,10 @@ struct planned_type {
     IdentifierTable::Symbol name;
     SourceSpan span;
     u32 pointer_depth{};
+    // Qualifiers on written pointer components (bit 0 = first written '*').
+    // The leading qualifier belongs to the base component, not the last pointer.
+    u64 mutable_pointer_components{};
+    u64 const_pointer_components{};
     Token::Kind reference_kind{Token::Kind::none};
     Token::Kind qualifier{Token::Kind::none};
     IdentifierTable::Symbol qualifier_source;

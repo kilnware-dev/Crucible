@@ -1,0 +1,10 @@
+fn main(i32 argc, char** argv) -> i32 {
+    mut usize count=80;
+    mut usize total=0;
+    while(count>0) {
+        total=total+count;
+        count=count-1;
+    }
+    if(total!=3240) { i32* bad=nullptr; discard *bad; }
+    return 0;
+}

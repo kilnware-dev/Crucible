@@ -1,13 +1,122 @@
 import "native.cb";
 import "input.cb";
 import "state.cb";
+import "callback_pin.cb";
 
 import <windows>;
 import <std::math>;
+import <std::limits>;
+import <clib>;
 
 namespace std::desktop {
+    // These are actual typed owner-thread identities. A constructor retains
+    // its local owner until finish_creation; a window retains its state until
+    // retirement after successful native destruction (or an absent HWND).
+    // Native USERDATA is only an additional identity token, never backing.
+    thread_local mut window_state* registered_states;
+    thread_local mut window_state* pending_state;
+    thread_local mut ptrdiff registration_serial;
+
+    fn registered_for(win32::HWND window) -> mut window_state* {
+        mut window_state* current = registered_states;
+        while (current != nullptr) {
+            if (current->registered_window == window) { return current; }
+            current = current->registry_next;
+        }
+        return nullptr;
+    }
+
     export fn state_for(win32::HWND window) -> mut window_state* {
-        return (mut window_state*)win32::GetWindowLongPtrW(window, user_data_index);
+        mut window_state* current = registered_for(window);
+        if (current == nullptr) { return nullptr; }
+        if (current->registration_token == 0 || win32::GetWindowLongPtrW(window, user_data_index) != current->registration_token) { return nullptr; }
+        return current;
+    }
+
+    // Includes locally owned states before their window object publishes
+    // its live count. A synchronous callback may reenter desktop shutdown.
+    export fn desktop_registry_busy() -> bool {
+        return pending_state != nullptr || registered_states != nullptr;
+    }
+
+    export fn begin_creation(mut window_state& expected) -> bool {
+        if (pending_state != nullptr || expected.registered_window != nullptr || expected.registry_next != nullptr ||
+            expected.registration_token != 0) {
+            return false;
+        }
+        pending_state = &expected;
+        return true;
+    }
+
+    // Called only after native destruction and after synchronous callbacks
+    // have returned. Retiring a different identity is an invariant failure.
+    export fn retire_window_state(mut window_state& expected) -> bool {
+        if (expected.callbacks_active() || expected.registered_window == nullptr) { return false; }
+        // A depth of zero is not destruction authority. If the HWND still
+        // exists (including a recycled handle), retain the owner and fail
+        // closed rather than removing its association.
+        if (win32::IsWindow(expected.registered_window) != win32::BOOL::FALSE) { return false; }
+        mut window_state* previous = nullptr;
+        mut window_state* current = registered_states;
+        while (current != nullptr) {
+            if (current == &expected) {
+                if (previous == nullptr) { registered_states = current->registry_next; }
+                else { previous->registry_next = current->registry_next; }
+                expected.registry_next = nullptr;
+                expected.registered_window = nullptr;
+                expected.registration_token = 0;
+                return true;
+            }
+            previous = current;
+            current = current->registry_next;
+        }
+        return false;
+    }
+
+    export fn finish_creation(mut window_state& expected, win32::HWND returned) {
+        if (pending_state != &expected) { clib::abort(); }
+        pending_state = nullptr;
+        if (returned == nullptr) {
+            // A failed native creation normally destroys its temporary HWND.
+            // Do not release our owner if the candidate is actually still live.
+            if (expected.registered_window != nullptr) {
+                if (!retire_window_state(@expected)) { clib::abort(); }
+            }
+            return;
+        }
+        // A forged NCCREATE cannot substitute a different HWND for the one
+        // returned by CreateWindowEx. The local owner still exists on failure.
+        if (expected.registered_window != returned || state_for(returned) != &expected) { clib::abort(); }
+    }
+
+    fn register_creation(win32::HWND window, win32::LPARAM opaque_message) -> bool {
+        mut window_state* expected = pending_state;
+        if (expected == nullptr || window == nullptr || expected->registered_window != nullptr ||
+            registered_for(window) != nullptr) { return false; }
+        // A genuine WndProc runs on the window owner thread. This check is
+        // necessary but does not authenticate the message or its LPARAM.
+        if (win32::GetWindowThreadProcessId(window, nullptr) != win32::GetCurrentThreadId()) { return false; }
+        // Read only the pointer-width CREATESTRUCT token through a checked
+        // OS snapshot. A matching value does not create pointer provenance;
+        // the matched pointer is the already retained pending identity.
+        if (win32::match_desktop_create_parameter<window_state>(opaque_message, @*expected) != expected) { return false; }
+        win32::SetLastError((win32::DWORD)0);
+        // A per-owner-thread monotonic generation prevents a recycled HWND
+        // from matching an old registration just because address bits recur.
+        if (registration_serial == ptrdiff::max) { return false; }
+        ++registration_serial;
+        ptrdiff token = registration_serial;
+        ptrdiff previous = win32::SetWindowLongPtrW(window, user_data_index, token);
+        if (previous != 0) {
+            discard win32::SetWindowLongPtrW(window, user_data_index, previous);
+            return false;
+        }
+        if ((u32)win32::GetLastError() != 0) { return false; }
+        expected->registered_window = window;
+        expected->registration_token = token;
+        expected->registry_next = registered_states;
+        registered_states = expected;
+        return true;
     }
 
     fn modifiers() -> i32 {
@@ -86,21 +195,26 @@ namespace std::desktop {
             win32::WPARAM w_param, win32::LPARAM l_param) -> win32::LRESULT {
         u32 message = (u32)raw_message;
         if (message == message_nc_create) {
-            win32::desktop_create_struct* creation = (win32::desktop_create_struct*)l_param;
-            if (creation == nullptr || creation->parameter == nullptr) { return 0; }
-            win32::SetLastError((win32::DWORD)0);
-            ptrdiff previous = win32::SetWindowLongPtrW(window, user_data_index, (ptrdiff)creation->parameter);
-            if (previous == 0 && (u32)win32::GetLastError() != 0) { return 0; }
+            if (!register_creation(window, l_param) || state_for(window) == nullptr) { return 0; }
+            // WM_NCCREATE is handled here: TRUE continues native creation.
+            // The checked token was enough for our association, not proof
+            // that an arbitrary sender's remaining CREATESTRUCT is readable.
+            // Do not forward this opaque creation LPARAM to default handling.
+            return 1;
         }
 
         mut window_state* state = state_for(window);
         if (state == nullptr) { return win32::DefWindowProcW(window, raw_message, w_param, l_param); }
 
+        // Pin the already selected state across every exit, including
+        // native calls that can synchronously re-enter this procedure.
+        callback_pin active = @state->pin_callback();
         switch (message) {
             case message_nc_destroy:
                 @state->close();
                 @state->set_framebuffer(0, 0);
-                discard win32::SetWindowLongPtrW(window, user_data_index, 0);
+                // A message alone cannot prove HWND destruction. The owner retires
+                // the association after its native DestroyWindow has returned.
                 break;
             case message_destroy:
                 @state->close();
@@ -118,11 +232,23 @@ namespace std::desktop {
                 if (w_param == 1 || !update_framebuffer(window, @*state)) { @state->set_framebuffer(0, 0); }
                 return 0;
             case message_dpi_changed: {
-                win32::desktop_rect* suggested = (win32::desktop_rect*)l_param;
-                if (suggested != nullptr) {
-                    discard win32::SetWindowPos(window, nullptr, suggested->left, suggested->top,
-                    suggested->right - suggested->left, suggested->bottom - suggested->top, no_z_order | no_activate);
+                // A message discriminator is not a pointer-lifetime proof:
+                // another sender can supply an arbitrary LPARAM. Copy the
+                // suggested RECT through the OS and use only a complete,
+                // successful scalar snapshot. No raw pointer is dereferenced.
+                if (l_param == 0) { return 0; }
+                win32::desktop_rect suggested;
+                usize copied = 0;
+                if (win32::ReadProcessMemory(win32::GetCurrentProcess(), (void*)l_param,
+                        &suggested, #sizeof(win32::desktop_rect), &copied) == win32::BOOL::FALSE ||
+                    copied != #sizeof(win32::desktop_rect)) { return 0; }
+                i64 width = (i64)suggested.right - (i64)suggested.left;
+                i64 height = (i64)suggested.bottom - (i64)suggested.top;
+                if (width <= 0 || height <= 0 || width > (i64)i32::max || height > (i64)i32::max) {
+                    return 0;
                 }
+                discard win32::SetWindowPos(window, nullptr, suggested.left, suggested.top,
+                    (i32)width, (i32)height, no_z_order | no_activate);
                 return 0;
             }
             case message_kill_focus:
@@ -171,7 +297,15 @@ namespace std::desktop {
         return win32::DefWindowProcW(window, raw_message, w_param, l_param);
     }
 
-    export fn window_procedure() -> win32::WNDPROC {
-        return &desktop_window_proc;
+    // The callback address exists only in this private, synchronous
+    // registration record. Win32 retains it only on successful registration.
+    export fn register_desktop_class(win32::HINSTANCE instance, wchar* name) -> win32::ATOM {
+        win32::WNDCLASSW description;
+        description.style = win32::ClassStyle::NONE;
+        description.lpfnWndProc = &desktop_window_proc;
+        description.hInstance = instance;
+        description.hCursor = win32::LoadCursorW(nullptr, (wchar*)(usize)32512);
+        description.lpszClassName = name;
+        return win32::RegisterClassW(&description);
     }
 }

@@ -193,19 +193,20 @@ TerminalKey TerminalInput::read_key() {
         if (event.EventType != KEY_EVENT || !event.Event.KeyEvent.bKeyDown) continue;
         const auto& key = event.Event.KeyEvent;
         const bool control = (key.dwControlKeyState & (LEFT_CTRL_PRESSED | RIGHT_CTRL_PRESSED)) != 0;
+        const bool shift = (key.dwControlKeyState & SHIFT_PRESSED) != 0;
         if (control && (key.dwControlKeyState & SHIFT_PRESSED) && key.wVirtualKeyCode == 'C') return {K::copy, {}};
         switch (key.wVirtualKeyCode) {
         case VK_RETURN: return {K::enter, {}};
         case VK_BACK: return {(control || key.uChar.UnicodeChar == 127) ? K::erase_word : K::backspace, {}};
         case VK_DELETE: return {control ? K::erase_next_word : K::erase, {}};
-        case VK_LEFT: return {control ? K::word_left : K::left, {}};
-        case VK_RIGHT: return {control ? K::word_right : K::right, {}};
-        case VK_UP: return {K::up, {}};
-        case VK_DOWN: return {K::down, {}};
-        case VK_HOME: return {K::home, {}};
-        case VK_END: return {K::end, {}};
-        case VK_PRIOR: return {K::page_up, {}};
-        case VK_NEXT: return {K::page_down, {}};
+        case VK_LEFT: return {control ? K::word_left : K::left, {}, shift};
+        case VK_RIGHT: return {control ? K::word_right : K::right, {}, shift};
+        case VK_UP: return {K::up, {}, shift};
+        case VK_DOWN: return {K::down, {}, shift};
+        case VK_HOME: return {K::home, {}, shift};
+        case VK_END: return {K::end, {}, shift};
+        case VK_PRIOR: return {K::page_up, {}, shift};
+        case VK_NEXT: return {K::page_down, {}, shift};
         case VK_TAB: return {(key.dwControlKeyState & SHIFT_PRESSED) ? K::cycle_view : K::tab, {}};
         case VK_F1: return {K::help, {}};
         case VK_F2: return {K::workspace, {}};
@@ -269,6 +270,14 @@ TerminalKey TerminalInput::read_key() {
             if (escape.size() > 1 && ((next >= 'A' && next <= 'Z') || next == '~' || next == 'u')) break;
         }
         if (escape == "[99;6u" || escape == "[67;6u" || escape == "[27;6;67~" || escape == "[27;6;99~") return {K::copy, {}};
+        if (escape == "[1;2A" || escape == "[2A") return {K::up, {}, true};
+        if (escape == "[1;2B" || escape == "[2B") return {K::down, {}, true};
+        if (escape == "[1;2C" || escape == "[2C") return {K::right, {}, true};
+        if (escape == "[1;2D" || escape == "[2D") return {K::left, {}, true};
+        if (escape == "[1;2H") return {K::home, {}, true};
+        if (escape == "[1;2F") return {K::end, {}, true};
+        if (escape == "[5;2~") return {K::page_up, {}, true};
+        if (escape == "[6;2~") return {K::page_down, {}, true};
         if (escape == "[A") return {K::up, {}};
         if (escape == "[B") return {K::down, {}};
         if (escape == "[C") return {K::right, {}};

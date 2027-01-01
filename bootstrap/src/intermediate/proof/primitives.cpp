@@ -3,6 +3,8 @@
 #include "intermediate/proof/numeric.hpp"
 
 #include <charconv>
+#include <cstdio>
+#include <cstdlib>
 #include <functional>
 #include "core/intrinsic.hpp"
 
@@ -17,6 +19,14 @@ void Engine::require_read_bytes(State& state,const Value& pointer,const Value& a
     if (count.exact() && count.low==0) return;
     check_scalar_lifetime(state,pointer,span);
     const auto& address=pointer.address;
+    const auto* trace_value=std::getenv("CRUCIBLE_NATIVE_READ_TRACE");
+    const bool trace=trace_value && *trace_value;
+    if (trace) std::fprintf(stderr,
+        "NATIVE_READ_TRACE kind=%u region=%llu offset=[%lld,%lld] bounded=%d shift=%llu count=[%lld,%lld] bounded=%d symbol=%llu\n",
+        static_cast<unsigned>(address.kind),static_cast<unsigned long long>(address.region),
+        static_cast<long long>(address.offset.low),static_cast<long long>(address.offset.high),address.offset.bounded(),
+        static_cast<unsigned long long>(address.offset_symbol),static_cast<long long>(count.low),static_cast<long long>(count.high),
+        count.bounded(),static_cast<unsigned long long>(amount.symbol));
     if (address.kind!=AddressKind::Region || address.sum_member)
         fail(span,"native read requires proved byte-range provenance");
     thread_access(state,address.region,false,span);
@@ -48,6 +58,29 @@ void Engine::require_read_bytes(State& state,const Value& pointer,const Value& a
             !affine_order(state,{},*bytes) || !affine_order(state,*finish,*initialized))
             fail(span,"native read exceeds the initialized live typed prefix");
         return;
+    }
+    // A fully initialized narrow string literal has immutable, exact
+    // byte storage. A varying suffix is a representation read, not a
+    // new object or initialization claim. Establish the entire actual
+    // affine half-open range, preserving the original literal identity.
+    if ((address.offset_symbol || !address.offset.exact()) && region.kind==RegionKind::Literal &&
+        region.alive==Liveness::Live && region.nullness==Nullness::NonNull && region.readable && region.read_only &&
+        region.initialized_all && !region.storage_ended && !region.discarded_range && !region.foreign_consumed &&
+        !region.initialization_forgotten && !region.parent && !region.backing && !region.placement_object &&
+        !region.occupant && !region.declared_bytes && !region.has_objects() && region.fields.empty() &&
+        region.object_regions.empty() && region.ended_objects.empty() && region.scalar_lifetimes.empty() &&
+        region.retired_prefixes.empty() && region.possible_releases.empty() && !address.scalar_lifetime &&
+        !address.prefix_origin && !region.object_type.pointer_depth && !region.object_type.reference_access &&
+        builtin(region.object_type)==K::kw_char && native_size(region.object_type)==std::optional<i64>{1}) {
+        const auto start=affine_interval(state,address.offset,address.offset_symbol);
+        const auto bytes=affine_value(state,amount);
+        const auto finish=start && bytes?affine_add(*start,*bytes):std::optional<AffineBound>{};
+        const auto extent=state.extent(region);
+        if (start && bytes && finish && extent.exact() && extent.low>=0 &&
+            affine_order(state,{},*start) && affine_order(state,{},*bytes) &&
+            affine_order(state,*finish,AffineBound{{},extent.low})) return;
+        if (trace) std::fprintf(stderr,"NATIVE_READ_TRACE literal affine bounds rejected extent=%lld start=%d bytes=%d finish=%d\n",
+            static_cast<long long>(extent.low),bool(start),bool(bytes),bool(finish));
     }
     if (address.offset_symbol || !address.offset.exact() || address.offset.low<0)
         fail(span,"native read requires proved byte-range provenance");
@@ -184,26 +217,233 @@ void Engine::expire_native_borrows(State& state,Id preserve_frame,Id preserve_re
     }
 }
 
-void Engine::expose_native_arguments(State& state,const std::vector<Value>& args) {
-    if (!native_borrows_available) return;
+// Collection must not depend on the optional native-borrow domain. Both
+// actual argument exposure and loss of pointer bits enter this function.
+// This extra witness grants no native permission. Its only effect is to keep
+// any possibly retained state from disappearing during closed-call projection.
+void Engine::note_projection_exposure(const State& state,const std::vector<Value>& args) {
+    if (!state.running_program || state.infer_requirements || state.independent_library_globals || projection_ambiguous_observer) return;
+    static const bool disabled=std::getenv("CRUCIBLE_DISABLE_CLOSED_FRAME_PROJECTION")!=nullptr;
+    if (disabled) return;
     std::set<Id> visited;
+    std::vector<Id> regions;
+    std::vector<const Value*> values;
+    for (const auto& value:args) values.push_back(&value);
+    const auto add=[&](Id id) {if (id && visited.insert(id).second) regions.push_back(id);};
+    const auto drain_values=[&] {
+        while (!values.empty()) {
+            const auto* value=values.back();values.pop_back();
+            if (value->function || (value->type.pointer_depth && value->address.kind==AddressKind::Unknown))
+                projection_ambiguous_observer=true;
+            if (value->address.kind==AddressKind::Region) add(value->address.region);
+            if (value->payload) values.push_back(value->payload.get());
+            if (value->record_elements) for (const auto& [slot,member]:*value->record_elements) values.push_back(&member);
+            if (value->array_elements) for (const auto& [slot,member]:*value->array_elements) values.push_back(&member);
+        }
+    };
+    drain_values();
+    for (usize index=0;index<regions.size() && !projection_ambiguous_observer;++index) {
+        const auto id=regions[index];
+        const auto found=state.regions.find(id);
+        if (found==state.regions.end()) {projection_ambiguous_observer=true;break;}
+        const auto& region=found->second;
+        projection_exposed_regions.insert(id);
+        if (!region.read_only) projection_mutable_exposures.insert(id);
+        if (region.kind==RegionKind::Parameter || region.kind==RegionKind::External) {
+            // An unknown physical alias can denote storage outside this graph.
+            // Do not infer a disjoint or nonretaining witness from its type.
+            projection_ambiguous_observer=true;break;
+        }
+        add(region.parent);add(region.backing);add(region.occupant);
+        for (const auto& [slot,field]:region.fields) add(field);
+        for (const auto& [offset,object]:region.object_regions) add(object);
+        for (const auto& [offset,cell]:region.cells) values.push_back(&cell.value);
+        for (const auto& [offset,cell]:region.symbolic_cells) values.push_back(&cell.value);
+        if (region.class_tail) values.push_back(&region.class_tail->prototype);
+        if (region.native_opaque) {
+            for (auto retained:region.native_opaque->retained_storage) add(retained);
+            for (auto retained:region.native_opaque->retained_handles) add(retained);
+        }
+        drain_values();
+    }
+}
+
+void Engine::expose_native_arguments(State& state,const std::vector<Value>& args,Id source_global_publication,
+    bool block_publication_only) {
+    note_projection_exposure(state,args);
+    // Abort isolation needs a separate monotone observer record even if
+    // borrowed-native-value tracking was not instantiated. Its conservative
+    // bit does not manufacture ordinary borrow/publication exposure facts.
+    if (native_abort_isolation_available && !source_global_publication && !state.native_abort_observer) {
+        const auto observes=[&](auto&& self,const Value& value)->bool {
+            if (value.type.pointer_depth) {
+                if (value.function || value.address.kind==AddressKind::Unknown) return true;
+                if (value.address.kind==AddressKind::Region) {
+                    const auto& region=state.regions.at(value.address.region);
+                    const auto bytes=state.extent(region);
+                    // An opaque native handle cannot designate accessible
+                    // Cinnabar storage. Wait observations of a known child
+                    // handle therefore do not create an observer.
+                    const bool handle=region.kind==RegionKind::Resource && region.family=="native_handle" &&
+                        region.read_only && !region.readable && bytes.exact() && bytes.low==0 &&
+                        !region.parent && !region.backing && !region.placement_object && region.fields.empty() &&
+                        region.cells.empty() && region.symbolic_cells.empty() &&
+                        !value.address.offset_symbol && !value.address.sum_member &&
+                        value.address.offset.exact() && value.address.offset.low==0;
+                    if (!handle && (block_publication_only || region.kind!=RegionKind::Literal || !region.read_only ||
+                        region.parent || region.backing || !region.fields.empty() || !region.object_regions.empty()))
+                        return true;
+                }
+            }
+            if (value.payload && self(self,*value.payload)) return true;
+            if (value.record_elements) for (const auto& [slot,field]:*value.record_elements)
+                if (self(self,field)) return true;
+            if (value.array_elements) for (const auto& [slot,element]:*value.array_elements)
+                if (self(self,element)) return true;
+            return false;
+        };
+        state.native_abort_observer=std::any_of(args.begin(),args.end(),[&](const auto& value) {
+            return observes(observes,value);
+        });
+    }
+    // A compact array value is just a complete typed cell, but
+    // exposure is a separate invalidation boundary from ordinary writes.
+    const auto compact_array_shape=[&](const Region& reached) {
+        const auto* cls=program.find(reached.object_type.class_type);
+        return reached.kind==RegionKind::Stack && !reached.parent && !reached.backing &&
+            !reached.object_type.pointer_depth && cls && cls->array_element.class_type &&
+            !cls->array_element.pointer_depth && !cls->array_element.reference_access &&
+            integer_width(builtin(cls->array_element),program.target_layout.pointer_size);
+    };
+    // A native-held mutable nonarray slot/aggregate may later receive a
+    // pointer or encoded address to an otherwise unescaped array. A noarg
+    // observer can then reach it without another exposure traversal.
+    // Conservatively deny future compact facts process-wide on such paths.
+    const auto compact_observer=[&](const Region& reached) {
+        return reached.kind==RegionKind::Parameter || reached.kind==RegionKind::External ||
+            (!reached.read_only && !compact_array_shape(reached));
+    };
+    const auto block_compact=[&](Region& reached) {
+        // Startup strings may alias one another even when separate loads
+        // generated fresh abstract regions. Any actual exposure (including
+        // lost pointer bits) invalidates the original vector receipt and
+        // thereby all previously loaded and future string witnesses. This
+        // sticky relation is independent of optional native-borrow flags.
+        if (reached.native_entry_argv_count) reached.native_entry_argv_invalidated=true;
+        if (reached.native_entry_string_source) {
+            reached.native_entry_argv_invalidated=true;
+            const auto vector=state.regions.find(reached.native_entry_string_source);
+            if (vector!=state.regions.end()) vector->second.native_entry_argv_invalidated=true;
+        }
+        if (compact_array_shape(reached)) reached.compact_array_blocked=true;
+        if (const auto marker=reached.cells.find(0);marker!=reached.cells.end() &&
+            marker->second.value.integral_array_run) reached.cells.erase(marker);
+    };
+    // Do this even when the optional native-borrow domain is unavailable.
+    // Preserve no exact compact values reachable through an actual
+    // pointer/callback observation, including lost pointer bits.
+    if (!native_borrows_available) {
+        std::set<Id> seen;
+        bool unknown=false;
+        std::function<void(const Value&)> value;
+        const auto region=[&](auto&& self,Id id)->void {
+            if (!id || !seen.insert(id).second || !state.regions.contains(id)) return;
+            auto& reached=state.regions.at(id);
+            // Actual exposure is sticky even without the optional native-
+            // borrow domain. A retained mutable slot can subsequently expose
+            // a new lexical address, regardless of its storage kind.
+            reached.native_global_publication_blocked=true;
+            unknown|=compact_observer(reached);
+            self(self,reached.parent);self(self,reached.backing);
+            for (const auto& [slot,field]:reached.fields) self(self,field);
+            for (const auto& [offset,object]:reached.object_regions) self(self,object);
+            for (const auto& [offset,cell]:reached.cells)
+                if (!cell.value.integral_array_run) value(cell.value);
+            for (const auto& [offset,cell]:reached.symbolic_cells) value(cell.value);
+            block_compact(reached);
+        };
+        value=[&](const Value& actual) {
+            if (actual.type.pointer_depth && (actual.address.kind==AddressKind::Unknown || actual.function))
+                unknown=true;
+            if (actual.address.kind==AddressKind::Region) region(region,actual.address.region);
+            if (actual.payload) value(*actual.payload);
+            if (actual.record_elements) for (const auto& [slot,member]:*actual.record_elements) value(member);
+            if (actual.array_elements) for (const auto& [slot,member]:*actual.array_elements) value(member);
+        };
+        for (const auto& actual:args) value(actual);
+        if (unknown) {
+            state.compact_array_unknown_observer=true;
+            for (auto& [id,reached]:state.regions) block_compact(reached);
+        }
+        return;
+    }
+    std::set<Id> visited,ambiguous;
+    bool unknown_address=false,callback=false,compact_ambiguous=false;
     std::function<void(const Value&)> expose_value;
     const auto expose_region=[&](auto&& self,Id id)->void {
         if (!id || !visited.insert(id).second) return;
-        auto& region=state.regions.at(id);region.native_exposed=true;
+        auto& region=state.regions.at(id);
+        compact_ambiguous|=compact_observer(region);
+        if (!source_global_publication) {
+            region.native_global_publication=0;
+            region.native_global_publication_blocked=true;
+            if (region.kind==RegionKind::Parameter || region.kind==RegionKind::External) ambiguous.insert(id);
+        } else if (!region.native_exposed && !region.native_global_publication_blocked) {
+            region.native_global_publication=source_global_publication;
+        } else if (region.native_global_publication!=source_global_publication) {
+            region.native_global_publication=0;
+            region.native_global_publication_blocked=true;
+        }
+        // Losing pointer identity in a scalar conversion blocks this extra
+        // witness but does not assert an actual old-style native exposure.
+        if (!block_publication_only) region.native_exposed=true;
         self(self,region.parent);self(self,region.backing);
         for (const auto& [slot,field]:region.fields) self(self,field);
         for (const auto& [offset,object]:region.object_regions) self(self,object);
-        for (const auto& [offset,cell]:region.cells) expose_value(cell.value);
+        for (const auto& [offset,cell]:region.cells)
+            if (!cell.value.integral_array_run) expose_value(cell.value);
         for (const auto& [offset,cell]:region.symbolic_cells) expose_value(cell.value);
+        block_compact(region);
     };
     expose_value=[&](const Value& value) {
+        if (!source_global_publication && value.type.pointer_depth) {
+            const auto* cls=program.find(value.type.class_type);
+            callback |= static_cast<bool>(value.function) || (cls && static_cast<bool>(cls->function_signature));
+            unknown_address |= (value.address.kind==AddressKind::Unknown && !value.function);
+        }
         if (value.address.kind==AddressKind::Region) expose_region(expose_region,value.address.region);
         if (value.payload) expose_value(*value.payload);
         if (value.record_elements) for (const auto& [slot,field]:*value.record_elements) expose_value(field);
         if (value.array_elements) for (const auto& [slot,element]:*value.array_elements) expose_value(element);
     };
     for (const auto& arg:args) expose_value(arg);
+    if (unknown_address || callback || compact_ambiguous || !ambiguous.empty()) {
+        state.compact_array_unknown_observer=true;
+        for (auto& [id,region]:state.regions) block_compact(region);
+    }
+    if (!source_global_publication && (unknown_address || callback || !ambiguous.empty())) {
+        // Unresolved native address/callable observations can persist
+        // beyond the immediate call; new global identities must not inherit
+        // a publication-only proof after such an observer.
+        state.native_unknown_global_observer |= callback || unknown_address || !ambiguous.empty();
+        std::set<Id> roots;
+        for (const auto& [slot,id]:state.global_slots)
+            if (internal_source_global(state,id)) roots.insert(id);
+        // The reachability walk above handles exact known identities. An
+        // unresolved pointer could instead alias a published object or its
+        // containing global; only explicit disjointness rules that out.
+        for (auto& [id,region]:state.regions) {
+            const auto root=region.native_global_publication;
+            if (!root && !roots.contains(id)) continue;
+            if (unknown_address || callback || std::any_of(ambiguous.begin(),ambiguous.end(),[&](Id alias) {
+                    return alias==id || !state.disjoint.contains(pair(alias,id)) ||
+                        (root && (alias==root || !state.disjoint.contains(pair(alias,root))));
+                })) {
+                region.native_global_publication=0;
+                region.native_global_publication_blocked=true;
+            }
+        }
+    }
 }
 
 void Engine::invalidate_native_borrow_aliases(State& state,Id written,SourceSpan span) {
@@ -518,6 +758,187 @@ void Engine::observe_transfer_count(State& state,const Value& buffer,const Value
     state.effects.push_back("observe output count in checked original native argument and bound it by the request");
 }
 
+void Engine::require_module_loader_isolation(const State& state,SourceSpan span) {
+    // A loader may run foreign initialization/finalization code or resolve
+    // a forwarded export. This trusted boundary does not assert purity.
+    // Accept only when no live checked state can be reached by such code.
+    if (state.has_children() || state.child_first_id || !state.mutexes.empty() ||
+        !state.held_mutexes.empty() || !state.pending_mutex_acquires.empty() ||
+        !state.pending_relinquish.empty() || state.independent_library_globals ||
+        !state.global_cleanup.empty() || !state.native_window_classes.empty() || !state.abstract_fields.empty() ||
+        !state.abstract_distinct.empty() || !state.borrowed_native_regions.empty() ||
+        std::any_of(state.native_scalar_resources.begin(),state.native_scalar_resources.end(),
+            [](const auto& entry){return entry.second.live;}) ||
+        std::any_of(state.symbols.begin(),state.symbols.end(),[](const auto& entry){return bool(entry.second.function);}) ||
+        std::any_of(program.functions.begin(),program.functions.end(),[](const auto& fn){
+            return !fn.external && fn.exported && (fn.native_extern || !fn.function_abi.empty());
+        }))
+        fail(span,"native module loader requires isolated execution with no outstanding external interference capability");
+    for (const auto& [id,region]:state.regions) {
+        if (region.alive==Liveness::Dead) continue;
+        // A module lease itself is an opaque reference count, and immutable
+        // literal text is not writable Cinnabar state. No other escaped
+        // identity may retain a live proof through a loader transition.
+        if (region.native_module_lease && !region.readable && !region.has_objects() &&
+            !region.declared_bytes && (region.kind==RegionKind::Resource ||
+            (region.kind==RegionKind::Parameter && state.infer_requirements))) continue;
+        if (region.kind==RegionKind::Literal && region.read_only) continue;
+        if (region.native_exposed || region.kind==RegionKind::Global || region.native_opaque ||
+            (region.kind==RegionKind::External && region.alive==Liveness::Live) ||
+            (region.kind==RegionKind::Resource && region.alive==Liveness::Live && region.family=="native_handle"))
+            fail(span,"native module loader cannot preserve escaped, borrowed or global Cinnabar state or other native handles");
+    }
+}
+
+void Engine::require_module_loader_arguments(const State& state,const Frame& frame,
+    const std::vector<Value>& args,SourceSpan span) {
+    // The initial loader slice admits only exact owned lease tokens and
+    // checked terminated read-only strings. No scalar argument is accepted:
+    // arbitrary integer bits may carry a pointer or a resource identity.
+    // In contrast to arbitrary foreign calls, strings are read, not retained.
+    bool lease=false, text=false;
+    for (const auto& argument:args) {
+        if (argument.type.pointer_depth!=1 || argument.type.reference_access || argument.function)
+            fail(span,"native module loader has an unsupported externally reachable argument");
+        const auto& address=argument.address;
+        if (address.kind==AddressKind::Region) {
+            const auto& region=state.regions.at(address.region);
+            if (region.native_module_lease) {
+                // A pointer cast can retain the original value symbol. It
+                // must not turn a module lease into a second text argument.
+                if (lease || region.object_type!=argument.type || address.sum_member || address.offset_symbol ||
+                    !address.offset.exact() || address.offset.low!=0 || !argument.symbol ||
+                    !frame.abstract_resource_requirements.contains(argument.symbol))
+                    fail(span,"native module loader requires the exact original checked lease role");
+                lease=true;continue;
+            }
+        }
+        if (!text && !argument.type.mutable_pointee() && argument.symbol &&
+            std::any_of(frame.abstract_terminated_reads.begin(),frame.abstract_terminated_reads.end(),
+                [&](const auto& read){return read.first.type==argument.type && read.first.symbol==argument.symbol;})) {
+            text=true;continue;
+        }
+        fail(span,"native module loader pointer must be a checked lease or nonretained terminated input");
+    }
+}
+
+std::vector<Outcome> Engine::abstract_module_call(const Function& helper,State state,Frame& frame,
+    const std::vector<Value>& args,SourceSpan span) {
+    using IN=core::Intrinsic;
+    const auto operation=core::find_intrinsic(identifiers.find(helper.name));
+    if (operation==IN::AbstractRequireModuleIsolation) {
+        if (!args.empty() || frame.abstract_observation || frame.abstract_module_isolated)
+            fail(span,"module loader isolation must be established once before the native observation");
+        require_module_loader_isolation(state,span);
+        if (state.infer_requirements)
+            state.require("native module loader requires isolated execution and no escaped mutable Cinnabar state",span);
+        frame.abstract_module_isolated=true;
+        return single_outcome({std::move(state),{}});
+    }
+    if (!frame.abstract_module_isolated || frame.abstract_module_transition ||
+        args.size()!=(operation==IN::AbstractObserveModuleRelease?2:1))
+        fail(span,"module lease transition requires its prior native loader isolation claim");
+    const auto& handle=args[0];
+    const auto& address=handle.address;
+    if (handle.type.pointer_depth!=1 || handle.type.reference_access || !handle.symbol ||
+        address.kind!=AddressKind::Region || address.sum_member || address.offset_symbol ||
+        !address.offset.exact() || address.offset.low!=0)
+        fail(span,"module lease requires an exact opaque identity");
+    auto& region=state.regions.at(address.region);
+    const auto original=[&] {
+        return std::any_of(frame.abstract_native_arguments.begin(),frame.abstract_native_arguments.end(),
+            [&](const auto& input){return input.type==handle.type && input.symbol==handle.symbol;});
+    };
+    const auto pristine=[&] {
+        return !region.parent && !region.backing && !region.storage_ended && !region.placement_object &&
+            !region.parameter_typed_lifetime && !region.has_objects() && !region.declared_bytes &&
+            !region.foreign_consumed && !region.discarded_range && !region.initialization_forgotten &&
+            !region.quantified_read_origin && !region.terminated_string && !region.borrowed_value &&
+            !region.native_synchronous && !region.native_inheritable && !region.extent_symbol &&
+            region.fields.empty() && region.cells.empty() && region.symbolic_cells.empty() &&
+            region.scalar_lifetimes.empty() && region.object_regions.empty() && region.possible_releases.empty() &&
+            region.initialized_ranges.empty() && !region.initialized_all;
+    };
+    const auto establish=[&] {
+        // A load acquires one logical reference-count lease, not an
+        // allocation or a claim that two successful loads have distinct bits.
+        region.native_module_lease=true;region.family="native_module_lease";
+        region.alive=Liveness::Live;region.nullness=Nullness::NonNull;
+        region.all_ones_address=false;region.object_type=handle.type;
+        region.read_only=true;region.readable=false;region.extent=Interval::constant(0);
+    };
+    if (operation==IN::AbstractAcquireModuleLease) {
+        if (!frame.abstract_observation || frame.abstract_observation->type!=handle.type ||
+            frame.abstract_observation->symbol!=handle.symbol ||
+            frame.abstract_observation->address.region!=address.region ||
+            region.kind!=RegionKind::External || region.owner_frame!=frame.id ||
+            region.alive!=Liveness::Unknown || region.nullness!=Nullness::NonNull ||
+            region.all_ones_address.value_or(false) || !region.requires_explicit_backing ||
+            region.native_module_lease || !pristine())
+            fail(span,"module acquisition requires the actual fresh successful native result");
+        region.kind=RegionKind::Resource;
+        establish();
+        frame.abstract_module_transition=true;
+        state.effects.push_back("acquire one actual native module reference-count lease without backing");
+        return single_outcome({std::move(state),{}});
+    }
+    if (!original()) fail(span,"module lease operation must designate the original native argument");
+    if (operation==IN::AbstractRequireModuleLease) {
+        if (frame.abstract_observation) fail(span,"module lease ownership must precede its observation");
+        if (region.kind==RegionKind::Parameter && region.parameter && state.infer_requirements &&
+            region.family.empty() && region.alive==Liveness::Unknown && region.nullness!=Nullness::Null &&
+            !region.all_ones_address.value_or(false) && !region.native_exposed && pristine()) {
+            state.require(describe_region(state,address.region)+" requires one live owned native module lease",span);
+            establish(); // remains Parameter; the concrete caller must supply the actual lease
+        }
+        const bool real=region.kind==RegionKind::Resource;
+        const bool inferred=region.kind==RegionKind::Parameter && region.parameter && state.infer_requirements;
+        if ((!real && !inferred) || !region.native_module_lease || region.family!="native_module_lease" ||
+            region.object_type!=handle.type || region.alive!=Liveness::Live ||
+            region.nullness!=Nullness::NonNull || !pristine())
+            fail(span,"native module operation requires a live owned module lease");
+        frame.abstract_resource_requirements.insert(handle.symbol);
+        return single_outcome({std::move(state),{}});
+    }
+    if (operation!=IN::AbstractObserveModuleRelease || !frame.abstract_observation ||
+        !frame.abstract_resource_requirements.contains(handle.symbol) ||
+        !region.native_module_lease || region.family!="native_module_lease" ||
+        region.object_type!=handle.type || region.alive!=Liveness::Live ||
+        region.nullness!=Nullness::NonNull || !pristine())
+        fail(span,"module release requires its pre-observation live owned lease");
+    const auto& status=args[1];
+    const auto kind=builtin(status.type);
+    if (status.type!=frame.abstract_observation->type || status.symbol!=frame.abstract_observation->symbol ||
+        !status.symbol || status.type.pointer_depth || status.type.reference_access ||
+        (kind!=K::kw_i32 && kind!=K::kw_u32))
+        fail(span,"module release requires the actual observed 32-bit native success status");
+    // Correlate the actual result with the consumed lease on every path.
+    // Nonzero is success, including negative signed BOOL values. A failed
+    // status does not retire the lease or allow its caller to forget it.
+    const auto observed=state.interval(status);
+    const auto abi=numeric_type_range(status.type);
+    const auto lower=observed.low_known?std::max(observed.low,abi.low):abi.low;
+    const auto upper=observed.high_known?std::min(observed.high,abi.high):abi.high;
+    if (lower>upper) fail(span,"module release status contradicts its native representation");
+    std::vector<Outcome> results;
+    const auto branch=[&](i64 lo,i64 hi,bool success) {
+        lo=std::max(lo,lower);hi=std::min(hi,upper);
+        if (lo>hi) return;
+        auto next=state;
+        next.intervals[status.symbol]={lo,hi};
+        if (success) {
+            invalidate(next,address.region,span);
+            next.effects.push_back("consume one module lease on actual nonzero native release status");
+        } else next.effects.push_back("retain module lease on actual failed native release");
+        results.push_back({std::move(next),{}});
+    };
+    branch(abi.low,-1,true);
+    branch(0,0,false);
+    branch(1,abi.high,true);
+    frame.abstract_module_transition=true;
+    return results;
+}
+
 void Engine::native_opaque_use(State& state,Frame& frame,const Value& handle,const Value* extra,core::Intrinsic operation,SourceSpan span) {
     using IN=core::Intrinsic;
     const auto& address=handle.address;
@@ -530,11 +951,27 @@ void Engine::native_opaque_use(State& state,Frame& frame,const Value& handle,con
         })) fail(span,"opaque handle use must designate an original native argument before observation");
         const auto allow=state.interval(*extra);
         if (!allow.exact() || (allow.low!=0 && allow.low!=1)) fail(span,"opaque borrowed handle permission must be established");
+        // A prior checked non-consuming native operation (e.g. wait)
+        // may expose an already constrained input without ending it.
+        // Strengthen its original incoming capability on a later use
+        // (e.g. wait's owned-or-borrowed -> close's owned requirement),
+        // but never introduce a first resource assumption after exposure.
+        const bool established_input=region.family=="native_handle" &&
+            region.alive==Liveness::Live && region.nullness==Nullness::NonNull &&
+            !state.has_children() && !region.parent && !region.backing && !region.placement_object && !region.storage_ended &&
+            !region.parameter_typed_lifetime && !region.has_objects() && !region.declared_bytes &&
+            !region.initialization_forgotten && !region.foreign_consumed && !region.discarded_range &&
+            !region.quantified_read_origin && region.possible_releases.empty();
         const bool inferred=region.kind==RegionKind::Parameter && region.parameter && state.infer_requirements &&
-            region.alive!=Liveness::Dead && region.nullness!=Nullness::Null && !region.all_ones_address.value_or(false) && !region.native_exposed;
+            region.alive!=Liveness::Dead && region.nullness!=Nullness::Null && !region.all_ones_address.value_or(false) &&
+            (region.family.empty() || region.family=="native_handle") && (!region.native_exposed || established_input);
         if (inferred) {
             state.require(describe_region(state,address.region)+" requires live "+(allow.low?"owned or borrowed":"owned")+" native handle identity",span);
             region.alive=Liveness::Live;region.nullness=Nullness::NonNull;region.family="native_handle";
+            // Preserve the actual pre-observation requirement on this
+            // lexical native call. A symbolic input is not a concrete
+            // acquired/observed handle, and this witness does not create one.
+            if (handle.symbol) frame.abstract_resource_requirements.insert(handle.symbol);
         }
         const bool owned=region.kind==RegionKind::Resource && region.family=="native_handle";
         const bool borrowed=region.kind==RegionKind::External && region.family=="native_borrowed_handle";
@@ -565,6 +1002,25 @@ void Engine::native_opaque_use(State& state,Frame& frame,const Value& handle,con
     // released by the caller. Only its explicit native use contract applies.
     region.alive=Liveness::Live;region.family="native_borrowed_handle";region.owner_frame=0;
     region.read_only=true;region.readable=false;region.extent=Interval::constant(0);region.object_type=handle.type;
+    // These are exact native observation roles, not interchangeable opaque
+    // pointer handles. No user integer/pointer cast can manufacture them.
+    if (!call_stack.empty()) if (const auto* native=program.find(call_stack.back());
+        native && native->external && native->abstract_contract && native->function_abi=="\"system\"") {
+        auto name=identifiers.find(native->name);
+        if (const auto sep=name.rfind("::");sep!=std::string_view::npos) name.remove_prefix(sep+2);
+        const auto exact=[&](std::string_view expected) {
+            return name==expected && (native->native_symbol.empty() || native->native_symbol==expected);
+        };
+        if (exact("GetModuleHandleW") && frame.abstract_native_arguments.size()==1 &&
+            state.observed_address_kind(frame.abstract_native_arguments[0].address)==AddressKind::Null)
+            region.native_process_instance=true;
+        if (exact("LoadCursorW") && frame.abstract_native_arguments.size()==2 &&
+            state.observed_address_kind(frame.abstract_native_arguments[0].address)==AddressKind::Null) {
+            const auto& ordinal=frame.abstract_native_arguments[1];
+            if (ordinal.address.kind==AddressKind::Unknown && ordinal.integer_bits &&
+                *ordinal.integer_bits==std::array<u64,2>{32512,0}) region.native_system_arrow=true;
+        }
+    }
     state.effects.push_back("observe borrowed opaque native handle identity without ownership");
 }
 
@@ -632,6 +1088,301 @@ void Engine::native_handle_output(State& state,Frame& frame,const Value& destina
         "forget unspecified failed native handle output representation");
 }
 
+// A narrow Win32 class-registration boundary. It retains an exact function
+// identity, never an arbitrary native address or an assumed callable body.
+// This does not grant permission to dispatch the callback: that requires
+// a separate concrete window/owner context and replay of the actual body.
+std::vector<Outcome> Engine::native_window_class_operation(State state,Frame& frame,const Function& native,
+    core::Intrinsic operation,const std::vector<Value>& args,SourceSpan span) {
+    using IN=core::Intrinsic;
+    auto name=identifiers.find(native.name);
+    if (const auto sep=name.rfind("::");sep!=std::string_view::npos) name.remove_prefix(sep+2);
+    const bool registering=operation==IN::AbstractRequireWindowClassRegistration || operation==IN::AbstractObserveWindowClassRegistration;
+    const bool queue_seed=operation==IN::AbstractRequireIsolatedWindowQueueSeed || operation==IN::AbstractObserveIsolatedWindowQueueSeed;
+    const auto expected=queue_seed?std::string_view("PeekMessageW"):registering?std::string_view("RegisterClassW"):std::string_view("UnregisterClassW");
+    if (!native.external || !native.abstract_contract || native.c_variadic || native.function_abi!="\"system\"" ||
+        name!=expected || (!native.native_symbol.empty() && native.native_symbol!=expected) ||
+        program.target_triple.find("windows")==std::string::npos ||
+        !state.running_program || state.infer_requirements || state.independent_library_globals || state.has_children() || state.child_first_id ||
+        scalar_partition_probe_depth || retry_trace || independent_object_inference_probe_depth)
+        fail(span,"window-class capability requires its exact exclusive native registration boundary in a concrete program");
+    const auto original=[&](usize index,const Value& value) {
+        return index<frame.abstract_native_arguments.size() && value.symbol &&
+            value.symbol==frame.abstract_native_arguments[index].symbol && value.type==frame.abstract_native_arguments[index].type;
+    };
+    if (queue_seed) {
+        const bool reading=operation==IN::AbstractObserveIsolatedWindowQueueSeed;
+        const auto scalar_abi=[&](Type type,K kind) {
+            return !type.pointer_depth && !type.reference_access && builtin(type)==kind;
+        };
+        if (native.dynamic_import || native.parameters.size()!=5 || !scalar_abi(native.return_type,K::kw_i32) ||
+            native.parameters[0].type.pointer_depth!=1 || !native.parameters[0].type.mutable_pointee() ||
+            native.parameters[0].type.reference_access || native.parameters[1].type.pointer_depth!=1 ||
+            native.parameters[1].type.mutable_pointee() || native.parameters[1].type.reference_access ||
+            !scalar_abi(native.parameters[2].type,K::kw_u32) || !scalar_abi(native.parameters[3].type,K::kw_u32) ||
+            !scalar_abi(native.parameters[4].type,K::kw_u32))
+            fail(span,"isolated queue seed requires exact native PeekMessageW ABI and 32-bit filters/remove/result");
+        const auto* hwnd_type=program.find(native.parameters[1].type.class_type);
+        if (!hwnd_type || !hwnd_type->incomplete)
+            fail(span,"isolated queue seed requires the native opaque HWND argument type");
+        auto hwnd_name=identifiers.find(hwnd_type->name);
+        if (const auto sep=hwnd_name.rfind("::");sep!=std::string_view::npos) hwnd_name.remove_prefix(sep+2);
+        if (hwnd_name!="HWND_t") fail(span,"isolated queue seed requires the exact native HWND role");
+        if (!state.native_window_classes.empty() || frame.abstract_native_arguments.size()!=5 ||
+            args.size()!=(reading?2:1) || !original(0,args[0]) ||
+            state.observed_address_kind(frame.abstract_native_arguments[1].address)!=AddressKind::Null)
+            fail(span,"isolated native queue seed requires its exact original MSG, null HWND and no retained callback");
+        for (usize index=2;index<5;++index) {
+            const auto value=state.interval(frame.abstract_native_arguments[index]);
+            if (!value.exact() || value.low!=0) fail(span,"isolated native queue seed requires zero filters and PM_NOREMOVE");
+        }
+        if (!reading) {
+            // PeekMessage may run foreign hooks. A closed source program can
+            // use this seed only before a Cinnabar callback or writable
+            // storage has escaped and no other thread/resource can do so.
+            // Private source-owned initialized globals remain internal; they
+            // are not assumed that way solely from a missing window handle.
+            if (frame.abstract_observation || frame.abstract_isolated_queue_seed_checked || state.native_unknown_global_observer || state.compact_array_unknown_observer ||
+                !state.mutexes.empty() || !state.held_mutexes.empty() || !state.pending_mutex_acquires.empty() ||
+                !state.pending_relinquish.empty() || !state.global_cleanup.empty() || !state.abstract_fields.empty() ||
+                !state.abstract_distinct.empty() || !state.borrowed_native_regions.empty() ||
+                std::any_of(state.native_scalar_resources.begin(),state.native_scalar_resources.end(),[](const auto& entry){return entry.second.live;}) ||
+                std::any_of(state.symbols.begin(),state.symbols.end(),[](const auto& entry){return bool(entry.second.function);}) ||
+                std::any_of(program.functions.begin(),program.functions.end(),[](const auto& fn) {
+                    return !fn.external && fn.exported && (fn.native_extern || !fn.function_abi.empty());
+                }))
+                fail(span,"native queue seed requires closed source with no possible escaped Cinnabar callback or native interference domain");
+            for (const auto& [slot,id]:state.global_slots) if (slot<program.named_storage.size()) {
+                const auto& named=program.named_storage[slot];
+                if ((named.external || !named.native_symbol.empty() || !named.import_library.empty()) &&
+                    !internal_source_global(state,id)) {
+                    // Verified native immutable byte objects are seeded by Engine::run as
+                    // read-only Literal regions, not mutable global storage. A foreign
+                    // hook reading those bytes cannot reach a Cinnabar-owned mutable
+                    // graph. Never infer this solely from the declared array type.
+                    const auto found=state.regions.find(id);
+                    const auto type=slot<program.globals.size()?program.globals[slot]:Type{};
+                    const auto* cls=program.find(type.class_type);
+                    const bool immutable_bytes=verified_native_storage && verified_native_storage->contains(slot) &&
+                        named.external && !named.native_symbol.empty() &&
+                        found!=state.regions.end() && found->second.kind==RegionKind::Literal &&
+                        found->second.alive==Liveness::Live && found->second.read_only &&
+                        found->second.initialized_all && found->second.object_type==type &&
+                        !found->second.parent && !found->second.backing && !type.pointer_depth &&
+                        !type.reference_access && cls && cls->array_element.class_type &&
+                        builtin(cls->array_element)==K::kw_u08 && !cls->array_element.pointer_depth &&
+                        found->second.extent.exact() && found->second.extent.low>0 &&
+                        static_cast<u64>(found->second.extent.low)==cls->array_count;
+                    if (!immutable_bytes)
+                        fail(span,"native queue seed cannot assume externally named storage is inaccessible to foreign code: "+std::string(identifiers.find(named.name)));
+                }
+            }
+            for (const auto& [id,region]:state.regions) if (region.alive!=Liveness::Dead) {
+                if (region.native_global_publication_blocked || (region.native_exposed && !region.read_only) || region.native_opaque || region.native_module_lease ||
+                    region.borrowed_value || region.terminated_string)
+                    fail(span,"native queue seed requires no previously exposed mutable Cinnabar storage or retained native graph");
+            }
+        } else if (!frame.abstract_isolated_queue_seed_checked || frame.abstract_isolated_queue_seed_observed ||
+            !frame.abstract_observation || args[1].symbol!=frame.abstract_observation->symbol || args[1].type!=frame.abstract_observation->type)
+            fail(span,"isolated native queue seed requires its pre-observation checked output and actual native response");
+        auto type=args[0].type;type.remove_pointers();type.reference_access=0;
+        const auto* cls=program.find(type.class_type);const auto pointer_size=program.target_layout.pointer_size;
+        const std::string_view fields[]={"hwnd","message","wParam","lParam","time","pt","lPrivate"};
+        const u64 offsets64[]={0,8,16,24,32,36,44}, offsets32[]={0,4,8,12,16,20,28};
+        if (!cls || !record(type) || cls->fields.size()!=7 || (pointer_size!=4 && pointer_size!=8) ||
+            native_size(type)!=(pointer_size==8?48:32) || native_alignment(type)!=static_cast<i64>(pointer_size) ||
+            cls->id.index()>=layouts.size() || !layouts[cls->id.index()] || layouts[cls->id.index()]->field_offsets.size()!=7)
+            fail(span,"isolated native queue seed requires the exact complete MSG ABI layout");
+        for (usize i=0;i<7;++i) {
+            const auto& field=cls->fields[i];
+            if (identifiers.find(field.name)!=fields[i] || field.base || field.type.reference_access ||
+                layouts[cls->id.index()]->field_offsets[i]!=(pointer_size==8?offsets64[i]:offsets32[i]))
+                fail(span,"isolated native queue seed requires exact MSG member identities");
+            if (i==0) {
+                const auto* handle=program.find(field.type.class_type);
+                if (field.type!=native.parameters[1].type || !handle || !handle->incomplete)
+                    fail(span,"MSG HWND output must be an opaque native handle representation");
+            } else if (i==5) {
+                const auto* point=program.find(field.type.class_type);
+                if (!point || !record(field.type) || point->fields.size()!=2 || native_size(field.type)!=8 ||
+                    builtin(point->fields[0].type)!=K::kw_i32 || builtin(point->fields[1].type)!=K::kw_i32 ||
+                    point->fields[0].type.pointer_depth || point->fields[1].type.pointer_depth ||
+                    point->fields[0].type.reference_access || point->fields[1].type.reference_access ||
+                    identifiers.find(point->fields[0].name)!="x" || identifiers.find(point->fields[1].name)!="y" ||
+                    native_alignment(field.type)!=4 || point->id.index()>=layouts.size() || !layouts[point->id.index()] ||
+                    layouts[point->id.index()]->field_offsets.size()!=2 || layouts[point->id.index()]->field_offsets[0]!=0 ||
+                    layouts[point->id.index()]->field_offsets[1]!=4)
+                    fail(span,"MSG coordinates require the exact native POINT scalar layout");
+            } else {
+                const auto expected_kind=i==2?K::kw_usize:i==3?K::kw_ptrdiff:K::kw_u32;
+                if (field.type.pointer_depth || builtin(field.type)!=expected_kind)
+                    fail(span,"isolated native queue seed requires exact MSG scalar representations");
+            }
+        }
+        access(state,args[0],type,true,span);
+        const auto storage=resolve_designation(state,args[0],type);
+        if (storage.address.kind!=AddressKind::Region || storage.address.offset_symbol || storage.address.sum_member ||
+            !storage.address.offset.exact() || storage.address.offset.low!=0)
+            fail(span,"isolated native queue seed requires exact writable complete MSG storage");
+        const auto& root=state.regions.at(storage.address.region);
+        if (root.kind!=RegionKind::Stack || root.parent || root.backing || !same_object_type(root.object_type,type))
+            fail(span,"isolated native queue seed requires an actual live local MSG object");
+        const auto walk=[&](auto&& self,const Value& target,Type member)->void {
+            if (!scalar(member)) {
+                const auto* definition=program.find(member.class_type);
+                for (usize i=0;i<definition->fields.size();++i)
+                    self(self,field_address(state,target,member,i,span),definition->fields[i].type);
+                if (reading) {
+                    auto& aggregate=state.regions.at(target.address.region);
+                    aggregate.cells.clear();aggregate.symbolic_cells.clear();aggregate.initialized_all=false;
+                    aggregate.initialized_ranges.clear();aggregate.literal_first_nul.reset();
+                }
+                return;
+            }
+            access(state,target,member,true,span);
+            if (reading) {
+                // The caller discards MSG. Native output may contain
+                // arbitrary handle bits: forget every value and init fact,
+                // but preserve existing live writable typed field identities.
+                auto& region=state.regions.at(target.address.region);
+                region.cells.clear();region.symbolic_cells.clear();region.initialized_all=false;
+                region.initialized_ranges.clear();region.literal_first_nul.reset();
+            }
+        };
+        walk(walk,storage,type);
+        if (reading) {
+            frame.abstract_isolated_queue_seed_observed=true;
+            state.effects.push_back("observe isolated pre-registration queue seed with discarded MSG representation");
+        } else frame.abstract_isolated_queue_seed_checked=true;
+        return single_outcome({std::move(state),{}});
+    }
+    if (operation==IN::AbstractRequireWindowClassRegistration) {
+        if (frame.abstract_observation || frame.abstract_window_registration || args.size()!=1 ||
+            frame.abstract_native_arguments.size()!=1 || !original(0,args[0]) || !state.native_window_classes.empty())
+            fail(span,"window-class registration needs its original input before native observation");
+        const auto input=args[0];auto type=input.type;type.remove_pointers();type.reference_access=0;
+        const auto* cls=program.find(type.class_type);
+        const auto pointer_size=program.target_layout.pointer_size;
+        const auto native_width=native_size(type);
+        const std::string_view fields[]={"style","lpfnWndProc","cbClsExtra","cbWndExtra","hInstance","hIcon","hCursor","hbrBackground","lpszMenuName","lpszClassName"};
+        if (!cls || !record(type) || cls->fields.size()!=10 || !native_width ||
+            (pointer_size!=4 && pointer_size!=8) || *native_width!=(pointer_size==8?72:40) ||
+            native_alignment(type)!=static_cast<i64>(pointer_size) || cls->id.index()>=layouts.size() ||
+            !layouts[cls->id.index()] || layouts[cls->id.index()]->field_offsets.size()!=10)
+            fail(span,"window-class registration requires the complete native WNDCLASSW layout");
+        const u64 offsets64[]={0,8,16,20,24,32,40,48,56,64}, offsets32[]={0,4,8,12,16,20,24,28,32,36};
+        const auto opaque_type=[&](Type pointer,std::string_view expected) {
+            if (pointer.pointer_depth!=1 || pointer.reference_access || pointer.mutable_pointee()) return false;
+            const auto* definition=program.find(pointer.class_type);
+            if (!definition || !definition->incomplete) return false;
+            auto name=identifiers.find(definition->name);
+            if (const auto sep=name.rfind("::");sep!=std::string_view::npos) name.remove_prefix(sep+2);
+            return name==expected;
+        };
+        std::vector<Value> members;
+        for (usize i=0;i<10;++i) {
+            const auto& field=cls->fields[i];
+            if (identifiers.find(field.name)!=fields[i] || field.base || field.type.reference_access || !scalar(field.type) ||
+                layouts[cls->id.index()]->field_offsets[i]!=(pointer_size==8?offsets64[i]:offsets32[i]) ||
+                (i==0 && builtin(field.type)!=K::kw_u32) || ((i==2 || i==3) && builtin(field.type)!=K::kw_i32) ||
+                ((i==0 || i==2 || i==3)?(field.type.pointer_depth || size(field.type)!=4):field.type.pointer_depth!=1))
+                fail(span,"window-class registration requires the exact native WNDCLASSW field roles");
+            members.push_back(load(state,field_address(state,input,type,i,span),field.type,span));
+        }
+        const auto& callback=members[1];const auto* signature=program.find(callback.type.class_type);
+        const auto* entry=program.find(callback.function);
+        if (!callback.function || !signature || !signature->function_signature || signature->function_abi!="\"system\"" ||
+            signature->signature_types.size()!=5 || !entry || entry->external || entry->blocks.empty() ||
+            entry->function_abi!=signature->function_abi || entry->return_type!=signature->signature_types[0] ||
+            entry->parameters.size()!=4)
+            fail(span,"window-class registration requires an exact retained native-ABI callback function address");
+        for (usize i=0;i<4;++i) if (entry->parameters[i].type!=signature->signature_types[i+1])
+            fail(span,"window-class callback address does not match the actual native signature");
+        if (entry->return_type.pointer_depth || entry->return_type.reference_access || builtin(entry->return_type)!=K::kw_ptrdiff ||
+            callback.type.mutable_pointee() || std::any_of(entry->parameters.begin(),entry->parameters.end(),[](const auto& p){return p.type.reference_access!=0;}) ||
+            !opaque_type(entry->parameters[0].type,"HWND_t") ||
+            entry->parameters[0].type.pointer_depth!=1 || entry->parameters[1].type.pointer_depth ||
+            builtin(entry->parameters[1].type)!=K::kw_u32 || entry->parameters[2].type.pointer_depth ||
+            builtin(entry->parameters[2].type)!=K::kw_usize || entry->parameters[3].type.pointer_depth ||
+            builtin(entry->parameters[3].type)!=K::kw_ptrdiff)
+            fail(span,"only the exact Win32 WNDPROC signature is modeled");
+        const auto& instance=members[4];auto class_name=members[9].type;class_name.remove_pointers();
+        const auto exact_borrowed=[&](const Value& value,bool instance_role) {
+            if (value.address.kind!=AddressKind::Region || value.address.offset_symbol || value.address.sum_member ||
+                !value.address.offset.exact() || value.address.offset.low!=0) return false;
+            const auto& region=state.regions.at(value.address.region);
+            return region.kind==RegionKind::External && region.alive==Liveness::Live && region.nullness==Nullness::NonNull &&
+                region.family=="native_borrowed_handle" && region.object_type==value.type &&
+                (instance_role?region.native_process_instance:region.native_system_arrow);
+        };
+        if (!opaque_type(members[4].type,"HINSTANCE_t") || !opaque_type(members[5].type,"HICON_t") ||
+            !opaque_type(members[6].type,"HICON_t") || !opaque_type(members[7].type,"HBRUSH_t") ||
+            !exact_borrowed(instance,true) || state.observed_address_kind(members[5].address)!=AddressKind::Null ||
+            state.observed_address_kind(members[7].address)!=AddressKind::Null ||
+            (state.observed_address_kind(members[6].address)!=AddressKind::Null && !exact_borrowed(members[6],false)) ||
+            !state.interval(members[0]).exact() || state.interval(members[0]).low!=0)
+            fail(span,"window-class registration permits only the process instance, optional observed system arrow, null icon/brush and default style");
+        if (!instance.symbol || instance.address.kind!=AddressKind::Region ||
+            !instance.address.offset.exact() || instance.address.offset.low!=0 || instance.address.offset_symbol ||
+            state.regions.at(instance.address.region).nullness!=Nullness::NonNull ||
+            !state.interval(members[2]).exact() || state.interval(members[2]).low!=0 ||
+            !state.interval(members[3]).exact() || state.interval(members[3]).low!=0 ||
+            state.observed_address_kind(members[8].address)!=AddressKind::Null || builtin(Type{members[8].type.class_type})!=K::kw_wchar ||
+            members[8].type.mutable_pointee() || builtin(class_name)!=K::kw_wchar || members[9].type.mutable_pointee())
+            fail(span,"window-class registration requires the original instance, zero extra storage and no retained menu pointer");
+        (void)require_terminated_elements(state,members[9],false,span);
+        frame.abstract_window_registration=State::NativeWindowClass{callback.function,instance.symbol,instance.type};
+        return single_outcome({std::move(state),{}});
+    }
+    if (operation==IN::AbstractRequireWindowClassUse) {
+        if (frame.abstract_observation || frame.abstract_window_class_token || args.size()!=2 ||
+            frame.abstract_native_arguments.size()!=2 || !original(0,args[0]) || !original(1,args[1]))
+            fail(span,"window-class retirement needs the original atom encoding and instance");
+        const auto encoded=state.native_window_class_encodings.find(args[0].symbol);
+        if (encoded==state.native_window_class_encodings.end() || args[0].address.kind!=AddressKind::Unknown)
+            fail(span,"window-class retirement requires an exact native class atom representation, not an arbitrary pointer");
+        const auto retained=state.native_window_classes.find(encoded->second);
+        if (retained==state.native_window_classes.end() || retained->second.instance_symbol!=args[1].symbol ||
+            retained->second.instance_type!=args[1].type)
+            fail(span,"window-class retirement requires the live original callback registration and instance");
+        frame.abstract_window_class_token=encoded->second;
+        return single_outcome({std::move(state),{}});
+    }
+    if (!frame.abstract_observation || frame.abstract_window_class_transition || args.size()!=1 ||
+        !args[0].symbol || args[0].symbol!=frame.abstract_observation->symbol || args[0].type!=frame.abstract_observation->type)
+        fail(span,"window-class transition requires the actual successful native observation");
+    const auto observed=state.interval(args[0]);
+    const auto abi=numeric_type_range(args[0].type);
+    if (!abi.bounded()) fail(span,"window-class status lacks its exact integral ABI domain");
+    const auto low=observed.low_known?std::max(observed.low,abi.low):abi.low;
+    const auto high=observed.high_known?std::min(observed.high,abi.high):abi.high;
+    if (low>high) fail(span,"window-class status contradicts the actual observation");
+    if (registering && (!frame.abstract_window_registration || abi.low!=0 || abi.high!=65535))
+        fail(span,"window-class registration requires checked callback identity and native ATOM result");
+    if (!registering && (!frame.abstract_window_class_token || !state.native_window_classes.contains(frame.abstract_window_class_token)))
+        fail(span,"window-class retirement requires its checked original live registration");
+    std::vector<Outcome> results;
+    const auto branch=[&](i64 lo,i64 hi,bool success) {
+        lo=std::max(lo,low);hi=std::min(hi,high);
+        if (lo>hi) return;
+        auto next=state;
+        next.intervals[args[0].symbol]={lo,hi};
+        if (success && registering) {
+            if (!next.native_window_classes.emplace(args[0].symbol,*frame.abstract_window_registration).second)
+                fail(span,"native atom observation must introduce one exact callback registration");
+            next.native_window_class_encodings.emplace(args[0].symbol,args[0].symbol);
+            next.effects.push_back("retain exact callback identity under actual native window class atom");
+        } else if (success) {
+            next.native_window_classes.erase(frame.abstract_window_class_token);
+            next.effects.push_back("retire actual native window class callback registration");
+        }
+        next.native_window_class_effect=true;
+        results.push_back({std::move(next),{}});
+    };
+    branch(abi.low,-1,true);branch(0,0,false);branch(1,abi.high,true);
+    frame.abstract_window_class_transition=true;
+    return results;
+}
 void Engine::native_opaque_object(State& state,Frame& frame,const Function& operation,const std::vector<Value>& args,SourceSpan span) {
     using IN=core::Intrinsic;
     const auto kind=core::find_intrinsic(identifiers.find(operation.name));
@@ -1043,8 +1794,43 @@ void Engine::observe_element_output(State& state,const Value& pointer,const Valu
         Value unknown;unknown.type=type;unknown.range=numeric_type_range(type);
         cell.value=state.remember(std::move(unknown));return true;
     };
+    // For a large fixed scalar array, every exact cell offset is a
+    // nonnegative constant. The same affine_order(finish, offset) solver
+    // is monotone in this constant when normalized subtraction cannot
+    // overflow: direct-edge and pair/endpoints proofs add the offset as
+    // a constant; the fallback compares an upper endpoint with it.
+    // If even the largest offset has no such proof, repeatedly asking
+    // the solver for smaller offsets establishes no extra preservation.
+    //
+    // During this fixed-cell pass the only State mutations are fresh
+    // full-domain scalar symbols with no origin, exact value or order
+    // edge. They cannot change prior normalized expressions or establish
+    // a new comparison with them; the bounded reverse symbol scan can
+    // only lose old candidates. Check the fresh-id ordering explicitly.
+    // Otherwise (including any successful maximum-offset proof) retain
+    // the original per-cell queries, including all symbolic cells.
+    bool no_fixed_tail=false;
+    const auto unknown_range=numeric_type_range(type);
+    if (region.cells.size()>=64 && !type.pointer_depth && !type.reference_access &&
+        !unknown_range.exact() && region.cells.begin()->first>=0 &&
+        start->terms.empty() && start->constant>=0 &&
+        (state.symbols.empty() || state.next_id>state.symbols.rbegin()->first) &&
+        region.cells.size()<=std::numeric_limits<Id>::max()-state.next_id) {
+        const auto normalized_finish=affine_normalize(state,*finish);
+        if (!normalized_finish.terms.empty() && normalized_finish.constant>=0) {
+            // Difference constant = offset - normalized_finish.constant;
+            // both are nonnegative i64, so every queried difference fits.
+            no_fixed_tail=!affine_order(state,*finish,AffineBound{{},region.cells.rbegin()->first});
+        }
+    }
+    const auto fixed_unaffected=[&](i64 raw_offset) {
+        const AffineBound offset{{},raw_offset};
+        if (!no_fixed_tail) return unaffected(offset);
+        const auto end=affine_add(offset,AffineBound{{},stride});
+        return end && affine_order(state,*end,*start);
+    };
     for (auto it=region.cells.begin();it!=region.cells.end();)
-        if (unaffected(AffineBound{{},it->first}) || forget_value(it->second)) ++it;
+        if (fixed_unaffected(it->first) || forget_value(it->second)) ++it;
         else it=region.cells.erase(it);
     for (auto it=region.symbolic_cells.begin();it!=region.symbolic_cells.end();) {
         const auto offset=affine_interval(state,{},it->first);
@@ -1187,6 +1973,40 @@ std::optional<AffineBound> Engine::require_terminated_elements(State& state,cons
         }
         return end;
     };
+    // A compact snapshot is a typed whole-array cell, not a scalar zero
+    // at byte offset zero. Use the same live/exclusive/initialized marker
+    // validation as ordinary exact element loads. The candidate must still
+    // satisfy the original aligned reachable-prefix and extent obligations.
+    if (!write && same_object_type(element,type)) if (const auto* compact=compact_integral_array(state,region)) {
+        if (compact->array_elements) for (const auto& [offset,value]:*compact->array_elements)
+            if (auto end=candidate(AffineBound{{},offset},Cell{value.type,value})) return end;
+        const auto& run=*compact->integral_array_run;
+        const auto at=[&](i64 t)->std::optional<AffineBound> {
+            if (t<0 || t>=run.count) return {};
+            const auto displacement=multiply_nonnegative(run.index_step,t);
+            if (!displacement || *displacement>run.first_index) return {};
+            const auto index=run.first_index-*displacement;
+            const auto offset=multiply_nonnegative(index,*stride);
+            if (!offset || (compact->array_elements && compact->array_elements->contains(*offset))) return {};
+            const auto number=integral_array_run_value(region.object_type,run,index);
+            if (!number || *number!=0) return {};
+            Value zero;zero.type=type;zero.range=Interval::constant(0);
+            return candidate(AffineBound{{},*offset},Cell{type,zero});
+        };
+        if (run.value_step==0 && run.first_value==0) {
+            // Descending physical indices: the highest unoverridden zero
+            // is sufficient for any reachable prefix. At most the bounded
+            // number of overrides can hide candidates, never iterate the
+            // potentially enormous array itself.
+            const i64 limit=static_cast<i64>(compact->array_elements?compact->array_elements->size():0)+1;
+            for (i64 t=0;t<std::min(run.count,limit);++t) if (auto end=at(t)) return end;
+        } else if (run.value_step>0 && run.first_value<=0 && run.first_value%run.value_step==0) {
+            // A monotone nonconstant run has at most one exact zero.
+            // Divide before negation to avoid overflow for INT64_MIN.
+            const auto quotient=run.first_value/run.value_step;
+            if (quotient!=std::numeric_limits<i64>::min()) if (auto end=at(-quotient)) return end;
+        }
+    }
     for (const auto& [offset,cell]:region.cells)
         if (auto end=candidate(AffineBound{{},offset},cell)) return end;
     for (const auto& [symbol,cell]:region.symbolic_cells)
@@ -1234,7 +2054,17 @@ void Engine::register_primitives() {
     native_borrows_available=std::any_of(program.functions.begin(),program.functions.end(),[&](const auto& fn) {
         if (fn.function_abi!=core::intrinsic_binding) return false;
         const auto operation=core::find_intrinsic(identifiers.find(fn.name));
-        return operation==core::Intrinsic::AbstractObserveCString || operation==core::Intrinsic::AbstractObserveBorrowedValue;
+        // Module isolation relies on the same monotone native exposure tracking,
+        // even in a program which never observes borrowed native storage.
+        return operation==core::Intrinsic::AbstractObserveCString || operation==core::Intrinsic::AbstractObserveBorrowedValue ||
+            operation==core::Intrinsic::AbstractRequireModuleIsolation;
+    });
+    native_abort_isolation_available=std::any_of(program.functions.begin(),program.functions.end(),[&](const auto& fn) {
+        auto name=identifiers.find(fn.name);
+        if (const auto sep=name.rfind("::");sep!=std::string_view::npos) name.remove_prefix(sep+2);
+        return fn.external && fn.abstract_contract && fn.function_abi=="\"C\"" && name=="abort" &&
+            fn.parameters.empty() && !fn.c_variadic && !fn.dynamic_import &&
+            (fn.native_symbol.empty() || fn.native_symbol==name);
     });
     if (!test_diagnostics.reporters.empty()) {
         // IDs and the private slot originate from the same generator that
@@ -1662,6 +2492,7 @@ void Engine::release(State& state, const Primitive& primitive, const std::vector
         pointer.address.offset.low != 0)
         fail(span, "release requires the base address of an owned " + primitive.family + " resource");
     auto& region = state.regions.at(pointer.address.region);
+    if (region.native_module_lease) fail(span,"module leases require their own checked native loader release");
     if (state.inferred_array_subobject(pointer.address.region))
         fail(span,"release requires the original allocation, not an inferred typed array element");
     if (region.nullness == Nullness::Null || region.alive == Liveness::Dead)
@@ -1793,6 +2624,11 @@ std::vector<Outcome> Engine::primitive_call(const Function& fn, State state, con
                     fail(span,"registered mutex word only supports its checked exchange/acquire, load and release/store protocol");
             }
             access(state,pointer,type,operation!=Atomic::AtomicLoad,span,AccessMode::Atomic);
+            if (retry_trace && operation==Atomic::AtomicLoad) {
+                const auto& address=pointer.address;
+                retry_trace->loads.push_back(address.kind==AddressKind::Region && !address.sum_member &&
+                    !address.offset_symbol && address.offset.exact() && address.offset.low==0 ? address.region : 0);
+            }
             const auto& region=state.regions.at(pointer.address.region);
             const bool shared_child=state.child_first_id && pointer.address.region==state.child_context;
             const auto* shared_parent=state.child_first_id?nullptr:state.shared_context(pointer.address.region);
@@ -1901,6 +2737,7 @@ std::vector<Outcome> Engine::primitive_call(const Function& fn, State state, con
     }
     if (at == primitives.end())
         fail(span,"foreign call has no trusted state-transition contract: "+std::string(identifiers.find(fn.name)));
+    guard_native_stack(span);
     return apply_primitive(fn,at->second,std::move(state),args,caller_frame,span);
 }
 
@@ -2265,7 +3102,20 @@ std::vector<Outcome> Engine::abstract_thread_call(const Function& helper,State s
                 const auto& region=state.regions.at(address.region);
                 const bool owned=region.kind==RegionKind::Resource && region.family==opaque_handle_family;
                 const bool borrowed=region.kind==RegionKind::External && region.family=="native_borrowed_handle";
-                if ((!owned && !borrowed) || region.alive!=Liveness::Live || region.nullness!=Nullness::NonNull ||
+                // Independent source-body analysis may infer the incoming
+                // handle requirement in the pre-observation contract above.
+                // Keep it a Parameter: actual callers must establish an
+                // owned or borrowed live handle by replaying the native
+                // contract. No concrete child or its permission is inferred.
+                const bool inferred=state.infer_requirements && !state.has_children() &&
+                    region.kind==RegionKind::Parameter && region.parameter &&
+                    region.family==opaque_handle_family && args[0].symbol &&
+                    frame.abstract_resource_requirements.contains(args[0].symbol) &&
+                    !region.parent && !region.backing && !region.placement_object && !region.storage_ended &&
+                    !region.parameter_typed_lifetime && !region.has_objects() && !region.declared_bytes &&
+                    !region.initialization_forgotten && !region.foreign_consumed && !region.discarded_range && !region.quantified_read_origin &&
+                    !region.all_ones_address.value_or(false) && region.possible_releases.empty();
+                if ((!owned && !borrowed && !inferred) || region.alive!=Liveness::Live || region.nullness!=Nullness::NonNull ||
                     (region.object_type.class_type && region.object_type!=args[0].type))
                     fail(span,"native wait requires an exact live owned or observed borrowed opaque handle");
                 if (std::none_of(state.children.begin(),state.children.end(),[&](const auto& child) {
@@ -2295,11 +3145,13 @@ std::vector<Outcome> Engine::abstract_thread_call(const Function& helper,State s
         }
     }
     frame.abstract_thread_transition=true;
+    guard_native_stack(span);
     return apply_primitive(signature,effect,std::move(state),args,frame.id,span,&observed);
 }
 
 std::vector<Outcome> Engine::apply_primitive(const Function& fn,const Primitive& p,State state,const std::vector<Value>& args,
     Id caller_frame,SourceSpan span,const Value* observed) {
+    guard_native_stack(span);
     for (const auto& arg:args) {
         check_scalar_lifetime(state,arg,span);
         if ((arg.address.kind==AddressKind::Sentinel || (arg.address.kind==AddressKind::Region &&
@@ -2486,6 +3338,11 @@ std::vector<Outcome> Engine::apply_primitive(const Function& fn,const Primitive&
                     }
                     cell.value=state.remember(std::move(cell.value));
                 }
+                after.compact_array_blocked|=state.regions.at(child->context).compact_array_blocked;
+                after.native_entry_argv_invalidated|=state.regions.at(child->context).native_entry_argv_invalidated;
+                if (state.compact_array_unknown_observer || after.compact_array_blocked)
+                    if (const auto marker=after.cells.find(0);marker!=after.cells.end() &&
+                        marker->second.value.integral_array_run) after.cells.erase(marker);
                 state.regions.at(child->context)=std::move(after);
             }
             if (!child->graph_after.empty()) {
@@ -2507,6 +3364,11 @@ std::vector<Outcome> Engine::apply_primitive(const Function& fn,const Primitive&
                 for (const auto& [id,snapshot]:child->graph_after) {
                     auto after=snapshot;
                     for (auto& [offset,cell]:after.cells) cell.value=rebind(rebind,std::move(cell.value));
+                    after.compact_array_blocked|=state.regions.at(id).compact_array_blocked;
+                    after.native_entry_argv_invalidated|=state.regions.at(id).native_entry_argv_invalidated;
+                    if (state.compact_array_unknown_observer || after.compact_array_blocked)
+                        if (const auto marker=after.cells.find(0);marker!=after.cells.end() &&
+                            marker->second.value.integral_array_run) after.cells.erase(marker);
                     state.regions.at(id)=std::move(after);
                 }
             }
@@ -2734,6 +3596,7 @@ std::vector<Outcome> Engine::apply_primitive(const Function& fn,const Primitive&
         // inherit a lock held by the creating thread.
         child_state.held_mutexes.clear();child_state.pending_mutex_acquires.clear();
         child_state.infer_requirements=false;
+        guard_native_stack(span);
         auto children=call(*entry,std::move(child_state),{context},caller_frame,span);
         if (children.empty()) fail(span,"child has no established returning path");
         for (auto& child:children) {
@@ -2742,6 +3605,20 @@ std::vector<Outcome> Engine::apply_primitive(const Function& fn,const Primitive&
                 fail(span,"initial thread proof requires a normally returning callback with supported result");
             validate_mutex_exit(child.state,span);
             auto parent=state;
+            // A child may make an observer reachable before it completes.
+            // Retain that possibility in this parent path immediately, not
+            // merely after a successful join.
+            parent.native_abort_observer|=child.state.native_abort_observer;
+            parent.compact_array_unknown_observer|=child.state.compact_array_unknown_observer;
+            for (auto& [id,region]:parent.regions) {
+                if (const auto newer=child.state.regions.find(id);newer!=child.state.regions.end()) {
+                    region.compact_array_blocked|=newer->second.compact_array_blocked;
+                    region.native_entry_argv_invalidated|=newer->second.native_entry_argv_invalidated;
+                }
+                if (parent.compact_array_unknown_observer || region.compact_array_blocked)
+                    if (const auto marker=region.cells.find(0);marker!=region.cells.end() &&
+                        marker->second.value.integral_array_run) region.cells.erase(marker);
+            }
             parent.next_id=child.state.next_id;
             parent.lock_order.insert(child.state.lock_order.begin(),child.state.lock_order.end());
             auto effect=std::make_shared<State::ChildEffect>();
@@ -3086,6 +3963,42 @@ std::vector<Outcome> Engine::apply_primitive(const Function& fn,const Primitive&
                 state.effects.push_back("preserve exact initialized byte snapshot");
             } else destination.cells.clear();
             destination.symbolic_cells.clear();
+            // A zero byte fill of a nonempty whole-integral-element range
+            // establishes one exact zero at its actual final element. Keep
+            // that ordinary scalar cell rather than inventing a uniform
+            // value for the entire symbolic prefix. This is sufficient for
+            // a later native counted write that leaves the zero untouched.
+            // Existing scalar stores, placement/release and representation
+            // writes invalidate the same cell through their normal paths.
+            const auto fill_value=state.interval(second);
+            const auto* element_class=program.find(prefix.type.class_type);
+            if (fill && fill_value.exact() && fill_value.low==0 && start && end && *stride>0 &&
+                element_class && !element_class->scoped_enum && !element_class->unscoped_enum &&
+                state.running_program && !state.infer_requirements && !state.has_children() && !state.child_first_id &&
+                destination.kind==RegionKind::Resource && destination.alive==Liveness::Live && destination.nullness==Nullness::NonNull &&
+                !destination.parent && !destination.backing && !destination.occupant && !destination.native_exposed &&
+                !destination.native_global_publication_blocked && !destination.compact_array_blocked &&
+                !destination.native_opaque && !destination.borrowed_value && !destination.failure_storage && destination.object_regions.empty() &&
+                destination.possible_releases.empty() && !destination.foreign_consumed && !destination.storage_ended && !destination.retired_typed_prefix &&
+                !destination.discarded_range && !destination.read_only && !prefix.type.pointer_depth && !prefix.type.reference_access) {
+                const auto next=affine_add(*start,AffineBound{{},1});
+                const auto last=affine_add(dest_range->second,AffineBound{{},-*stride});
+                if (next && last && affine_order(state,*next,*end) && affine_order(state,*end,prefix.initialized) &&
+                    affine_order(state,dest_range->first,*last) && affine_order(state,dest_range->second,*dest_bytes)) {
+                    const auto byte_offset=affine_normalize(state,*last);
+                    // The preceding checked whole-element range proves
+                    // alignment and bounds without assuming an exact count.
+                    if (byte_offset.constant%*stride==0 && std::all_of(byte_offset.terms.begin(),byte_offset.terms.end(),[&](const auto& term) {
+                        return term.second%*stride==0;
+                    })) {
+                        Value zero; zero.type=prefix.type; zero.range=Interval::constant(0);
+                        zero=state.remember(std::move(zero));
+                        if (byte_offset.terms.empty()) destination.cells.insert_or_assign(byte_offset.constant,Cell{prefix.type,zero});
+                        else destination.symbolic_cells.insert_or_assign(state.remember_offset(byte_offset),Cell{prefix.type,zero});
+                        state.effects.push_back("retain exact final integral zero from checked whole-element fill");
+                    }
+                }
+            }
             if (destination.kind==RegionKind::Parameter) for (auto& [id,other]:state.regions)
                 if (id!=first.address.region && other.kind==RegionKind::Parameter && !state.disjoint.contains(pair(id,first.address.region))) {
                     other.cells.clear();other.symbolic_cells.clear();

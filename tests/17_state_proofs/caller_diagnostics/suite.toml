@@ -1,0 +1,97 @@
+# Semantic-only regression sources; compiled by the embedded native conformance runner.
+
+[direct_caller]
+source = "direct_caller.cb"
+basis = "implementation"
+state-proofs = true
+reject = { code = "CAT1010", message = "call to read_value does not satisfy inferred requirement", line = 8, contains = ["requirement originates here:", "Establish before this call:"] }
+
+[forwarded_requirement]
+source = "forwarded_requirement.cb"
+basis = "implementation"
+state-proofs = true
+reject = { code = "CAT1010", message = "call to forward does not satisfy inferred requirement", line = 11, contains = ["requirement originates here:", "Establish before this call:"] }
+
+[valid_call]
+source = "valid_call.cb"
+basis = "implementation"
+state-proofs = true
+check = true
+
+[internal_defect]
+source = "internal_defect.cb"
+basis = "implementation"
+state-proofs = true
+reject = { code = "CAT1010", line = 4, excludes = ["does not satisfy inferred requirement"] }
+
+[same_null_not_same_input]
+source = "same_null_not_same_input.cb"
+basis = "implementation"
+state-proofs = true
+reject = { code = "CAT1010", line = 4, excludes = ["does not satisfy inferred requirement"] }
+
+[local_defect_at_nested_call]
+source = "local_defect_at_nested_call.cb"
+basis = "implementation"
+state-proofs = true
+reject = { code = "CAT1010", message = "call to read_value does not satisfy inferred requirement", line = 8, contains = ["requirement originates here:", "Establish before this call:"] }
+
+[conditional_guard_accepts_null]
+source = "conditional_guard_accepts_null.cb"
+basis = "implementation"
+state-proofs = true
+check = true
+
+[actual_index_requirement]
+source = "actual_index_requirement.cb"
+basis = "implementation"
+state-proofs = true
+reject = { code = "CAT1010", message = "call to at does not satisfy inferred requirement", line = 7, contains = ["requirement originates here:", "Establish before this call:"] }
+
+[local_index_stays_body]
+source = "local_index_stays_body.cb"
+basis = "implementation"
+state-proofs = true
+reject = { code = "CAT1010", line = 3, excludes = ["does not satisfy inferred requirement"] }
+
+[callee_cast_stays_body]
+source = "callee_cast_stays_body.cb"
+basis = "implementation"
+state-proofs = true
+reject = { code = "CAT1010", line = 4, excludes = ["does not satisfy inferred requirement"] }
+
+[ambiguous_intermediary_stops_forwarding]
+source = "ambiguous_intermediary_stops_forwarding.cb"
+basis = "implementation"
+state-proofs = true
+reject = { code = "CAT1010", message = "call to read_value does not satisfy inferred requirement", line = 7, contains = ["requirement originates here:", "Establish before this call:"] }
+
+[nonzero_actual_index_requirement]
+source = "nonzero_actual_index_requirement.cb"
+basis = "implementation"
+state-proofs = true
+reject = { code = "CAT1010", message = "call to at does not satisfy inferred requirement", line = 7, contains = ["requirement originates here:", "Establish before this call:"] }
+
+[nonzero_valid_actual_index]
+source = "nonzero_valid_actual_index.cb"
+basis = "implementation"
+state-proofs = true
+check = true
+
+[callee_derived_address_stays_body]
+source = "callee_derived_address_stays_body.cb"
+basis = "implementation"
+state-proofs = true
+reject = { code = "CAT1010", message = "pointer offset is outside the proven region", line = 4, excludes = ["does not satisfy inferred requirement"] }
+
+[callee_derived_index_stays_body]
+source = "callee_derived_index_stays_body.cb"
+basis = "implementation"
+state-proofs = true
+reject = { code = "CAT1010", message = "access ends at byte 8 but only 4 bytes are proven available", line = 3, excludes = ["does not satisfy inferred requirement"] }
+
+[new_local_designation_actual_boundary]
+source = "new_local_designation_actual_boundary.cb"
+basis = "implementation"
+state-proofs = true
+reject = { code = "CAT1010", message = "call to read_value does not satisfy inferred requirement", line = 7, contains = ["requirement originates here:", "Establish before this call:"] }

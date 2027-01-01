@@ -1,4 +1,5 @@
 #include "intermediate/ast_lowerer.hpp"
+#include "intermediate/source_global_projection.hpp"
 #include "intermediate/attribute_value.hpp"
 #include "frontend/ast/decl/variable.hpp"
 #include "frontend/ast/expr/binary.hpp"
@@ -965,6 +966,7 @@ core::Result<void> ast_lowerer::promote_program_storage(FunctionBuild& build, Lo
 core::Result<void> ast_lowerer::lower_global_variables() {
     program.globals.resize(context.globals.size());
     program.named_storage.reserve(context.globals.size());
+    std::set<std::pair<std::string,std::string>> matched_source_globals;
     for (usize index = 0; index < context.globals.size(); ++index) {
         const auto& global = context.globals[index];
         const auto& variable = context.declarations.get<frontend::ast::decl::Variable>(global.declaration);
@@ -982,6 +984,14 @@ core::Result<void> ast_lowerer::lower_global_variables() {
             auto type = resolve_type(variable.type, {}, global.declaration.span);
             if (!type) return std::unexpected(type.error());
             program.globals[index] = *type;
+        }
+        const auto source_identity=std::pair{source.library_owner,std::string(sources.identifier_table().find(global.name))};
+        if (imported && program.source_global_declarations.contains(source_identity)) {
+            if (!matched_source_globals.insert(source_identity).second ||
+                !source_global_projection_eligible(program,context,sources,index,true))
+                return std::unexpected(core::Error{core::ErrorCode::SemanticError,global.declaration.span,
+                    "source-owned global must designate one eligible explicitly typed storage object"});
+            if (program.materialize_source_globals) program.materialized_source_global_slots.insert(index);
         }
         if (!native_symbol.empty() && (program.globals[index] == Type{} || program.globals[index].reference_access))
             return std::unexpected(core::Error {core::ErrorCode::SemanticError, global.declaration.span,
@@ -1015,6 +1025,8 @@ core::Result<void> ast_lowerer::lower_global_variables() {
                     "duplicate foreign variable definition"});
         }
     }
+    if (matched_source_globals!=program.source_global_declarations)
+        return std::unexpected(core::Error{core::ErrorCode::SemanticError,{},"source-owned global declaration missing from retained source"});
     if (context.globals.empty()) return {};
     // Reserve all accessor IDs before lowering any initializer: an initializer
     // can refer to an explicitly typed TLS declared elsewhere.
@@ -1028,10 +1040,12 @@ core::Result<void> ast_lowerer::lower_global_variables() {
         accessor.id = Function::ID{static_cast<u32>(program.functions.size() + 1)};
         accessor.name = global.name;
         accessor.span = global.declaration.span;
-        accessor.external = !named.import_library.empty();
-        accessor.dynamic_import = named.dynamic_import;
+        const bool source_materialized=program.materialized_source_global_slots.contains(index);
+        accessor.external = !named.import_library.empty() && !source_materialized;
+        accessor.dynamic_import = named.dynamic_import && !source_materialized;
         if (accessor.external) accessor.native_symbol = named.import_library + "::tls::" + std::string(sources.identifier_table().find(global.name));
-        else accessor.native_symbol = "$tls::" + std::string(sources.identifier_table().find(global.name));
+        else accessor.native_symbol = "$tls::" + (source_materialized?named.import_library+"::":std::string{}) +
+            std::string(sources.identifier_table().find(global.name));
         accessor.return_type = program.globals[index];
         ++accessor.return_type.pointer_depth;
         accessor.return_type.reference_access = 0;
@@ -1045,16 +1059,29 @@ core::Result<void> ast_lowerer::lower_global_variables() {
     startup.terminate_escaping_failure = true;
     startup.current_block = add_block(startup);
     startup.scopes.emplace_back();
+    // These are local to the real startup builder. Overload probes may
+    // copy a FunctionBuild, and other functions may hoist setup of their
+    // own; neither can shift the actual startup declaration ranges.
+    struct CapturedInitializer {
+        usize slot;
+        Program::SourceGlobalInitializer range;
+        usize entry_prefix;
+    };
+    std::vector<CapturedInitializer> source_initializers;
     std::vector<usize> order;
     for (usize index = 0; index < context.globals.size(); ++index) order.push_back(index);
     std::stable_sort(order.begin(), order.end(), [&](usize left, usize right) {
+        const bool l_source=program.materialized_source_global_slots.contains(left);
+        const bool r_source=program.materialized_source_global_slots.contains(right);
+        if (l_source!=r_source) return l_source; // dependency default storage before own source startup
         const auto l = context.globals[left].declaration.span;
         const auto r = context.globals[right].declaration.span;
         return l.file == r.file ? l.offset < r.offset : l.file.index() < r.file.index();
     });
     for (auto index : order) {
         const auto& global = context.globals[index];
-        const bool imported = !program.named_storage[index].import_library.empty();
+        const bool imported = !program.named_storage[index].import_library.empty() &&
+            !program.materialized_source_global_slots.contains(index);
         if (global.external || (imported && program.globals[index] != Type{})) continue;
         startup.function.name = global.name;
         startup.owner_class = {};
@@ -1131,6 +1158,9 @@ core::Result<void> ast_lowerer::lower_global_variables() {
             program.functions.at(accessor->second.index()) = std::move(initialize.function);
             continue;
         }
+        const auto initializer_block=startup.current_block;
+        const auto initializer_begin=startup.function.blocks.at(initializer_block.index()).instructions.size();
+        const auto initializer_prefix=startup.entry_prefix_growth;
         auto initialized = lower_statement(startup, global.initializer);
         if (!initialized) return initialized;
         if (startup.scopes.back().empty()) {
@@ -1144,6 +1174,14 @@ core::Result<void> ast_lowerer::lower_global_variables() {
         }
         auto promoted = promote_program_storage(startup, startup.scopes.back().back(), index, global.declaration.span);
         if (!promoted) return promoted;
+        // The narrow pure initializer must not itself hoist hidden
+        // temporaries or span multiple blocks. Later unrelated declarations
+        // may prepend their own entry setup; account for that at publication.
+        if (startup.current_block==initializer_block && startup.entry_prefix_growth==initializer_prefix &&
+            source_global_record_candidate(program,context,index))
+            source_initializers.push_back({index,Program::SourceGlobalInitializer{
+                {},initializer_block,initializer_begin,startup.function.blocks.at(initializer_block.index()).instructions.size()},
+                initializer_prefix});
         startup.scopes.back().clear();
     }
     startup.function.name = sources.identifier_table().intern("$program_startup");
@@ -1151,6 +1189,16 @@ core::Result<void> ast_lowerer::lower_global_variables() {
         .kind = Function::BasicBlock::Terminator::Kind::Return};
     startup.function.id = Function::ID{static_cast<u32>(program.functions.size() + 1)};
     program.startup_functions.push_back(startup.function.id);
+    for (auto& captured:source_initializers) {
+        auto& initializer=captured.range;
+        initializer.function=startup.function.id;
+        if (initializer.block==startup.function.blocks.front().id) {
+            const auto displacement=startup.entry_prefix_growth-captured.entry_prefix;
+            initializer.begin+=displacement;
+            initializer.end+=displacement;
+        }
+        program.source_global_initializers.insert_or_assign(captured.slot,initializer);
+    }
     program.functions.push_back(std::move(startup.function));
     return {};
 }

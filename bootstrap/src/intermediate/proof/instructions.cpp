@@ -22,6 +22,22 @@ std::optional<i64> integer(std::string_view text) {
 }
 
 void Engine::instruction(const Function& fn, const I& ins, State& state, Frame& frame) {
+    if (receiver_trace) {
+        switch (ins.kind) {
+        case I::Kind::GlobalAddress:case I::Kind::RegisterDestruction:
+        case I::Kind::FunctionAddress:case I::Kind::VirtualFunctionAddress:case I::Kind::IndirectCall:
+        case I::Kind::AbstractMemoryAdd:case I::Kind::AbstractMemoryRemove:
+        case I::Kind::AbstractFieldRead:case I::Kind::AbstractFieldWrite:
+        case I::Kind::FreePayload:case I::Kind::MakeResult:case I::Kind::ResultPayload:
+            fail(ins.span,"receiver induction cannot observe global, opaque or lifetime-changing effects");
+        case I::Kind::Allocate:
+            if (ins.boolean || !scalar(ins.operand_type))
+                fail(ins.span,"receiver induction only admits fresh scalar local storage");
+            break;
+        default:break;
+        }
+    }
+
     const auto arg = [&](usize i){return lookup(frame,ins.arguments.at(i));};
     const auto put = [&](Value v){assign(frame,ins.result,std::move(v));};
     Value out;
@@ -34,6 +50,18 @@ void Engine::instruction(const Function& fn, const I& ins, State& state, Frame& 
         const auto family="abstract memory "+std::string(identifiers.find(program.abstract_spaces[ins.field_index]));
         const auto pointer=arg(0);
         const auto& address=pointer.address;
+        if (frame.abstract_aligned_crt_checked) {
+            const bool releasing=ins.kind==I::Kind::AbstractMemoryRemove;
+            const auto& original=frame.abstract_native_arguments;
+            const auto same_value=[&](const Value& first,const Value& second) {
+                return first.type==second.type && compare(state,K::punc_equalequal,first,second).value_or(false);
+            };
+            if (frame.abstract_aligned_crt_transition || releasing!=frame.abstract_aligned_crt_release ||
+                family!="abstract memory runtime::aligned_heap" ||
+                (releasing && (original.size()!=1 || !same_value(pointer,original[0]))) ||
+                (!releasing && (original.size()!=2 || ins.arguments.size()!=3 || !same_value(arg(1),original[0]) || !same_value(arg(2),original[1]))))
+                fail(ins.span,"aligned CRT backing transition must use the exact original extent, alignment or released address once");
+        }
         if (ins.kind==I::Kind::AbstractMemoryRemove) {
             // Use the ordinary backing-lifetime release rule, scoped by
             // this abstract space's identity rather than a native API name.
@@ -41,7 +69,51 @@ void Engine::instruction(const Function& fn, const I& ins, State& state, Frame& 
             effect.kind=Primitive::Kind::Release;
             effect.family=family;
             effect.address_parameter=0;
+            // Match the exact caller slot, not a callee's parameter
+            // temporary. This is diagnostic provenance only.
+            Id caller_slot{};
+            for (const auto& input:frame.abstract_native_arguments)
+                if (input.address.kind==AddressKind::Region && input.address.region==address.region &&
+                    input.diagnostic_pointer_slot) {
+                    if (caller_slot && caller_slot!=input.diagnostic_pointer_slot) {caller_slot={};break;}
+                    caller_slot=input.diagnostic_pointer_slot;
+                }
+            const bool exact=address.kind==AddressKind::Region && !address.sum_member &&
+                !address.offset_symbol && address.offset.exact() && address.offset.low==0;
+            // A confirmed duplicate release may follow a lost nonnull
+            // allocation, or a harmless-to-retire null slot being replaced
+            // by an alias. Distinguish those two causes.
+            if (exact && state.regions.at(address.region).alive==Liveness::Dead) {
+                for (const auto& [id,resource]:state.regions)
+                    if (resource.kind==RegionKind::Resource && resource.alive==Liveness::Live &&
+                        resource.owner_overwrite_origin.file && resource.owner_overwrite_replacement==address.region)
+                        overwritten_resource(frame.abstract_call_site.file?frame.abstract_call_site:ins.span,state,id,
+                            "release attempts to free the replacement address again");
+                const auto& released=state.regions.at(address.region);
+                const auto call=frame.abstract_call_site.file?frame.abstract_call_site:ins.span;
+                if (released.alias_assignment_origin.file && caller_slot &&
+                    released.alias_assignment_slot==caller_slot && released.first_release_slot &&
+                    released.first_release_slot!=caller_slot) {
+                    core::Error error{core::ErrorCode::StateProofFailed,call,
+                        "release requires a live owned resource; this allocation was already released"};
+                    error.add_label(released.alias_assignment_origin,
+                        "assignment makes this pointer refer to an allocation already referenced by another pointer");
+                    error.add_label(ins.span,"required predicate: release needs a live owned resource");
+                    error.add_help("Preserve distinct allocation addresses when swapping, or release a shared allocation only once.");
+                    throw Failure(std::move(error));
+                }
+                if (frame.abstract_call_site.file) {
+                    core::Error error{core::ErrorCode::StateProofFailed,call,
+                        "release requires a live resource, not a null or dangling address"};
+                    error.add_label(ins.span,"required predicate: original owned resource must still be live");
+                    error.add_help("Pass the live unreleased base address of an allocation you own; do not release it again after it has been freed.");
+                    throw Failure(std::move(error));
+                }
+            }
             release(state,effect,{pointer},ins.span);
+            if (frame.abstract_aligned_crt_checked) frame.abstract_aligned_crt_transition=true;
+            if (exact && caller_slot && state.regions.at(address.region).alive==Liveness::Dead)
+                state.regions.at(address.region).first_release_slot=caller_slot;
             return;
         }
         if (address.kind!=AddressKind::Region || address.sum_member || address.offset_symbol ||
@@ -73,6 +145,7 @@ void Engine::instruction(const Function& fn, const I& ins, State& state, Frame& 
             region.alignment=lower_power_of_two_alignment(state.interval(requested));
             region.alignment_symbol=requested.symbol;
         }
+        if (frame.abstract_aligned_crt_checked) frame.abstract_aligned_crt_transition=true;
         state.effects.push_back("add backing storage to "+family);
         return;
     }
@@ -168,6 +241,17 @@ void Engine::instruction(const Function& fn, const I& ins, State& state, Frame& 
                 }
             } else if (!scalar(ins.type) && (!cls || !cls->array_element.class_type || !scalar(cls->array_element)))
                 fail(ins.span,"zero initialization of this aggregate has no state model");
+            if (cls && cls->array_element.class_type && !cls->array_element.pointer_depth &&
+                !cls->array_element.reference_access &&
+                integer_width(builtin(cls->array_element),program.target_layout.pointer_size) &&
+                cls->array_count<=static_cast<usize>(std::numeric_limits<i64>::max())) {
+                out.array_initialized=true;
+                if (cls->array_count) {
+                    const auto n=static_cast<i64>(cls->array_count);
+                    Value::IntegralArrayRun run{n-1,1,n,0,0};
+                    if (valid_integral_array_run(ins.type,run)) out.integral_array_run=run;
+                }
+            }
             if (builtin(ins.type)==K::kw_f32 || builtin(ins.type)==K::kw_f64) out.float_bits=0;
             else out.range=Interval::constant(0);
         }
@@ -203,14 +287,169 @@ void Engine::instruction(const Function& fn, const I& ins, State& state, Frame& 
     case I::Kind::Load: {
         const auto pointer=arg(0);
         auto value=load(state,pointer,ins.type,ins.span);
+        value.diagnostic_pointer_slot={};
+        if (ins.type.pointer_depth && pointer.address.kind==AddressKind::Region &&
+            !pointer.address.sum_member && !pointer.address.offset_symbol && pointer.address.offset.exact() &&
+            pointer.address.offset.low==0) {
+            const auto& slot=state.regions.at(pointer.address.region);
+            if (slot.kind==RegionKind::Stack && slot.owner_frame==frame.id && slot.storage_frame==frame.id &&
+                !slot.parent && !slot.backing && same_object_type(slot.object_type,ins.type))
+                value.diagnostic_pointer_slot=pointer.address.region;
+        }
         if (fn.abstract_contract && frame.abstract_native_field_addresses.contains(pointer.symbol)) {
             if (frame.abstract_observation) fail(ins.span,"native record field inspection must precede observation");
             frame.abstract_native_field_values.insert(value.symbol);
         }
         put(std::move(value)); return;
     }
-    case I::Kind::Store:
-        store(state,arg(0),arg(1),ins.type,ins.span); return;
+    case I::Kind::Store: {
+        const auto target=arg(0),replacement=arg(1);
+        // Only a direct exact local pointer slot at an independent root is
+        // eligible. Caller SSA aliases are not visible in this frame, and
+        // uncertainty must never create a new rejection.
+        const auto base=[](const Value& value) {
+            const auto& a=value.address;
+            return a.kind==AddressKind::Region && !a.sum_member && !a.offset_symbol && a.offset.exact() && a.offset.low==0;
+        };
+        Id old{}, assigned_alias{};
+        if (!fn.abstract_contract && call_stack.size()==1 && ins.type.pointer_depth && base(target) &&
+            (replacement.address.kind==AddressKind::Null || base(replacement)) &&
+            !state.has_children() && state.pending_relinquish.empty() && state.abstract_fields.empty()) {
+            const auto& slot=state.regions.at(target.address.region);
+            if (slot.kind==RegionKind::Stack && slot.owner_frame==frame.id && slot.storage_frame==frame.id &&
+                slot.alive==Liveness::Live && !slot.parent && !slot.backing && !slot.native_exposed &&
+                slot.cells.size()==1 && slot.cells.contains(0) && slot.symbolic_cells.empty() &&
+                same_object_type(slot.cells.at(0).type,ins.type) &&
+                (base(slot.cells.at(0).value) || slot.cells.at(0).value.address.kind==AddressKind::Null)) {
+                const auto prior=slot.cells.at(0).value;
+                if (base(replacement) && (!base(prior) || prior.address.region!=replacement.address.region)) {
+                    const auto& resource=state.regions.at(replacement.address.region);
+                    if (resource.kind==RegionKind::Resource && resource.owner_frame==frame.id && !resource.parameter &&
+                        resource.alive==Liveness::Live && resource.nullness==Nullness::NonNull && !resource.native_exposed &&
+                        !resource.parent && !resource.backing && !resource.native_opaque && !resource.native_module_lease) {
+                        usize scanned=0;
+                        for (const auto& [id,other]:state.regions) {
+                            if (++scanned>512) break;
+                            if (id!=target.address.region && other.kind==RegionKind::Stack &&
+                                other.owner_frame==frame.id && other.storage_frame==frame.id &&
+                                other.alive==Liveness::Live && other.cells.size()==1 && other.cells.contains(0) &&
+                                base(other.cells.at(0).value) &&
+                                other.cells.at(0).value.address.region==replacement.address.region) {
+                                assigned_alias=replacement.address.region;break;
+                            }
+                        }
+                    }
+                }
+                if (base(prior)) {
+                const auto id=prior.address.region;
+                const auto& resource=state.regions.at(id);
+                if (resource.kind==RegionKind::Resource && resource.owner_frame==frame.id && !resource.parameter &&
+                    resource.alive==Liveness::Live && resource.nullness==Nullness::NonNull &&
+                    !resource.native_exposed && !resource.parent && !resource.backing && !resource.native_opaque &&
+                    !resource.has_objects() && !resource.declared_bytes && !resource.native_module_lease &&
+                    (replacement.address.kind==AddressKind::Null || replacement.address.region!=id))
+                    old=id;
+                }
+            }
+        }
+        // No diagnostic can be recorded for an invalid store.
+        store(state,target,replacement,ins.type,ins.span);
+        if (assigned_alias && ins.span.file) {
+            auto& resource=state.regions.at(assigned_alias);
+            resource.alias_assignment_origin=ins.span;
+            resource.alias_assignment_slot=target.address.region;
+        }
+        // A later recovered exact address invalidates any earlier witness.
+        if (base(replacement)) {
+            auto& resource=state.regions.at(replacement.address.region);
+            if (resource.owner_overwrite_origin.file) {
+                resource.owner_overwrite_origin={};
+                resource.owner_overwrite_replacement={};
+            }
+        }
+        if (!old || !ins.span.file) return;
+        usize scan_budget=4096;
+        const auto aliases=[&](auto&& self,const Value& value)->bool {
+            if (!scan_budget) return true;
+            --scan_budget;
+            if (value.address.kind==AddressKind::Region) {
+                auto id=value.address.region;
+                for (usize nesting=0;id && nesting<32;++nesting) {
+                    if (id==old) return true;
+                    const auto found=state.regions.find(id);
+                    if (found==state.regions.end()) return true;
+                    id=found->second.parent?found->second.parent:found->second.backing;
+                }
+                if (id) return true;
+            }
+            if (value.payload && self(self,*value.payload)) return true;
+            if (value.record_elements) for (const auto& [slot,field]:*value.record_elements)
+                if (self(self,field)) return true;
+            if (value.array_elements) for (const auto& [index,item]:*value.array_elements)
+                if (self(self,item)) return true;
+            return false;
+        };
+        // Any visible live alias defeats the witness, including interior
+        // addresses and aliases stored in an aggregate or native record.
+        for (const auto& [id,region]:state.regions) if (region.alive!=Liveness::Dead) {
+            if (!scan_budget || region.native_opaque || region.class_tail) return;
+            --scan_budget;
+            for (const auto& [offset,cell]:region.cells) if (aliases(aliases,cell.value)) return;
+            for (const auto& [offset,cell]:region.symbolic_cells) if (aliases(aliases,cell.value)) return;
+        }
+        std::set<usize> alias_values;
+        for (const auto& [id,value]:frame.values) {
+            if (!scan_budget) return;
+            if (aliases(aliases,value)) alias_values.insert(id);
+        }
+        if (!scan_budget) return;
+        // A frame retains all previous SSA results, including the stale
+        // malloc result which initialized the overwritten slot. Ignore only
+        // results with no syntactically reachable future use. Backedges are
+        // conservative: a repeated definition/use may suppress this witness.
+        using Block=Function::BasicBlock::ID;
+        std::vector<std::pair<Block,usize>> pending;
+        for (const auto& block:fn.blocks) for (usize index=0;index<block.instructions.size();++index) {
+            if (!scan_budget) return;
+            --scan_budget;
+            if (&block.instructions[index]==&ins) pending.emplace_back(block.id,index+1);
+        }
+        if (pending.size()!=1) return;
+        std::set<std::pair<usize,usize>> visited;
+        const auto uses=[&](intermediate::Value::ID id){return id && alias_values.contains(id.index());};
+        while (!pending.empty()) {
+            if (!scan_budget) return;
+            --scan_budget;
+            const auto [block_id,first]=pending.back();pending.pop_back();
+            if (!block_id || !visited.emplace(block_id.index(),first).second) continue;
+            const auto& block=fn.blocks.at(block_id.index());
+            for (usize index=first;index<block.instructions.size();++index) {
+                if (!scan_budget) return;
+                --scan_budget;
+                for (auto argument:block.instructions[index].arguments) if (uses(argument)) return;
+            }
+            const auto& term=block.terminator;
+            if (uses(term.value) || uses(term.condition)) return;
+            // Lifetime events in the same block may have executed before
+            // this store; treating them as live uses is conservative.
+            for (const auto& event:fn.lifetime_transitions) {
+                if (!scan_budget) return;
+                --scan_budget;
+                if (event.block==block_id && (uses(event.address) || uses(event.count))) return;
+            }
+            for (const auto& event:fn.lifetime_ends) {
+                if (!scan_budget) return;
+                --scan_budget;
+                if (event.block==block_id && (uses(event.address) || uses(event.relocation_destination))) return;
+            }
+            if (term.kind==Term::Kind::Branch || term.kind==Term::Kind::ConditionalBranch) pending.emplace_back(term.target,0);
+            if (term.kind==Term::Kind::ConditionalBranch) pending.emplace_back(term.alternate_target,0);
+        }
+        auto& resource=state.regions.at(old);
+        resource.owner_overwrite_origin=ins.span;
+        resource.owner_overwrite_replacement=base(replacement)?replacement.address.region:Id{};
+        return;
+    }
     case I::Kind::Binary: put(binary(state,ins,arg(0),arg(1))); return;
     case I::Kind::Conversion: put(convert(state,ins,arg(0))); return;
     case I::Kind::PointerOffset: put(offset(state,ins,arg(0),arg(1))); return;
@@ -285,12 +524,7 @@ void Engine::instruction(const Function& fn, const I& ins, State& state, Frame& 
         region.kind=RegionKind::Literal; region.alive=Liveness::Live; region.nullness=Nullness::NonNull;
         // The native backend lays out decoded code units, not the spelling
         // (quotes, escape sequences and raw-string delimiters are not bytes).
-        std::optional<std::string> bytes;
-        if (ins.pointer_constant) bytes=ins.pointer_constant->code_units;
-        else if (frontend::string_literal_encoding(ins.string_literal)==frontend::StringLiteralEncoding::wide)
-            bytes=frontend::decode_wide_string_bytes(ins.string_literal);
-        else bytes=frontend::decode_narrow_string(ins.string_literal);
-        if (!bytes || ins.type.pointer_depth!=1) fail(ins.span,"string literal encoding lacks a checked native representation");
+        if (ins.type.pointer_depth!=1) fail(ins.span,"string literal encoding lacks a checked native representation");
         auto element=ins.type;element.remove_pointers();
         region.object_type=element;
         const auto add_unit=[&](i64 offset,i64 value) {
@@ -298,16 +532,21 @@ void Engine::instruction(const Function& fn, const I& ins, State& state, Frame& 
             region.cells.emplace(offset,Cell{element,state.remember(unit)});
         };
         if (builtin(element)==K::kw_wchar && !ins.pointer_constant) {
-            llvm::SmallVector<llvm::UTF16,32> utf16;
-            if (!llvm::convertUTF8ToUTF16String(*bytes,utf16)) fail(ins.span,"invalid wide literal conversion");
-            region.extent=Interval::constant(static_cast<i64>(utf16.size()+1)*2);
-            if (utf16.size()<=4096) {
-                for (usize index=0;index<utf16.size();++index) add_unit(static_cast<i64>(index)*2,utf16[index]);
+            const auto utf16=frontend::decode_wide_string_units(ins.string_literal);
+            if (!utf16) fail(ins.span,"invalid wide literal code-unit encoding");
+            region.extent=Interval::constant(static_cast<i64>(utf16->size()+1)*2);
+            if (utf16->size()<=4096) {
+                for (usize index=0;index<utf16->size();++index) add_unit(static_cast<i64>(index)*2,(*utf16)[index]);
             }
-            // Even a large literal has a concrete trailing zero. Keep the
-            // single sentinel witness without enumerating its whole body.
-            add_unit(static_cast<i64>(utf16.size())*2,0);
+            // Exactly the same native trailing zero as the backend.
+            add_unit(static_cast<i64>(utf16->size())*2,0);
         } else if (builtin(element)==K::kw_char) {
+            std::optional<std::string> bytes;
+            if (ins.pointer_constant) bytes=ins.pointer_constant->code_units;
+            else if (frontend::string_literal_encoding(ins.string_literal)==frontend::StringLiteralEncoding::wide)
+                bytes=frontend::decode_wide_string_bytes(ins.string_literal);
+            else bytes=frontend::decode_narrow_string(ins.string_literal);
+            if (!bytes) fail(ins.span,"string literal encoding lacks a checked native representation");
             region.extent=Interval::constant(static_cast<i64>(bytes->size()+1));
             const auto nul=bytes->find('\0');
             region.literal_first_nul=static_cast<i64>(nul==std::string::npos?bytes->size():nul);
@@ -466,7 +705,9 @@ void Engine::instruction(const Function& fn, const I& ins, State& state, Frame& 
             fail(ins.span,"global access requires a checked program initialization context");
         if (slot<program.named_storage.size()) {
             const auto& named=program.named_storage[slot];
-            if (named.external || !named.import_library.empty() || !named.native_symbol.empty())
+            const bool source_owned=program.materialized_source_global_slots.contains(slot) &&
+                !named.external && !named.dynamic_import && named.native_symbol.empty() && !named.import_library.empty();
+            if ((named.external || !named.import_library.empty() || !named.native_symbol.empty()) && !source_owned)
                 fail(ins.span,"foreign or imported global needs a verified storage and interference contract");
         }
         auto it=state.global_slots.find(slot);
@@ -500,6 +741,20 @@ void Engine::instruction(const Function& fn, const I& ins, State& state, Frame& 
             }
             state.regions.emplace(id,std::move(region));
             it=state.global_slots.emplace(slot,id).first;
+        }
+        // A projected ordinary immutable record has a verified private
+        // constructor slice which cannot expose its address. Once a later
+        // designation becomes observable, freeze its actual completed
+        // lifetime and every already materialized scalar field. A cast
+        // must not turn its declaration's readonly storage writable.
+        if (!ins.boolean && program.materialized_source_global_slots.contains(slot) &&
+            program.source_global_initializers.contains(slot)) {
+            const auto freeze=[&](auto&& self,Id id)->void {
+                auto& region=state.regions.at(id);
+                region.read_only=true;
+                for (const auto& [field,child]:region.fields) self(self,child);
+            };
+            freeze(freeze,it->second);
         }
         out.address={AddressKind::Region,it->second,{0,0}};
         put(state.remember(std::move(out)));return;

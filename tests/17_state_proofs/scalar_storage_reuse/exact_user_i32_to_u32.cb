@@ -1,0 +1,16 @@
+include <clib>; import <clib>;
+fn malloc(usize bytes) -> mut void* { return clib::malloc(bytes); }
+fn free(mut void* p) { clib::free(p); }
+fn main(i32 argc, char** argv) -> i32 {
+    mut void* p = malloc(64);
+    if (p == nullptr) { return 0; }
+    mut i32* q = (mut i32*)p;
+    new i32(42) @ (q);
+    discard $q[0];
+    mut u32* r = (mut u32*)p;
+    new u32(73) @ (r);
+    i32 value = (i32)*r;
+    discard $r[0];
+    free(p);
+    return value;
+}

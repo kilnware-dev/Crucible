@@ -1,0 +1,8 @@
+
+fn broken(i32 input) -> i32 {
+    i32* bad = nullptr;
+    return *bad; // expected primary
+}
+fn main(i32 argc, char** argv) -> i32 {
+    return broken(argc);
+}

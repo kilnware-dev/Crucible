@@ -104,6 +104,109 @@ bool Engine::record(Type type) const {
     const auto* cls=program.find(type.class_type);
     return cls && !cls->result_type && !cls->array_element.class_type && !scalar(type) && supported(supported,type);
 }
+bool Engine::generated_sum_payload_record(Type type) const {
+    // Match the narrow structural subset of the generated move lowering.
+    // The lowering separately verifies that every selected move is defaulted
+    // or compiler-generated; here check only the actual represented shape.
+    usize nodes=0;
+    const auto supported=[&](auto&& self,Type t,usize depth)->bool {
+        if (++nodes>64 || depth>16 || t.reference_access) return false;
+        if (scalar(t)) return true;
+        const auto* cls=program.find(t.class_type);
+        if (!cls || !cls->layout_complete || cls->incomplete || cls->untagged_union || cls->result_type ||
+            cls->array_element.class_type || cls->function_signature || !cls->virtual_slots.empty() ||
+            cls->builtin_type!=K::none || !record(t)) return false;
+        for (const auto& field:cls->fields)
+            if (!self(self,field.type,depth+1)) return false;
+        return true;
+    };
+    return supported(supported,type,0);
+}
+
+void Engine::check_generated_sum_payload_destination(State& state,Id source,const Value& destination,Id frame,SourceSpan span,bool lexical_transfer) {
+    const auto& address=destination.address;
+    if (address.kind!=AddressKind::Region || address.sum_member || address.offset_symbol || !address.offset.exact() ||
+        address.offset.low!=0 || address.region==source || !destination.type.pointer_depth)
+        fail(span,"generated nested payload relocation needs its actual distinct complete destination");
+    const auto target=state.regions.find(address.region);
+    const auto& original=state.regions.at(source);
+    if (target==state.regions.end() || target->second.kind!=RegionKind::Stack || target->second.parent ||
+        (lexical_transfer ? !target->second.lexical_replacement_storage : bool(target->second.backing)) ||
+        target->second.owner_frame!=frame || !generated_sum_payload_record(original.object_type))
+        fail(span,"generated nested payload relocation needs its actual live construction storage");
+    // Equality of machine addresses alone is not evidence that relocation
+    // preserved the same owned pointer capability. Compare its designation
+    // identity (including every generation witness) and the function target.
+    // Floating representations likewise require copied identity or exact bits,
+    // not numerical comparison (NaNs and signed zeros differ there).
+    const auto copied_scalar=[&](const Value& from,const Value& into) {
+        if (from.type!=into.type) return false;
+        const bool same_symbol=from.symbol && from.symbol==into.symbol;
+        const auto token=[&](Id symbol) {
+            return symbol && (state.native_window_classes.contains(symbol) || state.native_window_class_encodings.contains(symbol) ||
+                state.native_scalar_resources.contains(symbol) || state.native_thread_observations.contains(symbol) ||
+                state.pending_mutex_acquires.contains(symbol));
+        };
+        if ((token(from.symbol) || token(into.symbol)) && !same_symbol) return false;
+        if (from.type.pointer_depth) {
+            const auto& a=from.address;const auto& b=into.address;
+            const bool same_prefix=(!a.prefix_origin && !b.prefix_origin) ||
+                (a.prefix_origin && b.prefix_origin && *a.prefix_origin==*b.prefix_origin);
+            if (from.function!=into.function || a.kind!=b.kind || a.region!=b.region || a.offset!=b.offset ||
+                a.sum_member!=b.sum_member || a.sum_generation!=b.sum_generation || a.offset_symbol!=b.offset_symbol ||
+                a.scalar_lifetime!=b.scalar_lifetime || a.scalar_origin!=b.scalar_origin || !same_prefix) return false;
+            return same_symbol || a.kind==AddressKind::Null ||
+                (a.kind==AddressKind::Region && (a.offset.exact() || a.offset_symbol)) || bool(from.function);
+        }
+        if (same_symbol) return true;
+        if (from.float_bits && into.float_bits) return *from.float_bits==*into.float_bits;
+        if (builtin(from.type)==K::kw_f32 || builtin(from.type)==K::kw_f64) return false;
+        if (from.integer_bits && into.integer_bits) return *from.integer_bits==*into.integer_bits;
+        const auto a=state.interval(from),b=state.interval(into);
+        return a.exact() && b.exact() && a.low==b.low;
+    };
+    std::set<Id> sources,targets;
+    usize nodes=0;
+    const auto verify=[&](auto&& self,Id from,Id into,Type type,usize depth)->void {
+        if (++nodes>64 || depth>16 || !sources.insert(from).second || !targets.insert(into).second ||
+            sources.contains(into) || targets.contains(from))
+            fail(span,"generated payload relocation requires distinct acyclic member identities");
+        const auto from_at=state.regions.find(from),into_at=state.regions.find(into);
+        if (from_at==state.regions.end() || into_at==state.regions.end())
+            fail(span,"generated payload relocation has an absent source or destination member");
+        const auto& before=from_at->second;const auto& after=into_at->second;
+        const auto live=[&](const Region& object) {
+            return object.alive==Liveness::Live && object.nullness==Nullness::NonNull && !object.storage_ended &&
+                !object.discarded_range && !object.foreign_consumed && !object.declared_bytes && !object.has_objects() &&
+                !object.occupant && !object.failure_released && object.owner_frame==frame && same_object_type(object.object_type,type);
+        };
+        if (lexical_transfer && (before.native_exposed || before.native_global_publication_blocked || before.read_only ||
+            !before.possible_releases.empty() || before.placement_object || before.backing))
+            fail(span,"transferred temporary must retain its exact unescaped owned member lifetimes");
+        if (!live(before) || !live(after) || (from!=source && state.pending_relinquish.contains(from)) ||
+            state.pending_relinquish.contains(into))
+            fail(span,"generated payload relocation must preserve occupied member lifetimes and discharge only the matching source");
+        if (scalar(type)) {
+            const auto prior=before.cells.find(0),next=after.cells.find(0);
+            if (!before.fields.empty() || !after.fields.empty() || prior==before.cells.end() || next==after.cells.end() ||
+                !same_object_type(prior->second.type,type) || !same_object_type(next->second.type,type) ||
+                !copied_scalar(prior->second.value,next->second.value))
+                fail(span,"generated payload relocation destination must contain the actual transferred scalar member value");
+            return;
+        }
+        const auto* cls=program.find(type.class_type);
+        if (!cls || before.fields.size()!=cls->fields.size() || after.fields.size()!=cls->fields.size())
+            fail(span,"generated payload relocation requires every occupied nested member at the actual destination");
+        for (usize index=0;index<cls->fields.size();++index) {
+            const auto old_member=before.fields.find(index),new_member=after.fields.find(index);
+            if (old_member==before.fields.end() || new_member==after.fields.end() ||
+                state.regions.at(old_member->second).parent!=from || state.regions.at(new_member->second).parent!=into)
+                fail(span,"generated payload relocation must preserve the corresponding semantic nested member");
+            self(self,old_member->second,new_member->second,cls->fields[index].type,depth+1);
+        }
+    };
+    verify(verify,source,address.region,original.object_type,0);
+}
 bool Engine::structured_array(Type type) const {
     if (type.pointer_depth || type.reference_access) return false;
     const auto* cls=program.find(type.class_type);
@@ -318,6 +421,18 @@ bool Engine::contextual(const Function& fn) const {
     });
 }
 void Engine::native_retained_storage(State& state,Id id,bool write,bool lifetime,SourceSpan span,AccessMode mode) {
+    const auto& startup=state.regions.at(id);
+    if (startup.native_entry_argv_count || startup.native_entry_string_source) {
+        if (write || lifetime) fail(span,"native executable argument storage is borrowed readonly startup input, not owned mutable storage");
+        if (startup.native_entry_argv_invalidated || startup.native_exposed || startup.native_global_publication_blocked)
+            fail(span,"native executable argument storage escaped its readonly startup contract");
+        if (startup.native_entry_string_source) {
+            const auto vector=state.regions.find(startup.native_entry_string_source);
+            if (vector==state.regions.end() || !vector->second.native_entry_argv_count || vector->second.native_entry_argv_invalidated || vector->second.native_exposed ||
+                vector->second.native_global_publication_blocked)
+                fail(span,"native executable argument string lost its original readonly argv contract");
+        }
+    }
     if (state.regions.at(id).native_opaque && mode!=AccessMode::NativeOpaque)
         fail(span,"ordinary memory access cannot bypass a live native opaque object lifetime");
     if (!write && !lifetime) return;
@@ -339,6 +454,124 @@ void Engine::native_retained_storage(State& state,Id id,bool write,bool lifetime
     }
 }
 
+bool Engine::valid_integral_array_run(Type array,const Value::IntegralArrayRun& run) const {
+    const auto* cls=program.find(array.class_type);
+    if (!cls || array.pointer_depth || array.reference_access || !cls->array_element.class_type ||
+        cls->array_element.pointer_depth || cls->array_element.reference_access ||
+        !integer_width(builtin(cls->array_element),program.target_layout.pointer_size) ||
+        cls->array_count>static_cast<usize>(std::numeric_limits<i64>::max()) ||
+        run.first_index<0 || run.first_index>=static_cast<i64>(cls->array_count) ||
+        run.index_step<=0 || run.count<=0 || run.first_value<0 || run.value_step<0) return false;
+    const auto indexes=multiply_nonnegative(run.count-1,run.index_step);
+    const auto values=multiply_nonnegative(run.count-1,run.value_step);
+    const auto last_value=values?add(run.first_value,*values):std::optional<i64>{};
+    return indexes && *indexes<=run.first_index && last_value &&
+        within_math(MathRange{math_integer(run.first_value),math_integer(*last_value)},
+            integer_domain(builtin(cls->array_element),integer_width(builtin(cls->array_element),
+                program.target_layout.pointer_size)));
+}
+
+std::optional<i64> Engine::integral_array_run_value(Type array,const Value::IntegralArrayRun& run,i64 index) const {
+    if (!valid_integral_array_run(array,run) || index<0 || index>run.first_index) return {};
+    const auto displacement=run.first_index-index;
+    if (displacement%run.index_step) return {};
+    const auto t=displacement/run.index_step;
+    if (t>=run.count) return {};
+    const auto change=multiply_nonnegative(t,run.value_step);
+    return change?add(run.first_value,*change):std::optional<i64>{};
+}
+
+bool Engine::compact_integral_array_storage(const State& state,const Region& region) const {
+    const auto* cls=program.find(region.object_type.class_type);
+    const auto width=size(region.object_type),alignment=native_alignment(region.object_type);
+    // Initial version: exact complete frame-local scalar arrays only.
+    // No parent/backing/placement/native observer can reinterpret the
+    // marker as a different object or mutate it through hidden authority.
+    return !state.compact_array_unknown_observer && !region.compact_array_blocked &&
+        region.kind==RegionKind::Stack && region.alive==Liveness::Live &&
+        region.nullness==Nullness::NonNull && region.storage_frame && region.owner_frame==region.storage_frame &&
+        !region.parent && !region.backing && !region.occupant && !region.placement_object && !region.storage_ended &&
+        !region.discarded_range && !region.foreign_consumed && !region.declared_bytes && !region.has_objects() &&
+        !region.native_exposed && !region.native_global_publication_blocked && !region.native_opaque &&
+        !region.native_module_lease && !region.borrowed_value && !region.initialization_forgotten &&
+        !region.parameter && !region.failure_storage && !region.object_type.reference_access &&
+        region.fields.empty() && region.ended_objects.empty() && region.scalar_lifetimes.empty() &&
+        region.object_regions.empty() && region.retired_prefixes.empty() && !region.retired_typed_prefix &&
+        region.possible_releases.empty() && cls && !region.object_type.pointer_depth &&
+        cls->array_element.class_type && !cls->array_element.pointer_depth && !cls->array_element.reference_access &&
+        integer_width(builtin(cls->array_element),program.target_layout.pointer_size) &&
+        width && region.extent.exact() && region.extent.low==*width && alignment &&
+        region.alignment && *region.alignment>=*alignment;
+}
+
+void Engine::check_complete_integral_array_access(State& state,const Value& pointer,Type array,
+    bool write,SourceSpan span,AccessMode mode) {
+    const auto* cls=program.find(array.class_type);
+    if (!cls || !cls->array_count || !cls->array_element.class_type || cls->array_element.pointer_depth ||
+        cls->array_element.reference_access ||
+        !integer_width(builtin(cls->array_element),program.target_layout.pointer_size))
+        return; // unrelated existing aggregate domains keep their own checks
+    const auto width=size(array),stride=size(cls->array_element);
+    const auto alignment=native_alignment(cls->array_element);
+    const auto count=cls->array_count;
+    const auto bytes=stride && *stride>0 && count<=static_cast<usize>(std::numeric_limits<i64>::max())?
+        multiply_nonnegative(static_cast<i64>(count),*stride):std::optional<i64>{};
+    const auto& address=pointer.address;
+    if (!width || !bytes || *bytes!=*width || native_size(array)!=width || native_size(cls->array_element)!=stride || !alignment ||
+        address.kind!=AddressKind::Region || address.sum_member || address.offset_symbol ||
+        address.scalar_lifetime || address.prefix_origin || !address.offset.exact() || address.offset.low!=0)
+        fail(span,"complete integral array access requires its actual exact layout and designation");
+    const auto& region=state.regions.at(address.region);
+    // Exact aggregate transfer must never hide an independently placed or
+    // ended element. Endpoint checks are sufficient only for this single
+    // homogeneous complete object; interior lifetimes cannot differ.
+    if ((region.kind!=RegionKind::Stack && region.kind!=RegionKind::Global) ||
+        region.alive!=Liveness::Live || region.nullness!=Nullness::NonNull ||
+        !same_object_type(region.object_type,array) || region.storage_ended ||
+        region.discarded_range || region.foreign_consumed || region.declared_bytes ||
+        region.has_objects() || !region.ended_objects.empty() || !region.scalar_lifetimes.empty() ||
+        !region.fields.empty() || !region.object_regions.empty() || region.typed_prefix ||
+        region.retired_typed_prefix || !region.retired_prefixes.empty() ||
+        region.occupant || region.placement_object || region.backing ||
+        !region.alignment || *region.alignment<*alignment ||
+        !region.possible_releases.empty() || !covered(state,region,address,*width))
+        fail(span,"complete integral array access requires live homogeneous full-range storage");
+    // Run the existing actual scalar access gate on the exact first and
+    // final objects. This retains thread access, accessible enclosing
+    // lifetime, read/write permission, alignment and provenance checks.
+    auto endpoint=pointer;
+    endpoint.type=cls->array_element;++endpoint.type.pointer_depth;
+    access(state,endpoint,cls->array_element,write,span,mode);
+    if (count>1) {
+        endpoint.address.offset=Interval::constant(*bytes-*stride);
+        access(state,endpoint,cls->array_element,write,span,mode);
+    }
+}
+
+const Value* Engine::compact_integral_array(const State& state,const Region& region) const {
+    if (!region.initialized_all || region.cells.size()!=1 || !region.symbolic_cells.empty() ||
+        !compact_integral_array_storage(state,region)) return nullptr;
+    const auto marker=region.cells.find(0);
+    if (marker==region.cells.end() || marker->second.type!=region.object_type ||
+        marker->second.value.type!=region.object_type || !marker->second.value.array_initialized ||
+        !marker->second.value.integral_array_run ||
+        !valid_integral_array_run(region.object_type,*marker->second.value.integral_array_run))
+        return nullptr;
+    const auto& value=marker->second.value;
+    if (value.array_elements) {
+        const auto* cls=program.find(region.object_type.class_type);
+        const auto width=size(cls->array_element);
+        if (!width || *width<=0 || value.array_elements->size()>Value::IntegralArrayRun::override_limit) return nullptr;
+        for (const auto& [offset,element]:*value.array_elements)
+            if (offset<0 || offset%*width || offset/ *width>=static_cast<i64>(cls->array_count) ||
+                !same_object_type(element.type,cls->array_element) || element.type.pointer_depth ||
+                element.address.kind!=AddressKind::Unknown || element.function ||
+                element.payload || element.record_elements || element.array_elements || element.integral_array_run)
+                return nullptr;
+    }
+    return &value;
+}
+
 void Engine::thread_access(State& state,Id id,bool write,SourceSpan span,bool lifetime,AccessMode mode) {
     native_retained_storage(state,id,write,lifetime,span,mode);
     if (state.regions.at(id).all_ones_address.value_or(false))
@@ -349,7 +582,15 @@ void Engine::thread_access(State& state,Id id,bool write,SourceSpan span,bool li
     // Every ordinary write/lifetime transfer passes through this gate,
     // including typed-prefix changes and direct destruction/relocation paths.
     // A native borrowed address is not assumed disjoint from that storage.
-    if (write || lifetime) invalidate_native_borrow_aliases(state,id,span);
+    if (write || lifetime) {
+        invalidate_native_borrow_aliases(state,id,span);
+        // Compact exact values are an actual whole-array typed cell. Drop
+        // it centrally on any write/lifetime access as well as ordinary
+        // overlap erasure, including modeled native writes.
+        auto& cells=state.regions.at(id).cells;
+        if (const auto marker=cells.find(0);marker!=cells.end() && marker->second.value.integral_array_run)
+            cells.erase(marker);
+    }
     if (state.independent_library_globals && (write || lifetime) && state.regions.at(id).kind==RegionKind::Global) {
         if (state.regions.at(id).read_only)
             fail(span,"independent library entry cannot change immutable global storage or its lifetime");
@@ -360,6 +601,11 @@ void Engine::thread_access(State& state,Id id,bool write,SourceSpan span,bool li
     while (state.regions.at(root).backing || state.regions.at(root).parent) {
         const auto& region=state.regions.at(root);
         root=region.backing?region.backing:region.parent;
+    }
+    if ((write || lifetime) && root!=id) {
+        auto& cells=state.regions.at(root).cells;
+        if (const auto marker=cells.find(0);marker!=cells.end() && marker->second.value.integral_array_run)
+            cells.erase(marker);
     }
     const auto protected_region=state.protected_by.find(root);
     const auto mutex=state.mutexes.find(root);
@@ -510,10 +756,22 @@ std::string Engine::describe(const State& state, const Value& value) const {
         (interval.high_known ? std::to_string(interval.high) : std::string("?")) + "]";
 }
 
+// Physical pointer slots retain their declared nested access capabilities.
+// A read may safely weaken qualification, but a write must preserve the
+// exact designated pointer type seen by every other alias.
+static bool compatible_scalar_object(Type actual,Type requested,bool write) {
+    if (!same_object_type(actual,requested)) return false;
+    if (!requested.pointer_depth) return true;
+    return write ? actual.mutable_pointers==requested.mutable_pointers :
+        actual.permits_pointer_qualification(requested);
+}
+
 void Engine::access(State& state, const Value& designation, Type type, bool write, SourceSpan span, AccessMode mode) {
     check_scalar_lifetime(state,designation,span);
     const auto pointer=resolve_designation(state,designation,type);
     if (pointer.address.kind==AddressKind::Region) {
+        if (state.regions.at(pointer.address.region).native_module_lease)
+            fail(span,"native module lease is an ownership token, not Cinnabar storage");
         thread_access(state,pointer.address.region,write,span,false,mode);
         if (state.quantified_read_input(pointer.address.region) && (!state.quantified_read_ok || write))
             fail(span,"quantified input read requires unchanged incoming memory");
@@ -554,7 +812,7 @@ void Engine::access(State& state, const Value& designation, Type type, bool writ
             if (write || (builtin(type)!=K::kw_u32 && builtin(type)!=K::kw_i32))
                 fail(span,"tag access requires its actual read-only tag type");
         } else if (*pointer.address.sum_member!=*sum.alternative+1 || !sum.payload ||
-            !same_object_type(sum.payload->type,type))
+            !compatible_scalar_object(sum.payload->type,type,write))
             fail(span,"tagged-union member pointer does not designate the active payload");
         return;
     }
@@ -629,7 +887,9 @@ void Engine::access(State& state, const Value& designation, Type type, bool writ
     const auto width = size(type);
     if (!width || !scalar(type)) fail(span, "memory access has no supported object-lifetime proof");
     if (pointer.address.kind != AddressKind::Region)
-        fail(span, "memory access requires a live region; " + describe(state, pointer) + " has no such proof");
+        fail_input_predicate(state,designation,span,"memory access requires a live region; " + describe(state,pointer) + " has no such proof",
+            "pointer must designate live storage for the accessed object",
+            "Check for nullptr and pass the address of a live object or valid backing storage before this call.");
     auto& region = state.regions.at(pointer.address.region);
     if (region.class_tail) fail(span,"raw memory access cannot bypass a summarized class lifetime range");
     const auto offset = region.terminated_string && pointer.address.offset_symbol
@@ -647,9 +907,13 @@ void Engine::access(State& state, const Value& designation, Type type, bool writ
         state.infer_requirements && pointer.address.offset_symbol && !type.pointer_depth && offset.low_known && offset.low>=0 &&
         (*width==1 || typed_prefix_index(state,pointer.address,*width).has_value());
     if ((!offset.bounded() || offset.low < 0 || !end) && !infer_symbolic && !loop_bound && !terminated_bound && !covered(state,region,pointer.address,*width))
-        fail(span, "memory access range is not proven to be in bounds");
+        fail_input_predicate(state,designation,span,"memory access range is not proven to be in bounds",
+            "the accessed range must lie within the live storage extent",
+            "Prove the accessed byte range lies inside the supplied allocation before calling.");
     if (region.alive == Liveness::Dead || region.discarded_range) {
-        try { fail(span, "memory access uses an invalidated lifetime: " + describe_region(state, pointer.address.region)); }
+        try { fail_input_predicate(state,designation,span,"memory access uses an invalidated lifetime: " + describe_region(state,pointer.address.region),
+                "the accessed object lifetime must still be live",
+                "Pass a live object address; do not release or destroy the object before calling."); }
         catch (Failure& failure) {
             if (region.invalidating_call.file) failure.error.add_label(region.invalidating_call,"lifetime invalidated by this call");
             else if (region.explicit_end_origin.file) failure.error.add_label(region.explicit_end_origin,"lifetime ended by this operation");
@@ -657,11 +921,13 @@ void Engine::access(State& state, const Value& designation, Type type, bool writ
         }
     }
     if (region.nullness == Nullness::Null && region.kind == RegionKind::Parameter)
-        fail(span, "memory access on a path proven to contain a null pointer with no live region");
+        fail_input_predicate(state,designation,span,"memory access on a path proven to contain a null pointer with no live region",
+            "pointer != nullptr and points to a live object",
+            "Check for nullptr before the call and pass a live object address.");
     if (region.typed_prefix) {
         const auto stride=size(region.typed_prefix->type);
         if (region.alive!=Liveness::Live || region.nullness!=Nullness::NonNull ||
-            !stride || !same_object_type(region.typed_prefix->type,type) ||
+            !stride || !compatible_scalar_object(region.typed_prefix->type,type,write) ||
             !typed_prefix_covers(state,region,pointer.address,*width) ||
             (*stride>1 && !typed_prefix_index(state,pointer.address,*stride)))
             fail(span,"access requires a live element of the proved typed prefix");
@@ -676,6 +942,9 @@ void Engine::access(State& state, const Value& designation, Type type, bool writ
     }
     if (region.retired_typed_prefix) fail(span,"memory access uses an invalidated lifetime of a retired scalar prefix");
     if (region.kind == RegionKind::Parameter && !region.declared_bytes) {
+        if (type.pointer_depth && region.object_type.class_type &&
+            !compatible_scalar_object(region.object_type,type,write))
+            fail(span,"pointer slot access changes its declared nested mutability");
         // Independent input-lifetime inference never resurrects a retired
         // slot or assumes access to a potentially overlapping old object.
         for (const auto& [start,retired]:region.ended_objects) {
@@ -726,7 +995,7 @@ void Engine::access(State& state, const Value& designation, Type type, bool writ
     }
     if (region.alive != Liveness::Live) fail(span, "region lifetime is not proven");
     if (region.borrowed_value) {
-        if (write || !offset.exact() || pointer.address.offset_symbol || offset.low!=0 || !same_object_type(region.object_type,type))
+        if (write || !offset.exact() || pointer.address.offset_symbol || offset.low!=0 || !compatible_scalar_object(region.object_type,type,write))
             fail(span,"borrowed native value requires a read of its exact live scalar type");
         return;
     }
@@ -737,9 +1006,11 @@ void Engine::access(State& state, const Value& designation, Type type, bool writ
             fail(span,"access requires readable initialized bytes through the borrowed string terminator");
         return;
     }
-    if (!covered(state,region,pointer.address,*width)) fail(span, end ? "access ends at byte " + std::to_string(*end) +
+    if (!covered(state,region,pointer.address,*width)) fail_input_predicate(state,designation,span,end ? "access ends at byte " + std::to_string(*end) +
         " but only " + std::to_string(state.extent(region).low) + " bytes are proven available" :
-        "symbolic access is not proven within the declared lifetime range");
+        "symbolic access is not proven within the declared lifetime range",
+        "the full accessed byte range must fit the supplied live storage",
+        "Pass storage large enough for the accessed object or check the range before calling.");
     if (write && region.read_only) fail(span, "write requires writable storage");
     if (write && !region.object_regions.empty()) for (const auto& [start,object]:region.object_regions) {
         const auto finish=add(start,size(state.regions.at(object).object_type).value_or(0));
@@ -747,8 +1018,11 @@ void Engine::access(State& state, const Value& designation, Type type, bool writ
             fail(span,"write through byte backing overlaps a live class representation");
     }
     if (!write && !region.readable) fail(span, "read requires readable storage");
+    if (type.pointer_depth && offset.exact() && !pointer.address.offset_symbol && region.objects.contains(offset.low) &&
+        !compatible_scalar_object(region.objects.at(offset.low),type,write))
+        fail(span,"pointer slot access changes its declared nested mutability");
     const auto placed = offset.exact() && !pointer.address.offset_symbol && region.objects.contains(offset.low) &&
-        same_object_type(region.objects.at(offset.low), type);
+        compatible_scalar_object(region.objects.at(offset.low), type,write);
     if (byte_type(type) && !region.declared_bytes)
         for (const auto& [start,ended]:region.ended_objects) {
             const auto finish=add(start,size(ended).value_or(0));
@@ -768,7 +1042,8 @@ void Engine::access(State& state, const Value& designation, Type type, bool writ
         auto object = region.object_type;
         const auto* cls = program.find(object.class_type);
         if (!object.pointer_depth && cls && cls->array_element.class_type) object = cls->array_element;
-        if (!same_object_type(object, type)) fail(span, "memory access lacks a live object of the requested type");
+        if (!same_object_type(object,type)) fail(span, "memory access lacks a live object of the requested type");
+        if (!compatible_scalar_object(object,type,write)) fail(span,"pointer slot access changes its declared nested mutability");
         if (*width > 1 && !(offset.exact()?offset.low%*width==0:
             typed_prefix_index(state,pointer.address,*width).has_value()))
             fail(span, "memory access alignment is not proven");
@@ -776,6 +1051,21 @@ void Engine::access(State& state, const Value& designation, Type type, bool writ
 }
 
 Value Engine::load(State& state, const Value& pointer, Type type, SourceSpan span, AccessMode mode) {
+    if (receiver_trace) {
+        const auto& address=pointer.address;
+        const auto& trace=*receiver_trace;
+        const auto found=address.kind==AddressKind::Region?state.regions.find(address.region):state.regions.end();
+        if (found==state.regions.end() || address.sum_member ||
+            (mode!=AccessMode::Ordinary && mode!=AccessMode::Binding))
+            fail(span,"receiver induction has an untracked or nonordinary read designation");
+        const auto& region=found->second;
+        const bool local=address.region>=trace.first_new_id && region.kind==RegionKind::Stack &&
+            !region.parent && !region.backing && !region.placement_object;
+        if (!local && address.region!=trace.length && address.region!=trace.capacity &&
+            address.region!=trace.data && address.region!=trace.backing)
+            fail(span,"receiver induction has an unrelated observable read");
+    }
+
     if (pointer.address.kind==AddressKind::Region) thread_access(state,pointer.address.region,false,span,false,mode);
     if (pointer.address.sum_member) {
         access(state,pointer,type,false,span,mode);
@@ -786,7 +1076,9 @@ Value Engine::load(State& state, const Value& pointer, Type type, SourceSpan spa
         }
         auto child=resolve_designation(state,pointer,type);
         if (!child.address.sum_member) return load(state,child,type,span);
-        return *sum.payload;
+        auto value=*sum.payload;
+        if (type.pointer_depth) value.type=type;
+        return value;
     }
     const auto* cls=program.find(type.class_type);
     if (!type.pointer_depth && !type.reference_access && cls && cls->result_type) {
@@ -841,6 +1133,8 @@ Value Engine::load(State& state, const Value& pointer, Type type, SourceSpan spa
         if ((storage.kind!=RegionKind::Stack && storage.kind!=RegionKind::Global &&
                 !(storage.kind==RegionKind::Literal && storage.read_only)) || storage.alive!=Liveness::Live ||
             !same_object_type(storage.object_type,type)) fail(span,"array value has no live object");
+        if (storage.kind==RegionKind::Stack || storage.kind==RegionKind::Global)
+            check_complete_integral_array_access(state,pointer,type,false,span,mode);
         if (!storage.initialized_all) {
             if (cls->array_count>4096) fail(span,"array initialization coverage exceeds proof budget");
             const auto width=*size(cls->array_element);
@@ -851,13 +1145,48 @@ Value Engine::load(State& state, const Value& pointer, Type type, SourceSpan spa
             }
         }
         Value value;value.type=type;value.array_initialized=true;
-        value.array_elements=std::make_shared<std::map<i64,Value>>();
-        for (const auto& [offset,cell]:storage.cells)
-            value.array_elements->emplace(offset,cell.value);
+        if (const auto* compact=compact_integral_array(state,storage)) {
+            value.integral_array_run=compact->integral_array_run;
+            value.array_elements=compact->array_elements; // immutable until copy-on-write update
+        } else {
+            value.array_elements=std::make_shared<std::map<i64,Value>>();
+            for (const auto& [offset,cell]:storage.cells)
+                if (same_object_type(cell.type,cls->array_element) && !cell.value.integral_array_run)
+                    value.array_elements->emplace(offset,cell.value);
+        }
         return state.remember(value);
     }
     access(state, pointer, type, false, span,mode);
     auto& region = state.regions.at(pointer.address.region);
+    if (region.native_entry_argv_count) {
+        if (!region.typed_prefix || region.native_entry_argv_invalidated || region.native_exposed || region.native_global_publication_blocked ||
+            !same_object_type(region.typed_prefix->type,type) || type.pointer_depth!=1 || type.reference_access || type.mutable_pointee() ||
+            builtin(Type{type.class_type})!=K::kw_char)
+            fail(span,"native executable argument vector no longer has its exact borrowed readonly pointer representation");
+        const auto stride=size(type);
+        const auto index=stride?typed_prefix_index(state,pointer.address,*stride):std::optional<AffineBound>{};
+        const auto argc=affine_symbol(state,region.native_entry_argv_count);
+        if (!index || !argc || !affine_order(state,{},*index) || !affine_order(state,*index,*argc))
+            fail(span,"native executable argument index is not proved within argc and its null sentinel");
+        Value value;value.type=type;
+        if (affine_order(state,*argc,*index) && affine_order(state,*index,*argc)) {
+            value.address.kind=AddressKind::Null;return state.remember(std::move(value));
+        }
+        const auto following=affine_add(*index,AffineBound{{},1});
+        if (!following || !affine_order(state,*following,*argc))
+            return state.remember(std::move(value)); // nullable pointer; do not invent string backing
+        const auto id=state.fresh();Region text;text.kind=RegionKind::External;text.nullness=Nullness::NonNull;
+        text.requires_explicit_backing=true;text.native_entry_string_source=pointer.address.region;
+        state.regions.emplace(id,std::move(text));value.address={AddressKind::Region,id,{0,0}};
+        value=state.remember(std::move(value));
+        // The CRT supplies a nonnull NUL-terminated character sequence for
+        // every index strictly below argc, valid through this program.
+        // Use the ordinary checked borrowed string representation, not a
+        // fabricated constant length or allocation ownership.
+        observe_cstring(state,value,{value},span);
+        state.borrowed_native_regions.erase(id); // runtime startup lifetime, not a transient API borrow
+        return value;
+    }
     if (region.terminated_string) {
         const auto length=state.interval(state.symbols.at(region.terminated_string->length));
         Value value;value.type=type;value.range=numeric_type_range(type);
@@ -905,18 +1234,95 @@ Value Engine::load(State& state, const Value& pointer, Type type, SourceSpan spa
     if (pointer.address.offset_symbol) {
         if (auto at=region.symbolic_cells.find(pointer.address.offset_symbol);
             at!=region.symbolic_cells.end() && same_object_type(at->second.type,type)) {
+            if (type.pointer_depth && (!compatible_scalar_object(at->second.type,type,false) ||
+                !compatible_scalar_object(at->second.value.type,type,false)))
+                fail(span,"pointer load would grant unestablished nested mutability");
             auto value=at->second.value; value.type=type; return value;
         }
         if (!initialized && (region.kind!=RegionKind::Parameter || region.declared_bytes || region.typed_prefix || region.initialization_forgotten))
             fail(span,"load requires initialization of this symbolic object or byte");
     }
+    // A checked bounded integral array index selects one of the actual
+    // initialized element values. Join their numeric intervals; never
+    // assign the identity of any arbitrarily chosen element to the load.
+    // Missing/stale representation falls back to the ordinary full-type
+    // range. Both explicit cells and compact runs use current values only.
+    if (initialized && pointer.address.offset_symbol && !pointer.address.scalar_lifetime &&
+        !pointer.address.prefix_origin && !type.pointer_depth && !type.reference_access &&
+        integer_width(builtin(type),program.target_layout.pointer_size) &&
+        compact_integral_array_storage(state,region)) {
+        const auto* cls=program.find(region.object_type.class_type);
+        const auto width=size(type);
+        if (cls && same_object_type(cls->array_element,type) && width && *width>0 &&
+            cls->array_count<=4096 && typed_prefix_index(state,pointer.address,*width)) {
+            const auto* compact=compact_integral_array(state,region);
+            auto offsets=pointer.address.offset;
+            if (const auto actual=state.symbols.find(pointer.address.offset_symbol);actual!=state.symbols.end()) {
+                const auto refined=state.interval(actual->second);
+                if (refined.low_known && (!offsets.low_known || refined.low>offsets.low)) {
+                    offsets.low_known=true;offsets.low=refined.low;
+                }
+                if (refined.high_known && (!offsets.high_known || refined.high<offsets.high)) {
+                    offsets.high_known=true;offsets.high=refined.high;
+                }
+            }
+            std::optional<Interval> joined;
+            bool complete=true;
+            for (usize index=0;index<cls->array_count;++index) {
+                const auto offset=multiply_nonnegative(static_cast<i64>(index),*width);
+                if (!offset) {complete=false;break;}
+                if ((offsets.low_known && *offset<offsets.low) || (offsets.high_known && *offset>offsets.high)) continue;
+                budget(span);
+                std::optional<Interval> element;
+                if (compact) {
+                    if (compact->array_elements) {
+                        if (const auto at=compact->array_elements->find(*offset);at!=compact->array_elements->end())
+                            element=state.interval(at->second);
+                    }
+                    if (!element) if (const auto number=integral_array_run_value(region.object_type,*compact->integral_array_run,static_cast<i64>(index)))
+                        element=Interval::constant(*number);
+                } else if (const auto at=region.cells.find(*offset);at!=region.cells.end() &&
+                    same_object_type(at->second.type,type) && same_object_type(at->second.value.type,type) && !at->second.value.integral_array_run)
+                    element=state.interval(at->second.value);
+                if (!element || !element->bounded() || element->low>element->high) {complete=false;break;}
+                if (!joined) joined=*element;
+                else {joined->low=std::min(joined->low,element->low);joined->high=std::max(joined->high,element->high);}
+            }
+            if (complete && joined) {
+                Value value;value.type=type;value.range=*joined;
+                return state.remember(std::move(value));
+            }
+        }
+    }
     if (pointer.address.offset.exact() && !pointer.address.offset_symbol) {
         auto at = region.cells.find(pointer.address.offset.low);
         if (at != region.cells.end() && same_object_type(at->second.type, type)) {
+            if (type.pointer_depth && (!compatible_scalar_object(at->second.type,type,false) ||
+                !compatible_scalar_object(at->second.value.type,type,false)))
+                fail(span,"pointer load would grant unestablished nested mutability");
             auto value = at->second.value;
             value.type = type;
             return value;
         }
+    }
+    // An ordinary scalar load can recover an exact value from the
+    // compact complete array only through its actual checked aligned slot.
+    if (pointer.address.offset.exact() && !pointer.address.offset_symbol && !type.pointer_depth &&
+        !type.reference_access && !pointer.address.scalar_lifetime && !pointer.address.prefix_origin) {
+        const auto* cls=program.find(region.object_type.class_type);
+        const auto width=size(type);
+        if (cls && same_object_type(cls->array_element,type) && width && *width>0 &&
+            pointer.address.offset.low>=0 && pointer.address.offset.low%*width==0)
+            if (const auto* compact=compact_integral_array(state,region)) {
+                if (compact->array_elements)
+                    if (const auto found=compact->array_elements->find(pointer.address.offset.low);
+                        found!=compact->array_elements->end()) return found->second;
+                if (const auto number=integral_array_run_value(region.object_type,*compact->integral_array_run,
+                    pointer.address.offset.low/ *width)) {
+                    Value value;value.type=type;value.range=Interval::constant(*number);
+                    return state.remember(std::move(value));
+                }
+            }
     }
     // A typed write initializes its object representation. A byte view may
     // read that representation without learning an invented numeric value.
@@ -940,7 +1346,9 @@ Value Engine::load(State& state, const Value& pointer, Type type, SourceSpan spa
         // writing one element initialized the whole allocation.
         if (!offsets.bounded() || !byte_type(type) ||
             offsets.high-offsets.low > 4096)
-            fail(span, "load requires initialized bytes; storage exists but the object or byte has not been initialized");
+            fail_input_predicate(state,pointer,span,"load requires initialized bytes; storage exists but the object or byte has not been initialized",
+                "the accessed object bytes must be initialized",
+                "Initialize the required live object before passing its address.");
         Interval contents;
         bool first=true;
         for (auto offset=offsets.low;;++offset) {
@@ -990,7 +1398,67 @@ Value Engine::load(State& state, const Value& pointer, Type type, SourceSpan spa
     return state.remember(value);
 }
 
+bool Engine::internal_source_global(const State& state,Id id) const {
+    if (!id || !executable_target || !state.running_program || state.independent_library_globals) return false;
+    const auto at=state.regions.find(id);
+    if (at==state.regions.end() || at->second.kind!=RegionKind::Global ||
+        at->second.alive!=Liveness::Live || at->second.parent || at->second.backing ||
+        at->second.owner_frame || at->second.storage_ended) return false;
+    std::optional<usize> slot;
+    for (const auto& [index,region]:state.global_slots) if (region==id) {
+        if (slot) return false;
+        slot=index;
+    }
+    if (!slot || *slot>=program.named_storage.size() || *slot>=program.globals.size() ||
+        program.thread_local_slots.contains(*slot)) return false;
+    const auto& named=program.named_storage[*slot];
+    return !named.external && !named.dynamic_import && named.native_symbol.empty() &&
+        (named.import_library.empty() || program.materialized_source_global_slots.contains(*slot));
+}
+
 void Engine::store(State& state, const Value& pointer, const Value& value, Type type, SourceSpan span, AccessMode mode) {
+    // Capture a pure value snapshot only for a precisely designated
+    // scalar assignment. Central write invalidation still removes the
+    // existing compact fact before the ordinary checked operation; only
+    // a successful actual single-slot write may install an updated one.
+    std::optional<Value> compact_before;
+    if (mode==AccessMode::Ordinary && pointer.address.kind==AddressKind::Region &&
+        pointer.address.offset.exact() && !pointer.address.offset_symbol && !pointer.address.sum_member &&
+        !pointer.address.scalar_lifetime && !pointer.address.prefix_origin && !type.pointer_depth &&
+        !type.reference_access && state.regions.contains(pointer.address.region)) {
+        const auto& storage=state.regions.at(pointer.address.region);
+        if (const auto* compact=compact_integral_array(state,storage)) {
+            const auto* cls=program.find(storage.object_type.class_type);
+            const auto width=size(type);
+            const auto offset=pointer.address.offset.low;
+            if (same_object_type(cls->array_element,type) && width && *width>0 && offset>=0 &&
+                offset%*width==0 && offset/ *width<static_cast<i64>(cls->array_count))
+                compact_before=*compact;
+        }
+    }
+    if (receiver_trace) {
+        const auto& address=pointer.address;
+        auto& trace=*receiver_trace;
+        const auto found=address.kind==AddressKind::Region?state.regions.find(address.region):state.regions.end();
+        if (found==state.regions.end() || address.sum_member || mode!=AccessMode::Ordinary)
+            fail(span,"receiver induction has an untracked or nonordinary write");
+        const auto& region=found->second;
+        const bool local=address.region>=trace.first_new_id && region.kind==RegionKind::Stack &&
+            !region.parent && !region.backing && !region.placement_object && !region.native_exposed;
+        if (!local) {
+            if (address.region==trace.length && !address.offset_symbol &&
+                address.offset.exact() && address.offset.low==0 && same_object_type(type,region.object_type)) {
+                if (++trace.length_writes!=1) fail(span,"receiver induction changes its length more than once");
+            } else if (address.region==trace.backing && !type.pointer_depth && builtin(type)==K::kw_u08 &&
+                region.declared_bytes) {
+                const auto actual=affine_interval(state,address.offset,address.offset_symbol);
+                const auto rank=affine_symbol(state,trace.rank);
+                if (!actual || !rank || !affine_equal(state,*actual,*rank) || ++trace.byte_writes!=1)
+                    fail(span,"receiver induction requires exactly one actual byte initialization at its current length");
+            } else fail(span,"receiver induction has an unrelated observable write");
+        }
+    }
+
     if (pointer.address.kind==AddressKind::Region) {
         thread_access(state,pointer.address.region,true,span,false,mode);
         if (!state.mutexes.empty()) {
@@ -1035,7 +1503,7 @@ void Engine::store(State& state, const Value& pointer, const Value& value, Type 
                 if (aliases(aliases,value)) fail(span,"cannot publish an externally reachable alias to an outstanding child's exclusive heap context");
             }
         }
-        if (native_borrows_available && (value.address.kind==AddressKind::Region || value.payload || value.record_elements || value.array_elements)) {
+        if (value.address.kind==AddressKind::Region || value.payload || value.record_elements || value.array_elements) {
             auto root=pointer.address.region;
             while (state.regions.at(root).parent || state.regions.at(root).backing) {
                 const auto& r=state.regions.at(root);root=r.parent?r.parent:r.backing;
@@ -1043,8 +1511,20 @@ void Engine::store(State& state, const Value& pointer, const Value& value, Type 
             const auto& r=state.regions.at(root);
             // Storing a stack address in native-reachable memory exposes
             // that stack object for subsequent native observations.
-            if (r.native_exposed || r.kind==RegionKind::Global || r.kind==RegionKind::Resource || r.kind==RegionKind::External)
-                expose_native_arguments(state,{value});
+            if (r.native_exposed || r.native_global_publication_blocked || (native_borrows_available &&
+                (r.kind==RegionKind::Global || r.kind==RegionKind::Resource || r.kind==RegionKind::External)) ||
+                (!native_borrows_available && (r.kind==RegionKind::External ||
+                    (r.kind==RegionKind::Global && !internal_source_global(state,root))))) {
+                // Publication into an actual internal source-global slot is
+                // still conservative native reachability. Unlike passing an
+                // argument to native code, it has no actual foreign observer.
+                // A previously observed root may retain aliases: never
+                // classify subsequent publication through that root as pure.
+                const bool publication=internal_source_global(state,root) &&
+                    !state.native_unknown_global_observer && !r.native_global_publication_blocked &&
+                    (!r.native_exposed || r.native_global_publication==root);
+                expose_native_arguments(state,{value},publication?root:0);
+            }
         }
     }
     if (pointer.address.sum_member) {
@@ -1066,7 +1546,7 @@ void Engine::store(State& state, const Value& pointer, const Value& value, Type 
             return;
         }
         access(state,pointer,type,true,span,mode);
-        if (!same_object_type(value.type,type)) fail(span,"store requires the active tagged-union payload type");
+        if (!compatible_scalar_object(value.type,type,false)) fail(span,"store requires the active tagged-union payload type");
         auto child=resolve_designation(state,pointer,type);
         if (!child.address.sum_member) { store(state,child,value,type,span);return; }
         auto& sum=state.regions.at(pointer.address.region).cells.at(0).value;
@@ -1157,16 +1637,56 @@ void Engine::store(State& state, const Value& pointer, const Value& value, Type 
             state.effects.push_back("initialize "+describe_region(state,pointer.address.region));
         } else if ((region.kind!=RegionKind::Stack && region.kind!=RegionKind::Global) || region.alive!=Liveness::Live)
             fail(span,"array initialization requires live local or global storage");
+        else check_complete_integral_array_access(state,pointer,type,true,span,mode);
         region.initialized_all = true;
-        region.cells.clear();
-        if (value.array_elements)
+        region.cells.clear();region.symbolic_cells.clear();
+        bool installed_compact=false;
+        // A compact snapshot is independent as a value, but an escaped
+        // destination may be modified by a later native observer without
+        // receiving a new pointer argument. Do not recover exact run cells
+        // or overrides by falling back to the ordinary representation.
+        const bool blocked_compact_copy=value.integral_array_run &&
+            (region.compact_array_blocked || state.compact_array_unknown_observer ||
+             region.native_exposed || region.native_global_publication_blocked);
+        if (blocked_compact_copy) return; // initialized coverage established above
+        if (value.integral_array_run && value.array_initialized &&
+            valid_integral_array_run(type,*value.integral_array_run)) {
+            if (compact_integral_array_storage(state,region)) {
+                Value snapshot;snapshot.type=type;snapshot.array_initialized=true;
+                snapshot.integral_array_run=value.integral_array_run;
+                snapshot.array_elements=value.array_elements;
+                region.cells.emplace(0,Cell{type,state.remember(std::move(snapshot))});
+                installed_compact=compact_integral_array(state,region)!=nullptr;
+                if (!installed_compact) region.cells.clear();
+            }
+            if (!installed_compact && value.integral_array_run->count<=4096) {
+                // Older nonlocal/semantic array storage retains its exact
+                // bounded scalar-cell representation. Larger complete
+                // arrays still retain initialization, not invented values.
+                const auto& run=*value.integral_array_run;
+                const auto width=size(cls->array_element);
+                if (width && *width>0) for (i64 t=0;t<run.count;++t) {
+                    budget(span);
+                    const auto delta=multiply_nonnegative(t,run.index_step);
+                    const auto index=delta?add(run.first_index,-*delta):std::optional<i64>{};
+                    const auto position=index?multiply_nonnegative(*index,*width):std::optional<i64>{};
+                    const auto number=index?integral_array_run_value(type,run,*index):std::optional<i64>{};
+                    if (!position || !number) fail(span,"compact array snapshot exceeds its proved scalar layout");
+                    Value element;element.type=cls->array_element;element.range=Interval::constant(*number);
+                    region.cells.emplace(*position,Cell{element.type,state.remember(std::move(element))});
+                }
+            }
+        }
+        if (!installed_compact && value.array_elements)
             for (const auto& [offset,element]:*value.array_elements)
-                region.cells.emplace(offset,Cell{cls->array_element,element});
+                region.cells.insert_or_assign(offset,Cell{cls->array_element,element});
         // Pointer elements of zero-initialized arrays are null, but a load
         // of untracked bytes never manufactures provenance.
         return;
     }
     access(state, pointer, type, true, span,mode);
+    if (type.pointer_depth && !compatible_scalar_object(value.type,type,false))
+        fail(span,"pointer store value lacks the declared nested mutability");
     auto& region = state.regions.at(pointer.address.region);
     // Symbolic parameters may alias. An unknown write invalidates knowledge
     // of all other parameter cells, even when the names differ.
@@ -1190,6 +1710,47 @@ void Engine::store(State& state, const Value& pointer, const Value& value, Type 
         region.symbolic_cells.insert_or_assign(pointer.address.offset_symbol, Cell{type,value});
     else if (pointer.address.offset.exact())
         region.cells.insert_or_assign(pointer.address.offset.low, Cell{type, value});
+    if (compact_before && region.initialized_all && compact_integral_array_storage(state,region) &&
+        region.cells.size()==1 && region.symbolic_cells.empty()) {
+        const auto offset=pointer.address.offset.low;
+        const auto updated=region.cells.find(offset);
+        if (updated!=region.cells.end() && same_object_type(updated->second.type,type) &&
+            !updated->second.value.payload && !updated->second.value.record_elements &&
+            !updated->second.value.array_elements && !updated->second.value.integral_array_run) {
+            Value snapshot=*compact_before;snapshot.symbol=0;
+            snapshot.array_elements=snapshot.array_elements?
+                std::make_shared<std::map<i64,Value>>(*snapshot.array_elements):
+                std::make_shared<std::map<i64,Value>>();
+            const auto new_cell=updated->second;
+            snapshot.array_elements->insert_or_assign(offset,new_cell.value);
+            if (snapshot.array_elements->size()<=Value::IntegralArrayRun::override_limit) {
+                region.cells.clear();
+                region.cells.emplace(0,Cell{snapshot.type,state.remember(std::move(snapshot))});
+                if (!compact_integral_array(state,region)) {
+                    region.cells.clear();region.cells.emplace(offset,new_cell);
+                }
+            } else {
+                // Precision-only fallback after many distinct checked
+                // writes: keep the actual overrides. For a bounded old
+                // run, retain every remaining exact value once; for a
+                // larger run keep initialized coverage, not guessed data.
+                const auto& run=*snapshot.integral_array_run;
+                const auto width=size(type);
+                for (const auto& [position,element]:*snapshot.array_elements)
+                    region.cells.insert_or_assign(position,Cell{type,element});
+                if (width && *width>0 && run.count<=4096) for (i64 t=0;t<run.count;++t) {
+                    const auto delta=multiply_nonnegative(t,run.index_step);
+                    const auto index=delta?add(run.first_index,-*delta):std::optional<i64>{};
+                    const auto position=index?multiply_nonnegative(*index,*width):std::optional<i64>{};
+                    if (!position || region.cells.contains(*position)) continue;
+                    const auto number=integral_array_run_value(snapshot.type,run,*index);
+                    if (!number) continue;
+                    budget(span);Value element;element.type=type;element.range=Interval::constant(*number);
+                    region.cells.emplace(*position,Cell{type,state.remember(std::move(element))});
+                }
+            }
+        }
+    }
     if (region.kind == RegionKind::Parameter)
         state.effects.push_back("write " + describe_region(state, pointer.address.region));
 }

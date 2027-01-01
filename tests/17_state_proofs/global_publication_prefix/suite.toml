@@ -1,0 +1,49 @@
+# Exact finite synchronous observations are not semantic errors. Symbolic summary-admission evidence is separately checked by global_publication_prefix_proofs.py.
+
+[source_global_publication_only]
+source = "source_global_publication_only.cb"
+basis = "implementation"
+state-proofs = true
+check = true
+
+[native_observed_then_republished]
+source = "native_observed_then_republished.cb"
+basis = "implementation"
+state-proofs = true
+check = true
+
+[integer_smuggling_before_publication]
+source = "integer_smuggling_before_publication.cb"
+basis = "implementation"
+state-proofs = true
+check = true
+
+[integer_smuggling_after_publication]
+source = "integer_smuggling_after_publication.cb"
+basis = "implementation"
+state-proofs = true
+check = true
+
+[signed_integer_smuggling_before_publication]
+source = "signed_integer_smuggling_before_publication.cb"
+basis = "implementation"
+state-proofs = true
+check = true
+
+[ptrdiff_smuggling_after_publication]
+source = "ptrdiff_smuggling_after_publication.cb"
+basis = "implementation"
+state-proofs = true
+check = true
+
+[late_retired_native_alias_rejected]
+source = "late_retired_native_alias_rejected.cb"
+basis = "implementation"
+state-proofs = true
+reject = { code = "CAT1010", message = "invalidated lifetime", line = 19, excludes = ["loop did not converge"] }
+
+[late_native_write_invalidates_fill]
+source = "late_native_write_invalidates_fill.cb"
+basis = "implementation"
+state-proofs = true
+reject = { code = "CAT1010", message = "null has no such proof", line = 17, excludes = ["loop did not converge"] }

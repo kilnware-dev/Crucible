@@ -1,0 +1,12 @@
+class Pair { public: i32 left; i32 right; fn Pair(i32 l,i32 r): this.left=l,this.right=r {} }
+class Outer { public: Pair pair; fn Outer(): this.pair=Pair(10,20) {} }
+fn main(i32 argc,char** argv)->i32 {
+    mut Outer outer;
+    mut Pair* parent=&outer.pair;
+    mut i32* old=&outer.pair.left;
+    discard $outer.pair;
+    new Pair(30,40) @ (parent);
+    discard $outer.pair.left;
+    new i32(77) @ (old);
+    return outer.pair.left;
+}

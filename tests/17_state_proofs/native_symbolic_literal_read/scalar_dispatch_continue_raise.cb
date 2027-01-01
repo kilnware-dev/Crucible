@@ -1,0 +1,26 @@
+class failed {}
+fn choose(i32 n) -> i32 | bool {
+    if (n==1) { return false; }
+    return n;
+}
+fn iterate() -> i32 ! failed {
+    i32 n=0;
+    i32 total=0;
+    while (n<4) {
+        n+=1;
+        i32 value=choose(n) ?? {
+            case i32 count:
+                if (count==4) { raise failed(); }
+                yield count;
+            case bool retry: continue;
+        };
+        total+=value;
+    }
+    return total;
+}
+fn main(i32 argc,char** argv)->i32 {
+    i32 value=iterate() ?? {
+        case failed: return 0;
+    };
+    return value;
+}

@@ -24,16 +24,18 @@ inline core::Result<void> archive_objects(const std::filesystem::path& output,
     };
     const auto archiving = std::chrono::steady_clock::now();
 #if defined(CRUCIBLE_ARCHIVER)
-    std::string archiver{CRUCIBLE_ARCHIVER};
+    constexpr llvm::StringLiteral configured_archiver{CRUCIBLE_ARCHIVER};
 #else
+    constexpr llvm::StringLiteral configured_archiver{""};
+#endif
 #ifdef _WIN32
-    auto tool = llvm::sys::findProgramByName("llvm-lib");
+    const auto tool = resolve_native_tool({"llvm-lib"}, configured_archiver);
+    if (!tool) return fail("native archive tool not found; supply llvm-lib.exe beside crucible or on PATH");
 #else
-    auto tool = llvm::sys::findProgramByName("llvm-ar");
+    const auto tool = resolve_native_tool({"llvm-ar", "ar"}, configured_archiver);
+    if (!tool) return fail("native archive tool not found; supply llvm-ar or ar beside crucible or on PATH");
 #endif
-    if (!tool) { return fail("LLVM archive tool not found"); }
-    std::string archiver = *tool;
-#endif
+    const auto& archiver = *tool;
     auto temporary = output; temporary += ".new";
     std::error_code cleanup; std::filesystem::remove(temporary, cleanup);
 #ifdef _WIN32

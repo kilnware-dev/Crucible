@@ -102,10 +102,6 @@ bool llvm_lowerer::is_floating(frontend::Token::Kind type) const noexcept {
     return type == frontend::Token::Kind::kw_f32 || type == frontend::Token::Kind::kw_f64;
 }
 
-std::string llvm_lowerer::decode_string_literal(std::string_view spelling) const {
-    return frontend::decode_wide_string_bytes(spelling);
-}
-
 core::Result<intermediate::ObjectLayouts> llvm_lowerer::object_layouts() {
     if (auto declared=declare_classes();!declared) return std::unexpected(declared.error());
     if (auto lowered=lower_classes();!lowered) return std::unexpected(lowered.error());
@@ -218,6 +214,8 @@ llvm::CallingConv::ID calling_convention(const llvm::Module& module, std::string
 std::string llvm_lowerer::function_name(const intermediate::Function& function) const {
     const std::string source_name{identifiers.find(function.name)};
     if (!function.native_symbol.empty())return function.native_symbol;
+    if (function.source_private_abi_callback && !function.external)
+        return intermediate::private_provider_abi_symbol(program,identifiers,function);
     if (function.external || function.native_extern || !function.function_abi.empty()) {
         const usize separator = source_name.rfind("::");
         return separator == std::string::npos ? source_name : source_name.substr(separator + 2);
@@ -340,7 +338,7 @@ core::Result<void> llvm_lowerer::declare_functions() {
             continue;
         }
         auto linkage = function.inline_imported ? llvm::GlobalValue::AvailableExternallyLinkage :
-            (function.program_lifetime_helper || function.anonymous_lambda ||
+            (function.program_lifetime_helper || function.anonymous_lambda || (!function.external && function.source_replayed_caller_requirements) ||
                 intermediate::is_private_provider_abi_definition(program, identifiers, function)) ? llvm::GlobalValue::InternalLinkage : (!program.library_name.empty() && !function.external && function.native_symbol.empty() && function.function_abi.empty())
             ? llvm::GlobalValue::InternalLinkage:llvm::GlobalValue::ExternalLinkage;
         const auto symbol = function_name(function);

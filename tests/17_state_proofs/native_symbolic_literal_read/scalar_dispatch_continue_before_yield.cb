@@ -1,0 +1,19 @@
+fn choose(i32 n) -> bool | i32 {
+    if (n==1) { return false; }
+    return n;
+}
+fn main(i32 argc,char** argv)->i32 {
+    i32 n=0;
+    i32 total=0;
+    while (n<4) {
+        n+=1;
+        i32 value=choose(n) ?? {
+            case bool retry: continue;
+            case i32 count:
+                if (count==4) { return 0; }
+                yield count;
+        };
+        total+=value;
+    }
+    return total;
+}

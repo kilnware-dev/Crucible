@@ -197,8 +197,7 @@ std::optional<usize> ast_lowerer::argument_conversion_rank(Type source, Type tar
         }
         const auto* closure = find_lambda(source);
         const auto* pointer = program.find(target.class_type);
-        if (!closure || !closure->captures.empty() || !pointer || !pointer->function_signature ||
-            !pointer->function_abi.empty() || target.pointer_depth != 1 || pointer->signature_types.empty())
+        if (!closure || !closure->captures.empty() || !supported_lambda_pointer(target))
             return std::nullopt;
         const auto signature = pointer->signature_types;
         const auto params = std::span<const Type>(signature).subspan(1);
@@ -695,6 +694,8 @@ core::Result<std::vector<CandidateMatch>> ast_lowerer::visible_candidates(
             rhs->kind == S::Kind::TemplateParameter && lhs->name == ap.front().name &&
             rhs->name == bp.front().name && lhs->reference_kind == K::none &&
             rhs->reference_kind == K::none && lhs->qualifier == rhs->qualifier &&
+            !lhs->mutable_pointer_components && !rhs->mutable_pointer_components &&
+            !lhs->const_pointer_components && !rhs->const_pointer_components &&
             lhs->pointer_depth > rhs->pointer_depth &&
             lhs->suffixes.size() == lhs->pointer_depth && rhs->suffixes.size() == rhs->pointer_depth &&
             std::all_of(lhs->suffixes.begin(), lhs->suffixes.end(), [](const auto& s) { return s.kind == K::punc_star; }) &&

@@ -1,0 +1,164 @@
+include <clib>; import <clib>;
+extern "intrinsic" {
+    template<typename value_t> fn abstract_observe_borrowed_value(mut value_t* pointer);
+}
+extern "C" abstract fn borrow_int(mut i32* source) -> mut i32* {
+    mut i32* observed=borrow_int(source);
+    abstract_observe_borrowed_value<i32>(observed);
+    return observed;
+}
+extern "C" abstract fn observe_bits(usize bits) { observe_bits(bits); }
+class owner {
+ public:
+  fn owner() {
+    @this.allocate();
+    @this.fill(128);
+    clib::memset(this.storage+127,0,#sizeof(usize));
+    if (this.storage[0] != 3 || this.storage[127] != 3) { i32* bad=nullptr; discard *bad; }
+  }
+  fn allocate(mut this) {
+    mut usize* scratch=(mut usize*)clib::malloc(128 * #sizeof(usize));
+    if (scratch==nullptr) { clib::abort(); }
+    new usize(1) @ (scratch + 0);
+    new usize(1) @ (scratch + 1);
+    new usize(1) @ (scratch + 2);
+    new usize(1) @ (scratch + 3);
+    new usize(1) @ (scratch + 4);
+    new usize(1) @ (scratch + 5);
+    new usize(1) @ (scratch + 6);
+    new usize(1) @ (scratch + 7);
+    new usize(1) @ (scratch + 8);
+    new usize(1) @ (scratch + 9);
+    new usize(1) @ (scratch + 10);
+    new usize(1) @ (scratch + 11);
+    new usize(1) @ (scratch + 12);
+    new usize(1) @ (scratch + 13);
+    new usize(1) @ (scratch + 14);
+    new usize(1) @ (scratch + 15);
+    new usize(1) @ (scratch + 16);
+    new usize(1) @ (scratch + 17);
+    new usize(1) @ (scratch + 18);
+    new usize(1) @ (scratch + 19);
+    new usize(1) @ (scratch + 20);
+    new usize(1) @ (scratch + 21);
+    new usize(1) @ (scratch + 22);
+    new usize(1) @ (scratch + 23);
+    new usize(1) @ (scratch + 24);
+    new usize(1) @ (scratch + 25);
+    new usize(1) @ (scratch + 26);
+    new usize(1) @ (scratch + 27);
+    new usize(1) @ (scratch + 28);
+    new usize(1) @ (scratch + 29);
+    new usize(1) @ (scratch + 30);
+    new usize(1) @ (scratch + 31);
+    new usize(1) @ (scratch + 32);
+    new usize(1) @ (scratch + 33);
+    new usize(1) @ (scratch + 34);
+    new usize(1) @ (scratch + 35);
+    new usize(1) @ (scratch + 36);
+    new usize(1) @ (scratch + 37);
+    new usize(1) @ (scratch + 38);
+    new usize(1) @ (scratch + 39);
+    new usize(1) @ (scratch + 40);
+    new usize(1) @ (scratch + 41);
+    new usize(1) @ (scratch + 42);
+    new usize(1) @ (scratch + 43);
+    new usize(1) @ (scratch + 44);
+    new usize(1) @ (scratch + 45);
+    new usize(1) @ (scratch + 46);
+    new usize(1) @ (scratch + 47);
+    new usize(1) @ (scratch + 48);
+    new usize(1) @ (scratch + 49);
+    new usize(1) @ (scratch + 50);
+    new usize(1) @ (scratch + 51);
+    new usize(1) @ (scratch + 52);
+    new usize(1) @ (scratch + 53);
+    new usize(1) @ (scratch + 54);
+    new usize(1) @ (scratch + 55);
+    new usize(1) @ (scratch + 56);
+    new usize(1) @ (scratch + 57);
+    new usize(1) @ (scratch + 58);
+    new usize(1) @ (scratch + 59);
+    new usize(1) @ (scratch + 60);
+    new usize(1) @ (scratch + 61);
+    new usize(1) @ (scratch + 62);
+    new usize(1) @ (scratch + 63);
+    new usize(1) @ (scratch + 64);
+    new usize(1) @ (scratch + 65);
+    new usize(1) @ (scratch + 66);
+    new usize(1) @ (scratch + 67);
+    new usize(1) @ (scratch + 68);
+    new usize(1) @ (scratch + 69);
+    new usize(1) @ (scratch + 70);
+    new usize(1) @ (scratch + 71);
+    new usize(1) @ (scratch + 72);
+    new usize(1) @ (scratch + 73);
+    new usize(1) @ (scratch + 74);
+    new usize(1) @ (scratch + 75);
+    new usize(1) @ (scratch + 76);
+    new usize(1) @ (scratch + 77);
+    new usize(1) @ (scratch + 78);
+    new usize(1) @ (scratch + 79);
+    new usize(1) @ (scratch + 80);
+    new usize(1) @ (scratch + 81);
+    new usize(1) @ (scratch + 82);
+    new usize(1) @ (scratch + 83);
+    new usize(1) @ (scratch + 84);
+    new usize(1) @ (scratch + 85);
+    new usize(1) @ (scratch + 86);
+    new usize(1) @ (scratch + 87);
+    new usize(1) @ (scratch + 88);
+    new usize(1) @ (scratch + 89);
+    new usize(1) @ (scratch + 90);
+    new usize(1) @ (scratch + 91);
+    new usize(1) @ (scratch + 92);
+    new usize(1) @ (scratch + 93);
+    new usize(1) @ (scratch + 94);
+    new usize(1) @ (scratch + 95);
+    new usize(1) @ (scratch + 96);
+    new usize(1) @ (scratch + 97);
+    new usize(1) @ (scratch + 98);
+    new usize(1) @ (scratch + 99);
+    new usize(1) @ (scratch + 100);
+    new usize(1) @ (scratch + 101);
+    new usize(1) @ (scratch + 102);
+    new usize(1) @ (scratch + 103);
+    new usize(1) @ (scratch + 104);
+    new usize(1) @ (scratch + 105);
+    new usize(1) @ (scratch + 106);
+    new usize(1) @ (scratch + 107);
+    new usize(1) @ (scratch + 108);
+    new usize(1) @ (scratch + 109);
+    new usize(1) @ (scratch + 110);
+    new usize(1) @ (scratch + 111);
+    new usize(1) @ (scratch + 112);
+    new usize(1) @ (scratch + 113);
+    new usize(1) @ (scratch + 114);
+    new usize(1) @ (scratch + 115);
+    new usize(1) @ (scratch + 116);
+    new usize(1) @ (scratch + 117);
+    new usize(1) @ (scratch + 118);
+    new usize(1) @ (scratch + 119);
+    new usize(1) @ (scratch + 120);
+    new usize(1) @ (scratch + 121);
+    new usize(1) @ (scratch + 122);
+    new usize(1) @ (scratch + 123);
+    new usize(1) @ (scratch + 124);
+    new usize(1) @ (scratch + 125);
+    new usize(1) @ (scratch + 126);
+    new usize(1) @ (scratch + 127);
+
+    observe_bits((usize)(scratch + 7)); this.storage=scratch;
+  }
+  fn ~owner() {
+    for (usize index=0; index<128; ++index) { discard $this.storage[index]; }
+    clib::free(this.storage);
+  }
+  fn data(mut this)->mut usize* { return this.storage; }
+  fn fill(mut this, usize count) {
+    for (usize index=0; index<count; ++index) { @this.data()[index]=3; }
+  }
+  mut usize* storage;
+}
+const owner buffer;
+fn main(i32 argc,char** argv)->i32 { mut i32 source=7; discard borrow_int(&source); return 0; }

@@ -1,0 +1,8 @@
+
+fn at(i32* input) -> i32 {
+    return input[2]; // expected primary
+}
+fn main(i32 argc, char** argv) -> i32 {
+    i32[1] source;
+    return at(&source[0]);
+}

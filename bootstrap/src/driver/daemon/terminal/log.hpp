@@ -53,9 +53,9 @@ struct TreeGutter {
 };
 
 inline std::optional<TreeGutter> tree_gutter(std::string_view line) {
-    const auto vertical = utf8_text(u8"│   ");
-    const auto branch = utf8_text(u8"├── ");
-    const auto last = utf8_text(u8"└── ");
+    const auto vertical = utf8_text(u8"\u2502   ");
+    const auto branch = utf8_text(u8"\u251c\u2500\u2500 ");
+    const auto last = utf8_text(u8"\u2514\u2500\u2500 ");
     std::string indentation;
     while (line.starts_with(vertical) || line.starts_with("    ")) {
         const auto size = line.starts_with(vertical) ? vertical.size() : 4;
@@ -95,6 +95,10 @@ struct TerminalLogRow {
     std::size_t logical_line{}, logical_row{};
 
     std::string plain() const { return gutter + text; }
+    std::optional<std::size_t> diagnostic_column() const {
+        if (!diagnostic_gutter(gutter)) return {};
+        return characters(std::string_view(gutter).substr(0, gutter.find(utf8_text(u8"\u2502"))));
+    }
     std::string paint(const TerminalTheme& theme, std::size_t width) const {
         const auto prefix = clipped(gutter, width);
         const auto body = clipped(text, width - characters(prefix));
@@ -131,9 +135,9 @@ inline std::vector<TerminalLogRow> wrap_terminal_log(const std::deque<std::strin
         if (auto tree = tree_gutter(lines[i]); tree && width > 4) {
             if (characters(tree->first) >= width) {
                 // Very deep harnesses still show their branch and status.
-                tree->first = utf8_text(u8"…") + tree->first.substr(tree->first.size() - utf8_text(u8"├── ").size());
+                tree->first = utf8_text(u8"\u2026") + tree->first.substr(tree->first.size() - utf8_text(u8"\u251c\u2500\u2500 ").size());
                 tree->continuation = " " + tree->continuation.substr(tree->continuation.size() -
-                    (tree->continuation.ends_with("    ") ? 4 : utf8_text(u8"│   ").size()));
+                    (tree->continuation.ends_with("    ") ? 4 : utf8_text(u8"\u2502   ").size()));
             }
             if (characters(tree->first) < width) {
                 auto content = tree->content;

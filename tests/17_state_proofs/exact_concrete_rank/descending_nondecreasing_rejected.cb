@@ -1,0 +1,10 @@
+fn main(i32 argc, char** argv)->i32 {
+    mut usize count=80;
+    mut usize side=0;
+    while(count>0) {
+        side=side+1;
+        if(side!=71) { count=count-1; }
+        if(side==72) { i32* bad=nullptr; discard *bad; }
+    }
+    return 0;
+}

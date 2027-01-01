@@ -423,6 +423,19 @@ core::Result<Value::ID> ast_lowerer::lower_value_initialization(FunctionBuild& b
         definition = program.find(type.class_type);
     }
     if (definition->array_element.class_type) {
+        const auto element=definition->array_element;
+        // The primitive integral default constructor is exactly zero and
+        // has no per-element lifetime side effects. One native aggregate
+        // zero is equivalent to all generated scalar default stores.
+        // Leave every record/pointer/user constructor on its prior route.
+        if (!element.pointer_depth && !element.reference_access &&
+            frontend::numeric_integer_kind(builtin_kind(element)).first) {
+            const auto result=make_value(build,type,span);
+            Function::Instruction zero{};
+            zero.kind=Function::Instruction::Kind::ZeroInitialize;
+            zero.type=type;zero.result=result;zero.span=span;
+            append_instruction(build,std::move(zero));return result;
+        }
         return lower_generated_default(build, type, span);
     }
     const usize class_index = definition->declaration.index.index();
@@ -519,6 +532,11 @@ core::Result<Value::ID> ast_lowerer::lower_placement_construction(FunctionBuild&
 
     Type storage_type = *type;
     ++storage_type.pointer_depth;
+    // Keep the existing construction ABI's readonly pointer representation,
+    // but do not let contextual qualification hide a user's readonly
+    // storage designation. Only conversions/offsets emitted while lowering
+    // this actual storage expression can recover an original mutable view.
+    const auto first_storage_value=build.next_value-1;
     auto storage = lower_expression(build, construction.storage, storage_type);
     if (!storage) {
         return std::unexpected(storage.error());
@@ -527,6 +545,44 @@ core::Result<Value::ID> ast_lowerer::lower_placement_construction(FunctionBuild&
         return std::unexpected(core::Error{core::ErrorCode::SemanticError, construction.storage.span,
                                            "placement storage has the wrong pointer type"});
     }
+
+    // Placement writes a new object (possibly itself immutable) into
+    // mutable storage. A readonly pointer value is not a storage write
+    // capability merely because a different alias owns mutable raw bytes.
+    // Follow exact compiler-generated non-widening pointer qualification
+    // and pointer arithmetic, never an explicit cast or an earlier value
+    // defined as readonly outside this storage expression.
+    auto authority=*storage;
+    bool writable=false;
+    while (authority) {
+        const auto actual=build.value_types.at(authority);
+        auto readonly=actual;readonly.set_mutable_pointee(false);
+        if (readonly!=storage_type) break;
+        if (actual.mutable_pointee()) {writable=true;break;}
+        if (authority.index()<first_storage_value) break;
+        const Function::Instruction* definition=nullptr;
+        for (usize index=build.function.blocks.size();index>0 && !definition;--index) {
+            const auto& block=build.function.blocks.at(index-1);
+            for (auto ins=block.instructions.rbegin();ins!=block.instructions.rend();++ins)
+                if (ins->result==authority) {definition=&*ins;break;}
+        }
+        if (!definition || definition->arguments.empty()) break;
+        using Kind=Function::Instruction::Kind;
+        const auto previous=definition->arguments.front();
+        if (!previous || previous.index()>=authority.index()) break; // actual acyclic SSA origin
+        const auto source=build.value_types.at(previous);
+        if (definition->kind==Kind::Conversion) {
+            if (definition->conversion==Function::Instruction::ConversionKind::Explicit ||
+                definition->arguments.size()!=1 || source!=definition->operand_type ||
+                !source.permits_pointer_qualification(actual)) break;
+        } else if (definition->kind==Kind::PointerOffset) {
+            if (definition->arguments.size()!=2 || source!=actual) break;
+        } else break;
+        authority=previous;
+    }
+    if (!writable)
+        return std::unexpected(core::Error{core::ErrorCode::SemanticError, construction.storage.span,
+            "placement construction requires a mutable storage designation"});
 
     if (auto completed = complete_class(*type, span); !completed) return std::unexpected(completed.error());
     const ClassDefinition* definition = program.find(type->class_type);
@@ -545,7 +601,7 @@ core::Result<Value::ID> ast_lowerer::lower_placement_construction(FunctionBuild&
             build.function.lifetime_transitions.push_back({build.current_block,
                 build.function.blocks.at(build.current_block.index()).instructions.size(), *storage, {}, *type, span, true});
     };
-    if (program.state_proofs && !scalar_placement) {
+    if (program.state_proofs && (!scalar_placement || storage->index()<first_storage_value)) {
         // A fresh SSA designation lets the verifier bind the new lifetime
         // without changing any existing alias to the old object. Native
         // conversion of the same pointer type is an identity operation.
@@ -556,7 +612,7 @@ core::Result<Value::ID> ast_lowerer::lower_placement_construction(FunctionBuild&
         identity.arguments={*storage};identity.span=span;
         append_instruction(build,std::move(identity));
         storage=fresh;
-        begin_lifetime();
+        if (!scalar_placement) begin_lifetime();
     }
     // Explicit no-initialization begins the lifetime without evaluating a
     // void value, performing a store, or materializing a default value.

@@ -1,0 +1,9 @@
+fn choose(u32 value, bool selector) -> u32 {
+    if (selector) { return value; }
+    return value + 1;
+}
+fn main(i32 argc, char** argv) -> i32 {
+    if (choose(7, true) != 7) { return 1; }
+    if (choose(7, false) == 8) { mut i32* invalid = nullptr; return *invalid; }
+    return 0;
+}

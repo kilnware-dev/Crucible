@@ -64,7 +64,7 @@ std::optional<std::string> Engine::infer_record_contract(const Function& fn) con
     usize instruction_count=fn.lifetime_ends.size()+2*fn.blocks.size();
     for (const auto& block:fn.blocks) instruction_count+=block.instructions.size();
     if (instruction_count>256) return {};
-    for (const auto& event:fn.lifetime_ends) if (!event.block || event.block.index()>=fn.blocks.size() ||
+    for (const auto& event:fn.lifetime_ends) if (event.relocation_destination || !event.block || event.block.index()>=fn.blocks.size() ||
         event.before_instruction>fn.blocks[event.block.index()].instructions.size()) return {};
     auto result=record_type_witness(fn.return_type);
     if (!result) return {};
@@ -327,6 +327,7 @@ std::vector<Outcome> Engine::imported_record_call(const Function& fn,const std::
     const std::vector<Value>& args,Id caller_frame,SourceSpan span) {
     if (args.size()!=fn.parameters.size()) fail(span,"inferred CBI record contract parameter count does not match the call");
     auto replay=checked_record_program(fn,encoded,span);
+    guard_native_stack(span);
     auto paths=invoke(replay,std::move(state),args,caller_frame,span);
     for (auto& path:paths) path.state.effects.push_back("apply inferred CBI record transition for "+std::string(identifiers.find(fn.name)));
     return paths;

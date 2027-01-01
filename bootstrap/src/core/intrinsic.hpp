@@ -26,6 +26,13 @@ enum class Intrinsic {
     AbstractRequireOutput,
     AbstractObserveCString,
     AbstractReadCString,
+    AbstractRequireNonretainingCStringRead,
+    AbstractRequireSystemArrowQuery,
+    AbstractRequireThreadDpiContext,
+    AbstractRequireNonretainingFill,
+    AbstractRequireNonretainingUtf8Conversion,
+    AbstractRequireDefaultAlignedCrtAllocation,
+    AbstractRequireDefaultAlignedCrtRelease,
     AbstractObserveCStringLength,
     AbstractObserveBorrowedValue,
     AbstractAcquireScalarResource,
@@ -39,6 +46,7 @@ enum class Intrinsic {
     AbstractObserveSynchronousHandle,
     AbstractObserveSynchronousInputHandle,
     AbstractRequireSynchronousHandle,
+    AbstractRequireScopedSynchronousIo,
     AbstractObserveScalarRange,
     AbstractReadElements,
     AbstractRequireWritableElements,
@@ -73,7 +81,18 @@ enum class Intrinsic {
     AssociateMutex,
     AcquirePermission,
     AbstractWaitHandle,
-    AbstractCurrentThreadId
+    AbstractCurrentThreadId,
+    AbstractObserveNonalertableSleep,
+    AbstractRequireModuleIsolation,
+    AbstractAcquireModuleLease,
+    AbstractRequireModuleLease,
+    AbstractObserveModuleRelease,
+    AbstractRequireWindowClassRegistration,
+    AbstractObserveWindowClassRegistration,
+    AbstractRequireWindowClassUse,
+    AbstractObserveWindowClassRelease,
+    AbstractRequireIsolatedWindowQueueSeed,
+    AbstractObserveIsolatedWindowQueueSeed
 };
 
 inline constexpr std::string_view intrinsic_binding = "\"intrinsic\"";
@@ -101,6 +120,13 @@ inline constexpr Intrinsic find_intrinsic(std::string_view name) {
     if (name == "abstract_require_output") return Intrinsic::AbstractRequireOutput;
     if (name == "abstract_observe_cstring") return Intrinsic::AbstractObserveCString;
     if (name == "abstract_read_cstring") return Intrinsic::AbstractReadCString;
+    if (name == "__abstract_require_nonretaining_cstring_read") return Intrinsic::AbstractRequireNonretainingCStringRead;
+    if (name == "__abstract_require_system_arrow_query") return Intrinsic::AbstractRequireSystemArrowQuery;
+    if (name == "__abstract_require_thread_dpi_context") return Intrinsic::AbstractRequireThreadDpiContext;
+    if (name == "__abstract_require_nonretaining_fill") return Intrinsic::AbstractRequireNonretainingFill;
+    if (name == "__abstract_require_nonretaining_utf8_conversion") return Intrinsic::AbstractRequireNonretainingUtf8Conversion;
+    if (name == "__abstract_require_default_aligned_crt_allocation") return Intrinsic::AbstractRequireDefaultAlignedCrtAllocation;
+    if (name == "__abstract_require_default_aligned_crt_release") return Intrinsic::AbstractRequireDefaultAlignedCrtRelease;
     if (name == "abstract_observe_cstring_length") return Intrinsic::AbstractObserveCStringLength;
     if (name == "abstract_observe_borrowed_value") return Intrinsic::AbstractObserveBorrowedValue;
     if (name == "abstract_acquire_scalar_resource") return Intrinsic::AbstractAcquireScalarResource;
@@ -114,6 +140,7 @@ inline constexpr Intrinsic find_intrinsic(std::string_view name) {
     if (name == "abstract_observe_synchronous_handle") return Intrinsic::AbstractObserveSynchronousHandle;
     if (name == "abstract_observe_synchronous_input_handle") return Intrinsic::AbstractObserveSynchronousInputHandle;
     if (name == "abstract_require_synchronous_handle") return Intrinsic::AbstractRequireSynchronousHandle;
+    if (name == "abstract_require_scoped_synchronous_io") return Intrinsic::AbstractRequireScopedSynchronousIo;
     if (name == "abstract_observe_scalar_range") return Intrinsic::AbstractObserveScalarRange;
     if (name == "abstract_read_elements") return Intrinsic::AbstractReadElements;
     if (name == "abstract_require_writable_elements") return Intrinsic::AbstractRequireWritableElements;
@@ -149,6 +176,17 @@ inline constexpr Intrinsic find_intrinsic(std::string_view name) {
     if (name == "acquire_permission") return Intrinsic::AcquirePermission;
     if (name == "abstract_wait_handle") return Intrinsic::AbstractWaitHandle;
     if (name == "abstract_current_thread_id") return Intrinsic::AbstractCurrentThreadId;
+    if (name == "abstract_observe_nonalertable_sleep") return Intrinsic::AbstractObserveNonalertableSleep;
+    if (name == "abstract_require_module_isolation") return Intrinsic::AbstractRequireModuleIsolation;
+    if (name == "abstract_acquire_module_lease") return Intrinsic::AbstractAcquireModuleLease;
+    if (name == "abstract_require_module_lease") return Intrinsic::AbstractRequireModuleLease;
+    if (name == "abstract_observe_module_release") return Intrinsic::AbstractObserveModuleRelease;
+    if (name == "__abstract_require_window_class_registration") return Intrinsic::AbstractRequireWindowClassRegistration;
+    if (name == "__abstract_observe_window_class_registration") return Intrinsic::AbstractObserveWindowClassRegistration;
+    if (name == "__abstract_require_window_class_use") return Intrinsic::AbstractRequireWindowClassUse;
+    if (name == "__abstract_observe_window_class_release") return Intrinsic::AbstractObserveWindowClassRelease;
+    if (name == "__abstract_require_isolated_window_queue_seed") return Intrinsic::AbstractRequireIsolatedWindowQueueSeed;
+    if (name == "__abstract_observe_isolated_window_queue_seed") return Intrinsic::AbstractObserveIsolatedWindowQueueSeed;
     return Intrinsic::None;
 }
 
@@ -168,17 +206,29 @@ inline constexpr bool abstract_address_intrinsic(Intrinsic operation) {
 inline constexpr bool checked_proof_intrinsic(Intrinsic operation) {
     return operation == Intrinsic::AssociateMutex || operation == Intrinsic::AcquirePermission;
 }
+inline constexpr bool abstract_module_intrinsic(Intrinsic operation) {
+    return operation == Intrinsic::AbstractRequireModuleIsolation || operation == Intrinsic::AbstractAcquireModuleLease ||
+        operation == Intrinsic::AbstractRequireModuleLease || operation == Intrinsic::AbstractObserveModuleRelease;
+}
+inline constexpr bool abstract_window_class_intrinsic(Intrinsic operation) {
+    return operation == Intrinsic::AbstractRequireWindowClassRegistration || operation == Intrinsic::AbstractObserveWindowClassRegistration ||
+        operation == Intrinsic::AbstractRequireWindowClassUse || operation == Intrinsic::AbstractObserveWindowClassRelease ||
+        operation == Intrinsic::AbstractRequireIsolatedWindowQueueSeed || operation == Intrinsic::AbstractObserveIsolatedWindowQueueSeed;
+}
 inline constexpr bool abstract_proof_intrinsic(Intrinsic operation) {
     return operation == Intrinsic::AbstractReadBytes || operation == Intrinsic::AbstractObserveOutput ||
         operation == Intrinsic::AbstractRequireOutput ||
         operation == Intrinsic::AbstractObserveCString || operation == Intrinsic::AbstractReadCString ||
+        operation == Intrinsic::AbstractRequireNonretainingCStringRead || operation == Intrinsic::AbstractRequireNonretainingUtf8Conversion ||
+        operation == Intrinsic::AbstractRequireNonretainingFill || operation == Intrinsic::AbstractRequireSystemArrowQuery || operation == Intrinsic::AbstractRequireThreadDpiContext ||
+        operation == Intrinsic::AbstractRequireDefaultAlignedCrtAllocation || operation == Intrinsic::AbstractRequireDefaultAlignedCrtRelease ||
         operation == Intrinsic::AbstractObserveCStringLength || operation == Intrinsic::AbstractObserveBorrowedValue ||
         operation == Intrinsic::AbstractAcquireScalarResource || operation == Intrinsic::AbstractRequireScalarResource ||
         operation == Intrinsic::AbstractReleaseScalarResource || operation == Intrinsic::AbstractAccessScalarResource ||
         operation == Intrinsic::AbstractRequireWritableBytes || operation == Intrinsic::AbstractObserveByteOutput ||
         operation == Intrinsic::AbstractRequireOutputCount || operation == Intrinsic::AbstractObserveTransferCount ||
         operation == Intrinsic::AbstractObserveSynchronousHandle || operation == Intrinsic::AbstractObserveSynchronousInputHandle ||
-        operation == Intrinsic::AbstractRequireSynchronousHandle ||
+        operation == Intrinsic::AbstractRequireSynchronousHandle || operation == Intrinsic::AbstractRequireScopedSynchronousIo ||
         operation == Intrinsic::AbstractObserveScalarRange ||
         operation == Intrinsic::AbstractReadElements || operation == Intrinsic::AbstractRequireWritableElements ||
         operation == Intrinsic::AbstractObserveElementOutput ||
@@ -195,8 +245,8 @@ inline constexpr bool abstract_proof_intrinsic(Intrinsic operation) {
         operation == Intrinsic::AbstractObserveTermination ||
         operation == Intrinsic::AbstractReadTerminatedElements ||
         operation == Intrinsic::AbstractRequireWritableTerminatedElements || operation == Intrinsic::AbstractObserveTerminatedMutation ||
-        abstract_address_intrinsic(operation) ||
-        operation == Intrinsic::AbstractCurrentThreadId;
+        abstract_address_intrinsic(operation) || abstract_module_intrinsic(operation) || abstract_window_class_intrinsic(operation) ||
+        operation == Intrinsic::AbstractCurrentThreadId || operation == Intrinsic::AbstractObserveNonalertableSleep;
 }
 
 inline constexpr bool source_location_text(Intrinsic operation) {

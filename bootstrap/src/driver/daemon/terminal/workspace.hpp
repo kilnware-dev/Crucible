@@ -12,25 +12,31 @@ namespace driver::daemon {
 // a long stage name nor a new diagnostic can move the targets.
 struct TerminalWorkspaceLayout {
     static constexpr std::size_t profile_row = 0;
-    static constexpr std::size_t operation_row = 1;
-    static constexpr std::size_t bar_row = 2;
-    static constexpr std::size_t detail_begin = 3;
     static constexpr std::size_t detail_count = 3;
-    static constexpr std::size_t targets_begin = detail_begin + detail_count;
+    std::size_t operation_row = 1, bar_row = 2, detail_begin = 3;
+    std::size_t targets_begin = detail_begin + detail_count, section_gap{};
 
     TerminalFrame frame;
     std::size_t body, target_rows{}, diagnostics_heading{}, diagnostics_begin{}, diagnostics_rows{};
     std::size_t compact_status_rows{};
 
-    TerminalWorkspaceLayout(std::size_t width, std::size_t height, std::size_t target_count)
-        : frame(width, height), body(height > 4 ? height - 4 : 0) {
+    TerminalWorkspaceLayout(std::size_t width, std::size_t height, std::size_t target_count, bool allow_split = true)
+        : frame(width, height, allow_split), body(height > 4 ? height - 4 : 0) {
         if (frame.split) {
             // Targets are a compact list, not half the inspection space.
             // After reserving the divider, give diagnostics the majority.
-            const auto remaining = body - targets_begin;
+            // Tall consoles can afford real whitespace between the profile,
+            // workspace progress, target rows and diagnostics. Short windows
+            // keep their compact guaranteed minimum diagnostics area.
+            if (body >= 15) {
+                ++operation_row; ++bar_row; ++detail_begin;
+                targets_begin = detail_begin + detail_count + 1;
+                section_gap = 1;
+            }
+            const auto remaining = body - targets_begin - section_gap;
             const auto target_budget = std::max<std::size_t>(1, (remaining - 1) / 3);
             target_rows = std::min(target_count, target_budget);
-            diagnostics_heading = targets_begin + target_rows;
+            diagnostics_heading = targets_begin + target_rows + section_gap;
             diagnostics_begin = diagnostics_heading + 1;
             diagnostics_rows = body - diagnostics_begin;
         } else {
@@ -40,6 +46,13 @@ struct TerminalWorkspaceLayout {
         }
     }
 };
+
+inline std::string terminal_tabs(bool help) {
+    // Both positions have a fixed bracket-or-space slot; switching view
+    // changes the marker, never the neighbouring label's column.
+    return std::string(help ? " Workspace " : "[WORKSPACE]") + "  " +
+        (help ? "[HELP]" : " Help ");
+}
 
 inline std::string terminal_duration(std::chrono::milliseconds elapsed) {
     const auto ms = std::max<std::chrono::milliseconds::rep>(0, elapsed.count());
@@ -59,7 +72,7 @@ inline std::string terminal_ellipsis(std::string_view text, std::size_t width) {
     text = safe;
     if (characters(text) <= width) return safe;
     if (width <= 1) return clipped(text, width);
-    return clipped(text, width - 1) + utf8_text(u8"…");
+    return clipped(text, width - 1) + utf8_text(u8"\u2026");
 }
 
 } // namespace driver::daemon

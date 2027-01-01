@@ -241,7 +241,11 @@ core::Result<void> load(const Search& search, const Read& read, SourceFileTable&
             }
             auto descriptor = candidate->path; auto data = candidate->data;
             Interface value;
-            try { value = decode(*data); }
+            try {
+                value = decode(*data);
+                require(!value.source_replay_requires_proofs || program.state_proofs,
+                    "caller-bound Cinnabar source replay requires enabled state verification");
+            }
             catch (const std::exception& error) {
                 throw std::runtime_error("invalid library interface " + descriptor.string() + ": " + error.what());
             }
@@ -271,6 +275,29 @@ core::Result<void> load(const Search& search, const Read& read, SourceFileTable&
             order.push_back(name);
         };
         for (const auto& name:direct_dependencies)resolve(resolve, name, search);
+        // Global projection is a source/code ownership choice, not a
+        // trusted serialized state invariant. Verify absence of the old
+        // external storage symbol in the exact native archive bytes of the
+        // source-backed static dependency closure, then pin those bytes.
+        if (program.state_proofs && !search.editor_only) {
+            std::set<std::string> forbidden;
+            for (const auto& [owner,dep]:resolved) for (const auto& global:dep.value.source_owned_globals) {
+                require(!dep.link.empty() && dep.runtime.empty() && !dep.value.foreign,
+                    "source-owned global lacks its producer static archive");
+                require(program.source_global_declarations.emplace(owner,global).second,"duplicate source-owned global identity");
+                forbidden.insert(owner+"::storage::"+global);
+                forbidden.insert(owner+"::tls::"+global);
+            }
+            if (!forbidden.empty()) for (const auto& [owner,dep]:resolved) {
+                if (dep.link.empty() || !dep.runtime.empty()) continue;
+                auto bytes=read(dep.link);
+                require(bytes && artifact_fingerprint(*bytes)==dep.value.link_fingerprint &&
+                    archive_excludes_source_globals(*bytes,forbidden),
+                    ("native archive contains a source-owned global storage symbol/reference or cannot prove its absence: "+owner).c_str());
+                require(program.verified_source_global_archives.emplace(dep.link,std::move(bytes)).second,
+                    "duplicate source-owned global archive binding");
+            }
+        }
         // Reusing a different source provider would let native signatures
         // refer to class layouts or contracts from a different compilation.
         // Match the exact registered semantic graph before loading symbols.

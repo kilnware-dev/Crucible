@@ -1,0 +1,81 @@
+# Exact compact integral array values: aggregate zero, snapshots and real write/lifetime invalidation.
+
+[large_default_zero_exact]
+source = "large_default_zero_exact.cb"
+basis = "implementation"
+state-proofs = true
+check = true
+
+[large_default_alias_override_preserves_other_values]
+source = "large_default_alias_override_preserves_other_values.cb"
+basis = "implementation"
+state-proofs = true
+check = true
+
+[stale_alias_value_not_restored]
+source = "stale_alias_value_not_restored.cb"
+basis = "implementation"
+state-proofs = true
+reject = { code = "CAT1010", message = "null has no such proof", line = 5, excludes = ["loop did not converge", "coverage exceeds proof budget"] }
+
+[complete_array_copy_snapshot]
+source = "complete_array_copy_snapshot.cb"
+basis = "implementation"
+state-proofs = true
+check = true
+
+[reverse_affine_copy_snapshot]
+source = "reverse_affine_copy_snapshot.cb"
+basis = "implementation"
+state-proofs = true
+check = true
+
+[actual_native_write_invalidates_old_relation]
+source = "actual_native_write_invalidates_old_relation.cb"
+basis = "implementation"
+state-proofs = true
+reject = { code = "CAT1010", message = "null has no such proof", line = 8, excludes = ["loop did not converge", "coverage exceeds proof budget"] }
+
+[stale_array_lifetime_rejected]
+source = "stale_array_lifetime_rejected.cb"
+basis = "implementation"
+state-proofs = true
+reject = { code = "CAT1010", message = "lifetime", line = 7, excludes = ["loop did not converge", "coverage exceeds proof budget"] }
+
+# Admission safety witness: the escaped destination cannot reacquire an exact compact snapshot.
+[preescaped_destination_no_reinstalled_snapshot]
+source = "preescaped_destination_no_reinstalled_snapshot.cb"
+basis = "implementation"
+state-proofs = true
+reject = { code = "CAT1010", message = "null has no such proof", line = 13, excludes = ["loop did not converge", "coverage exceeds proof budget"] }
+
+# Conservative admission gate, not a claim that the source itself is necessarily invalid.
+[preescaped_reverse_no_compact_induction]
+source = "preescaped_reverse_no_compact_induction.cb"
+basis = "implementation"
+state-proofs = true
+reject = { code = "CAT1010", message = "loop did not converge", line = 9 }
+
+[preescaped_small_copy_override_no_exact_cells]
+source = "preescaped_small_copy_override_no_exact_cells.cb"
+basis = "implementation"
+state-proofs = true
+reject = { code = "CAT1010", message = "null has no such proof", line = 14, excludes = ["loop did not converge", "coverage exceeds proof budget"] }
+
+[retained_pointer_slot_later_array_publication]
+source = "retained_pointer_slot_later_array_publication.cb"
+basis = "implementation"
+state-proofs = true
+reject = { code = "CAT1010", message = "null has no such proof", line = 10, excludes = ["loop did not converge", "coverage exceeds proof budget"] }
+
+[unescaped_small_copy_override_snapshot]
+source = "unescaped_small_copy_override_snapshot.cb"
+basis = "implementation"
+state-proofs = true
+check = true
+
+[pure_array_self_copy]
+source = "pure_array_self_copy.cb"
+basis = "implementation"
+state-proofs = true
+check = true

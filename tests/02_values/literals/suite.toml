@@ -123,3 +123,28 @@ run = { exit = 0 }
 proofs = ["typed-numeric-implicit-rejected"]
 source = "wide_integer_to_float_implicit_rejected.cb"
 reject = { code = "CAT1006", message = "initializer has the wrong type: expected f32, got i128" }
+
+[wide_unicode_code_units]
+basis = "implementation"
+source = "wide_unicode_code_units.cb"
+run = { exit = 0 }
+
+[wide_invalid_unicode_scalar]
+basis = "implementation"
+source = "wide_invalid_unicode_scalar.cb"
+reject = { code = "CAT1001", message = "unexpected token" }
+
+[wide_invalid_unicode_range]
+basis = "implementation"
+source = "wide_invalid_unicode_range.cb"
+reject = { code = "CAT1001", message = "unexpected token" }
+
+[wide_invalid_numeric_unit]
+basis = "implementation"
+source = "wide_invalid_numeric_unit.cb"
+reject = { code = "CAT1006", message = "invalid wide string literal code-unit encoding" }
+
+[wide_invalid_escape]
+basis = "implementation"
+source = "wide_invalid_escape.cb"
+reject = { code = "CAT1001", message = "unexpected token" }

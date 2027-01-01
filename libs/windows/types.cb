@@ -49,6 +49,9 @@ namespace win32 {
     extern "intrinsic" {
         template<typename element_t, typename count_t>
         fn abstract_read_elements(element_t* pointer, count_t count);
+        // Explicit trust: this counted conversion touches only its checked
+        // input/output, retains neither, and cannot dispatch callbacks.
+        fn __abstract_require_nonretaining_utf8_conversion(u32 code_page, u32 flags, char* source, i32 source_count, mut wchar* destination, i32 destination_count);
         template<typename element_t, typename count_t>
         fn abstract_require_writable_elements(mut element_t* pointer, count_t count);
         template<typename element_t, typename count_t>
@@ -93,10 +96,7 @@ namespace win32 {
     }
 
     export extern "system" abstract fn MultiByteToWideChar(u32 code_page, u32 flags, char* source, i32 source_count, mut wchar* destination, i32 destination_count) -> i32 {
-        if (code_page != 65001 || (flags != 0 && flags != 8)) { raise "only counted UTF-8 conversion is modeled"; }
-        if (source_count < 0 || destination_count < 0) { raise "negative counts require a terminated-string contract"; }
-        abstract_read_elements<char, i32>(source, source_count);
-        abstract_require_writable_elements<wchar, i32>(destination, destination_count);
+        __abstract_require_nonretaining_utf8_conversion(code_page, flags, source, source_count, destination, destination_count);
         i32 actual = MultiByteToWideChar(code_page, flags, source, source_count, destination, destination_count);
         if (destination_count == 0) {
             abstract_observe_element_output<wchar, i32>(destination, destination_count, actual, true);

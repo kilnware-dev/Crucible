@@ -1,0 +1,20 @@
+// EXPECTED: REJECT - abstract foreign contract requires an exclusive calling context
+include "../../../libs/windows/types.cb";
+include "../../../libs/windows/concurrency.cb";
+import "../../../libs/windows/types.cb";
+import "../../../libs/windows/concurrency.cb";
+extern "system" fn worker(mut void* context) -> u32 {
+    mut i32* value=(mut i32*)context;
+    *value=7;
+    return 0;
+}
+extern "intrinsic" fn abstract_observe_termination(bool cleanup);
+extern "C" abstract fn fake_abort(){fake_abort();abstract_observe_termination(false);}
+fn main(i32 argc,char** argv)->i32 {
+    i32 value=2;
+    
+    mut void* thread=win32::CreateThread(nullptr,0,&worker,&value,0,nullptr);
+    if(thread==nullptr){return 0;}
+    fake_abort();
+    return value-7;
+}

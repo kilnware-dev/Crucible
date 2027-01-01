@@ -1,0 +1,50 @@
+# Exact parent abnormal termination: compiler bool temporary and closed process observer gate.
+
+[direct_native_abort_on_failed_join]
+source = "direct_native_abort_on_failed_join.cb"
+basis = "implementation"
+state-proofs = true
+platforms = ["win32"]
+check = true
+
+[same_symbol_missing_termination_claim]
+source = "same_symbol_missing_termination_claim.cb"
+basis = "implementation"
+state-proofs = true
+platforms = ["win32"]
+reject = { code = "CAT1010", message = "read access conflicts with an outstanding child thread" }
+
+[arbitrary_foreign_termination_shaped_body]
+source = "arbitrary_foreign_termination_shaped_body.cb"
+basis = "implementation"
+state-proofs = true
+platforms = ["win32"]
+reject = { code = "CAT1010", message = "abstract foreign contract requires an exclusive calling context" }
+
+[normal_cleanup_cannot_discharge_child]
+source = "normal_cleanup_cannot_discharge_child.cb"
+basis = "implementation"
+state-proofs = true
+platforms = ["win32"]
+reject = { code = "CAT1010", message = "abstract foreign contract requires an exclusive calling context" }
+
+[arbitrary_pretermination_native_effect]
+source = "arbitrary_pretermination_native_effect.cb"
+basis = "implementation"
+state-proofs = true
+platforms = ["win32"]
+reject = { code = "CAT1010", message = "abstract foreign contract requires an exclusive calling context" }
+
+[callback_retained_before_abort]
+source = "callback_retained_before_abort.cb"
+basis = "implementation"
+state-proofs = true
+platforms = ["win32"]
+reject = { code = "CAT1010", message = "requires a closed source process with no possible native callback or signal-handler observer" }
+
+[pointer_bits_escaped_before_abort]
+source = "pointer_bits_escaped_before_abort.cb"
+basis = "implementation"
+state-proofs = true
+platforms = ["win32"]
+reject = { code = "CAT1010", message = "requires a closed source process with no possible native callback or signal-handler observer" }

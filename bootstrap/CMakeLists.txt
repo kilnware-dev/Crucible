@@ -5,7 +5,7 @@ include(CTest)
 
 # The compiler release is independent of the Cinnabar language edition,
 # the manifest schema and the library interface formats.
-set(CRUCIBLE_RELEASE "2026.12B5")
+set(CRUCIBLE_RELEASE "26.12b10")
 configure_file(src/core/version.hpp.in generated/core/version.hpp @ONLY)
 
 option(CRUCIBLE_ENABLE_ASAN "Build Crucible with AddressSanitizer" OFF)
@@ -47,6 +47,7 @@ llvm_map_components_to_libnames(LLVM_COMPONENT_LIBRARIES
 set(CRUCIBLE_COMPILER_SOURCES
     src/core/arena_allocator.cpp
     src/core/resident_budget.cpp
+    src/core/native_stack.cpp
     src/core/diagnostic.cpp
     src/core/identifier_table.cpp
     src/driver/command_line.cpp
@@ -160,6 +161,19 @@ add_executable(Crucible
 set_target_properties(Crucible PROPERTIES
     OUTPUT_NAME crucible
 )
+
+# The proof interpreter has bounded logical recursion, but its C++ frames
+# can be substantially larger than the default 1 MiB Windows stack.
+# Reserve headroom for the compiler and its default worker threads only;
+# unused reserved pages are not committed. Runtime proof stack protection
+# still rejects exhausted native headroom instead of assuming a proof.
+if(WIN32)
+    if(MSVC)
+        target_link_options(Crucible PRIVATE "/STACK:8388608")
+    else()
+        target_link_options(Crucible PRIVATE "-Wl,--stack,8388608")
+    endif()
+endif()
 
 function(crucible_configure_target target)
     target_compile_features(${target} PRIVATE cxx_std_23)
@@ -291,6 +305,13 @@ if(BUILD_TESTING OR CRUCIBLE_BUILD_CONFORMANCE)
     add_library(CrucibleConformanceRunner OBJECT src/tests/conformance.cpp)
     add_dependencies(CrucibleConformanceRunner CrucibleTestCatalog)
     crucible_configure_compiler(CrucibleConformanceRunner)
+
+    # Development compiler and the dedicated legacy runner use the same
+    # embedded catalog object and compiler implementation. The ordinary
+    # shipping compiler (both options OFF) has no test data or dependency.
+    target_sources(Crucible PRIVATE $<TARGET_OBJECTS:CrucibleConformanceRunner>)
+    target_compile_definitions(Crucible PRIVATE CRUCIBLE_EMBED_TEST_SUITE)
+    add_custom_target(CrucibleTestSuite DEPENDS Crucible)
 endif()
 
 # Cross-compiled development test distributions may not have a target-host

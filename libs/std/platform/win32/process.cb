@@ -68,9 +68,9 @@ namespace std {
     }
 
     class process_setup {
-        win32::HANDLE[3] inherited;
-        mut void* attributes;
-        bool initialized;
+        win32::HANDLE inherited_input;
+        win32::HANDLE inherited_output;
+        win32::HANDLE inherited_error;
         win32::process_information child;
 
         fn process_setup() {}
@@ -78,16 +78,14 @@ namespace std {
         fn ~process_setup() {
             if (this.child.thread != nullptr) { discard win32::CloseHandle(this.child.thread); }
             if (this.child.process != nullptr) { discard win32::CloseHandle(this.child.process); }
-            if (this.initialized) { win32::DeleteProcThreadAttributeList(this.attributes); }
-            std::free(this.attributes);
-            for (usize index = 0; index < 3; ++index) {
-                if (this.inherited[index] != nullptr) { discard win32::CloseHandle(this.inherited[index]); }
-            }
+            if (this.inherited_input != nullptr) { discard win32::CloseHandle(this.inherited_input); }
+            if (this.inherited_output != nullptr) { discard win32::CloseHandle(this.inherited_output); }
+            if (this.inherited_error != nullptr) { discard win32::CloseHandle(this.inherited_error); }
         }
 
         // Startup info is a plain native record. Return it by value so
         // its construction cannot alias the setup object's owned state.
-        fn prepare(mut this) -> win32::process_startup_info_ex | process_failure | allocation_failure {
+        fn prepare(mut this) -> win32::process_startup_info_ex | process_failure {
             win32::process_startup_info_ex info;
             win32::HANDLE[3] handles;
             handles[0] = win32::GetStdHandle(0xfffffff6);
@@ -103,38 +101,34 @@ namespace std {
             }
             if (available != 3) { return process_failure(process_failure_kind::launch, 6); }
 
+            // Each native output is its own complete local slot; on an
+            // unspecified failed output, only earlier successful owned
+            // duplicates have reached the scope's teardown fields.
             win32::HANDLE process = win32::GetCurrentProcess();
-            for (usize index = 0; index < 3; ++index) {
-                // Failed native output is unspecified. Do not write it
-                // directly into an owned field that teardown would close.
-                win32::HANDLE duplicated;
-                if (win32::DuplicateHandle(process, handles[index], process, &duplicated, 0,
-                    win32::BOOL::TRUE, 2) == win32::BOOL::FALSE) {
-                    return process_failure(process_failure_kind::launch, (u32)win32::GetLastError());
-                }
-                this.inherited[index] = duplicated;
+            win32::HANDLE input;
+            if (win32::DuplicateHandle(process, handles[0], process, &input, 0,
+                win32::BOOL::TRUE, 2) == win32::BOOL::FALSE) {
+                return process_failure(process_failure_kind::launch, (u32)win32::GetLastError());
             }
+            this.inherited_input = input;
+            win32::HANDLE output;
+            if (win32::DuplicateHandle(process, handles[1], process, &output, 0,
+                win32::BOOL::TRUE, 2) == win32::BOOL::FALSE) {
+                return process_failure(process_failure_kind::launch, (u32)win32::GetLastError());
+            }
+            this.inherited_output = output;
+            win32::HANDLE error_duplicate;
+            if (win32::DuplicateHandle(process, handles[2], process, &error_duplicate, 0,
+                win32::BOOL::TRUE, 2) == win32::BOOL::FALSE) {
+                return process_failure(process_failure_kind::launch, (u32)win32::GetLastError());
+            }
+            this.inherited_error = error_duplicate;
 
-            usize bytes = 0;
-            discard win32::InitializeProcThreadAttributeList(nullptr, 1, 0, &bytes);
-            if (bytes == 0 || (u32)win32::GetLastError() != 122) {
-                return process_failure(process_failure_kind::launch, (u32)win32::GetLastError());
-            }
-            this.attributes = std::malloc(bytes, (#sizeof(mut void*) * 2)) ?? mut void*;
-            if (win32::InitializeProcThreadAttributeList(this.attributes, 1, 0, &bytes) == win32::BOOL::FALSE) {
-                return process_failure(process_failure_kind::launch, (u32)win32::GetLastError());
-            }
-            this.initialized = true;
-            if (win32::UpdateProcThreadAttribute(this.attributes, 0, 0x00020002, &this.inherited[0],
-                3 * #sizeof(win32::HANDLE), nullptr, nullptr) == win32::BOOL::FALSE) {
-                return process_failure(process_failure_kind::launch, (u32)win32::GetLastError());
-            }
             info.startup.cb = (u32)#sizeof(win32::process_startup_info_ex);
             info.startup.flags = 0x100;
-            info.startup.input = this.inherited[0];
-            info.startup.output = this.inherited[1];
-            info.startup.error = this.inherited[2];
-            info.attributes = this.attributes;
+            info.startup.input = this.inherited_input;
+            info.startup.output = this.inherited_output;
+            info.startup.error = this.inherited_error;
             return $info;
         }
     }
@@ -167,16 +161,55 @@ namespace std {
         process_setup setup;
         win32::process_startup_info_ex info = @setup.prepare() ?? win32::process_startup_info_ex;
         bool inherit = info.startup.flags == 0x100;
-        win32::BOOL inherit_flag = win32::BOOL::FALSE;
-        u32 flags = 0;
-        if (inherit) {
-            inherit_flag = win32::BOOL::TRUE;
-            flags = 0x00080000;
-        }
         win32::process_information child;
-        if (win32::CreateProcessW(application.data(), @arguments_wide.data(), nullptr, nullptr, inherit_flag,
-            flags, nullptr, nullptr, &info, &child) == win32::BOOL::FALSE) {
-            return process_failure(process_failure_kind::launch, (u32)win32::GetLastError());
+        if (inherit) {
+            // The attribute list borrows this exact array and the setup's
+            // owned duplicate handles. Its lifetime is only the native
+            // launch, not the subsequent child wait.
+            win32::HANDLE[3] inherited;
+            inherited[0] = info.startup.input;
+            inherited[1] = info.startup.output;
+            inherited[2] = info.startup.error;
+
+            usize bytes = 0;
+            discard win32::InitializeProcThreadAttributeList(nullptr, 1, 0, &bytes);
+            u32 sizing_error = (u32)win32::GetLastError();
+            if (bytes == 0 || sizing_error != 122) {
+                return process_failure(process_failure_kind::launch, sizing_error);
+            }
+            mut void* attributes = std::malloc(bytes, (#sizeof(mut void*) * 2)) ?? mut void*;
+            if (win32::InitializeProcThreadAttributeList(attributes, 1, 0, &bytes) == win32::BOOL::FALSE) {
+                u32 initialization_error = (u32)win32::GetLastError();
+                std::free(attributes);
+                return process_failure(process_failure_kind::launch, initialization_error);
+            }
+
+            // Every path following successful initialization reaches the
+            // same Delete + free, including failed/partial attribute
+            // updates. The original error is captured before cleanup.
+            info.attributes = attributes;
+            win32::BOOL installed = win32::UpdateProcThreadAttribute(attributes, 0, 0x00020002, &inherited[0],
+                3 * #sizeof(win32::HANDLE), nullptr, nullptr);
+            win32::BOOL launched = win32::BOOL::FALSE;
+            u32 launch_error = 0;
+            if (installed == win32::BOOL::FALSE) {
+                launch_error = (u32)win32::GetLastError();
+            } else {
+                launched = win32::CreateProcessW(application.data(), @arguments_wide.data(), nullptr, nullptr,
+                    win32::BOOL::TRUE, 0x00080000, nullptr, nullptr, &info, &child);
+                if (launched == win32::BOOL::FALSE) { launch_error = (u32)win32::GetLastError(); }
+            }
+            win32::DeleteProcThreadAttributeList(attributes);
+            std::free(attributes);
+            info.attributes = nullptr;
+            if (launched == win32::BOOL::FALSE) {
+                return process_failure(process_failure_kind::launch, launch_error);
+            }
+        } else {
+            if (win32::CreateProcessW(application.data(), @arguments_wide.data(), nullptr, nullptr,
+                win32::BOOL::FALSE, 0, nullptr, nullptr, &info, &child) == win32::BOOL::FALSE) {
+                return process_failure(process_failure_kind::launch, (u32)win32::GetLastError());
+            }
         }
         // Transfer only successful native handle outputs into teardown state.
         setup.child = child;

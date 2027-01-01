@@ -1,0 +1,13 @@
+
+fn read_value(i64* input) -> i64 {
+    return *input;
+}
+fn cast_local(i32* input) -> i64 {
+    i64* casted = (i64*)input;
+    return read_value(casted); // expected primary
+}
+fn main(i32 argc, char** argv) -> i32 {
+    i32 value = 0;
+    discard cast_local(&value);
+    return 0;
+}

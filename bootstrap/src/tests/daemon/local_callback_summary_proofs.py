@@ -38,7 +38,7 @@ extern "C" abstract fn free(mut void* pointer) {
 #["state": {"operation": "spawn", "family": "pthread", "handle": "handle", "entry": "entry", "context": "context", "success": 0, "arguments": {"attributes": nullptr}}]
 extern "C" fn pthread_create(mut usize* handle, void* attributes, (extern "C" fn(mut void*) -> mut void*)* entry, mut void* context) -> i32;
 #["state": {"operation": "join", "family": "pthread", "handle": "handle", "success": 0, "arguments": {"result": nullptr}}]
-extern "C" fn pthread_join(usize handle, mut void** result) -> i32;
+extern "C" fn pthread_join(usize handle, void mut** result) -> i32;
 #["state": {"operation": "terminate"}]
 extern "C" fn abort();
 class packet { mut i32* data; };

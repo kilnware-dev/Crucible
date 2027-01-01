@@ -99,7 +99,7 @@ core::Result<Value::ID> ast_lowerer::lower_conversion_expression(FunctionBuild& 
     const bool target_pointer = target_type.pointer_depth && !target_type.reference_access;
     if (source_pointer && target_pointer) {
         const bool grants_access = source_type.pointer_depth == target_type.pointer_depth
-            ? (target_type.mutable_pointers & ~source_type.mutable_pointers) != 0
+            ? !source_type.permits_pointer_qualification(target_type)
             : target_type.mutable_pointee() && !source_type.mutable_pointee();
         if (grants_access)
             return std::unexpected(core::Error {core::ErrorCode::SemanticError, expression.span, "pointer cast cannot remove readonly qualification"});

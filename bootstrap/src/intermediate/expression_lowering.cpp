@@ -42,6 +42,25 @@ std::optional<std::vector<usize>> ast_lowerer::public_base_path(Class::ID source
     return paths.front().first;
 }
 
+Value::ID ast_lowerer::snapshot_owned_local_address(FunctionBuild& build, Value::ID address, SourceSpan span) {
+    if (!program.state_proofs || !address) return address;
+    bool owner=false;
+    for (const auto& scope:build.scopes) for (const auto& binding:scope)
+        if (binding.address==address && !binding.borrowed && !binding.parameter && !binding.owns_failure_storage &&
+            !binding.temporary_union_owner && binding.destruction_flag && !binding.type.pointer_depth) owner=true;
+    if (!owner) return address;
+    // The compiler-owned lexical slot may later be rebound to a replacement
+    // generation. A source evaluation that captures its current designation
+    // must keep its own SSA identity, not observe that future rebinding.
+    const auto type=build.value_types.at(address);
+    const auto snapshot=make_value(build,type,span);
+    Function::Instruction identity{};identity.kind=Function::Instruction::Kind::Conversion;
+    identity.result=snapshot;identity.type=type;identity.operand_type=type;
+    identity.arguments={address};identity.span=span;
+    append_instruction(build,std::move(identity));
+    return snapshot;
+}
+
 core::Result<Value::ID> ast_lowerer::qualify_reference(FunctionBuild& build, Value::ID value, Type target, SourceSpan span) {
     if (!value) return std::unexpected(core::Error{core::ErrorCode::SemanticError, span, "reference requires a designation"});
     exclude_debug_binding(build, value);
@@ -70,10 +89,14 @@ core::Result<Value::ID> ast_lowerer::qualify_reference(FunctionBuild& build, Val
             }
         }
     }
+    auto source_object=source,target_object=target;
+    if (source_object.pointer_depth) source_object.remove_pointers();
+    if (target_object.pointer_depth) target_object.remove_pointers();
     if (source.class_type != target.class_type || source.pointer_depth != target.pointer_depth ||
+        source_object.mutable_pointers!=target_object.mutable_pointers ||
         (target.reference_access == 2 && source.reference_access == 1))
         return std::unexpected(core::Error{core::ErrorCode::SemanticError, span, "reference qualification would grant mutable access or change its type"});
-    if (source == target) return value;
+    if (source == target) return snapshot_owned_local_address(build,value,span);
     const auto result = make_value(build, target, span);
     Function::Instruction conversion{};
     conversion.kind = Function::Instruction::Kind::Conversion;
@@ -159,13 +182,14 @@ core::Result<ast_lowerer::CallArgument> ast_lowerer::inspect_argument(FunctionBu
             return std::unexpected(core::Error{core::ErrorCode::SemanticError, expression.span,
                 "mutable argument requires a mutable designation"});
         info.location = *location;
+        info.location.address=snapshot_owned_local_address(build,info.location.address,expression.span);
         return info;
     }
     if (info.expression.kind == context.expressions.kind<frontend::ast::expr::Reference>()) {
         const auto name = context.expressions.get<frontend::ast::expr::Reference>(info.expression).name;
         if (const auto* binding = lookup_local(build.scopes, build.lookup_scope_floor, name, LocalLookupMode::all)) {
             if (binding->relocated) return std::unexpected(core::Error{core::ErrorCode::SemanticError, expression.span, "use of relocated argument"});
-            info.location = {binding->address, binding->type, binding->readonly};
+            info.location = {snapshot_owned_local_address(build,binding->address,expression.span), binding->type, binding->readonly};
             return info;
         }
         auto global = lookup_global(build, name, expression.span);
@@ -205,14 +229,15 @@ core::Result<std::vector<std::pair<IdentifierTable::Symbol, bool>>> ast_lowerer:
         set(sources.identifier_table().intern("this"), declaration.receiver_mutable);
     for (usize i = 0; i < params.types.size(); ++i) {
         const auto* syntax = type_syntax(params.types[i]);
-        if (syntax && syntax->qualifier == K::kw_auto) continue;
+        if (syntax && syntax->immediate_qualifier() == K::kw_auto) continue;
         const bool pointer = syntax && syntax->pointer_depth && syntax->reference_kind == K::none;
-        const bool mut = pointer || !syntax || (syntax->qualifier != K::kw_const &&
-            (syntax->reference_kind != K::punc_ampersand || syntax->qualifier == K::kw_mut));
+        const bool mut = pointer || !syntax || (syntax->reference_kind == K::punc_ampersand
+            ? syntax->immediate_qualifier() == K::kw_mut
+            : syntax->qualifier != K::kw_const);
         set(params.names[i], mut);
         if (pointer)
             set(sources.identifier_table().intern("*" + std::string(sources.identifier_table().find(params.names[i]))),
-                syntax->qualifier == K::kw_mut);
+                syntax->immediate_qualifier() == K::kw_mut);
     }
     const auto add_globals = [&](auto&& self, frontend::ast::Type::ID id) -> core::Result<void> {
         const auto* syntax = type_syntax(id);
@@ -282,8 +307,8 @@ core::Result<std::vector<std::pair<IdentifierTable::Symbol, bool>>> ast_lowerer:
             if (arguments[i].marked) return std::unexpected(core::Error{core::ErrorCode::SemanticError, declaration.span, "unexpected mutable argument marker"});
             continue;
         }
-        bool mut = syntax->qualifier == K::kw_mut;
-        if (syntax->qualifier == K::kw_auto) {
+        bool mut = syntax->immediate_qualifier() == K::kw_mut;
+        if (syntax->immediate_qualifier() == K::kw_auto) {
             const auto it = std::find_if(result.begin(), result.end(), [&](const auto& entry) { return entry.first == syntax->qualifier_source; });
             if (it == result.end()) return std::unexpected(core::Error{core::ErrorCode::SemanticError, declaration.span, "undeduced mutability source"});
             mut = it->second;

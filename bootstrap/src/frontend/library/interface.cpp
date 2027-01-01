@@ -2,6 +2,9 @@
 #include "frontend/library/format.hpp"
 #include "intermediate/proof/record_contract.hpp"
 #include <mutex>
+#include <llvm/Object/Archive.h>
+#include <llvm/Object/ObjectFile.h>
+#include <llvm/Support/MemoryBuffer.h>
 
 namespace frontend::library {
 
@@ -73,6 +76,37 @@ bool valid_library_name(std::string_view name) {
     if (name.empty() || name.size()>128 || !alpha(name.front()))return false;
     return std::all_of(name.begin(), name.end(), [&](char c) { return alpha(c) || (c >= '0'&&c <= '9'); });
 }
+bool archive_excludes_source_globals(std::string_view contents,const std::set<std::string>& forbidden_symbols) {
+    using namespace llvm;
+    using namespace llvm::object;
+    auto archive=Archive::create(MemoryBufferRef(StringRef(contents.data(),contents.size()),"source-global archive"));
+    if (!archive) {consumeError(archive.takeError());return false;}
+    if ((*archive)->isThin()) return false;
+    Error error=Error::success();
+    for (const auto& child:(*archive)->children(error)) {
+        auto bytes=child.getMemoryBufferRef();
+        if (!bytes) {consumeError(bytes.takeError());consumeError(std::move(error));return false;}
+        auto object=ObjectFile::createObjectFile(*bytes);
+        if (!object) {consumeError(object.takeError());consumeError(std::move(error));return false;}
+        for (const auto& symbol:(*object)->symbols()) {
+            auto name=symbol.getName();
+            if (!name) {consumeError(name.takeError());consumeError(std::move(error));return false;}
+            // Include COFF/x86 decoration and import-thunk spellings. Both
+            // definitions and undefined references are forbidden: neither
+            // an archived storage object nor archived native use may survive.
+            const auto spelling=name->str();
+            if (forbidden_symbols.contains(spelling) ||
+                (spelling.starts_with("_") && forbidden_symbols.contains(spelling.substr(1))) ||
+                (spelling.starts_with("__imp_") && forbidden_symbols.contains(spelling.substr(6))) ||
+                (spelling.starts_with("__imp__") && forbidden_symbols.contains(spelling.substr(7)))) {
+                consumeError(std::move(error));return false;
+            }
+        }
+    }
+    if (error) {consumeError(std::move(error));return false;}
+    return true;
+}
+
 std::string artifact_fingerprint(std::string_view contents) {
     // Pairing check, not a cryptographic signature or trust mechanism.
     std::uint64_t hash = 14695981039346656037ULL;
@@ -188,6 +222,16 @@ std::string encode(const Interface& value) {
             out<<std::quoted(symbol)<<' '<<std::quoted(c)<<'\n';
         }
     }
+    if (!value.source_owned_globals.empty()) {
+        require(value.source_replay_requires_proofs && !value.foreign && value.runtime_file.empty() && !value.sources.empty(),
+            "source-owned globals require a checked static source interface");
+        out<<"STATE-SOURCE-GLOBALS-1 "<<value.source_owned_globals.size()<<'\n';
+        for (const auto& name:value.source_owned_globals) out<<std::quoted(name)<<'\n';
+    }
+    if (value.source_replay_requires_proofs) {
+        require(!value.foreign && !value.sources.empty(),"caller-bound source replay requires a Cinnabar source interface");
+        out<<"STATE-SOURCE-REPLAY-1 1\n";
+    }
     auto bytes = out.str(); require(bytes.size() <= max_interface, "interface exceeds size limit"); return bytes;
 }
 Interface decode(std::string_view bytes) {
@@ -275,7 +319,15 @@ Interface decode(std::string_view bytes) {
         std::set<std::string> symbols;
         for (const auto& fn:value.functions) symbols.insert(fn.symbol);
         for (const auto& source:value.sources) for (const auto& [ord,symbol]:source.symbols) symbols.insert(symbol);
-        if (extension=="STATE-RECORD-1") {
+        if (extension=="STATE-SOURCE-GLOBALS-1") {
+            require(!value.sources.empty(),"source-owned globals require retained source");
+            for (usize i=0,n=count();i<n;++i) {
+                std::string name;
+                require(static_cast<bool>(in>>std::quoted(name)) && valid_native_symbol(name) &&
+                    value.source_owned_globals.insert(name).second,"invalid source-owned global identity");
+            }
+            in>>std::ws;continue;
+        } else if (extension=="STATE-RECORD-1") {
             require(!value.sources.empty() && value.dependencies.empty() && value.native_packages.empty(),
                 "record contract requires a standalone source-backed static archive");
             for (usize i=0,n=count();i<n;++i) {
@@ -290,6 +342,12 @@ Interface decode(std::string_view bytes) {
                     decode_record_contract(contract).has_value(),"invalid inferred record contract");
                 require(value.record_contracts.emplace(symbol,std::move(contract)).second,"duplicate record contract");
             }
+            in>>std::ws;continue;
+        }
+        if (extension=="STATE-SOURCE-REPLAY-1") {
+            require(!value.source_replay_requires_proofs && !value.foreign && !value.sources.empty() && count()==1,
+                "invalid caller-bound source replay interface marker");
+            value.source_replay_requires_proofs=true;
             in>>std::ws;continue;
         }
         if (extension=="STATE-BYTE-1") {
@@ -360,6 +418,8 @@ Interface decode(std::string_view bytes) {
         }
         in>>std::ws;
     }
+    require(value.source_owned_globals.empty() || value.source_replay_requires_proofs,
+        "source-owned globals require enabled source replay verification");
     in>>std::ws; require(in.eof(), "unexpected trailing interface data"); return value;
 }
 } // namespace frontend::library

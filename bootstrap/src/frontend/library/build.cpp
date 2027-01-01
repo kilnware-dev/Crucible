@@ -62,8 +62,18 @@ core::Result<Interface> build(std::string name, backend::ArtifactKind kind, cons
                 context.type_syntax.get(context.types.dependent(id).syntax).qualifier == Token::Kind::kw_auto;
         });
     };
-    bool rich = contract || std::any_of(program.functions.begin(),program.functions.end(),[&](const auto& fn) {
-        return fn.source_replayed_atomic_fence && sources.contains(fn.span.file) && own_source(sources.get(fn.span.file));
+    for (auto slot:program.omitted_source_global_slots) {
+        // Unnamed TLS initialization guards are compiler-owned auxiliary
+        // storage, omitted with their source accessor, never CBI declarations.
+        if (slot>=program.named_storage.size()) {
+            if (!program.thread_local_slots.contains(slot)) return fail("invalid source-only global declaration");
+            continue;
+        }
+        value.source_owned_globals.insert(std::string(sources.identifier_table().find(program.named_storage[slot].name)));
+    }
+    if (!value.source_owned_globals.empty()) value.source_replay_requires_proofs=true;
+    bool rich = contract || !value.source_owned_globals.empty() || std::any_of(program.functions.begin(),program.functions.end(),[&](const auto& fn) {
+        return (fn.source_replayed_atomic_fence || fn.source_replayed_caller_requirements) && sources.contains(fn.span.file) && own_source(sources.get(fn.span.file));
     });
     for (const auto& literal : context.literal_functions)
         if (own_source(sources.get(literal.span.file))) rich = true;
@@ -173,6 +183,11 @@ core::Result<Interface> build(std::string name, backend::ArtifactKind kind, cons
         for (auto& fn:program.functions) {
             // The retained source is the callable interface. Publishing a
             // native symbol here would suppress consumer body verification.
+            if (fn.source_replayed_caller_requirements) {
+                if (sources.contains(fn.span.file) && own_source(sources.get(fn.span.file)))
+                    value.source_replay_requires_proofs=true;
+                continue;
+            }
             if (fn.source_replayed_atomic_fence) continue;
             if ((contract && fn.native_symbol.empty()) || (fn.external && fn.native_symbol.empty()) || fn.declaration.kind != context.declarations.kind<ast::decl::Function>())continue;
             const auto idx = fn.declaration.index.index(); const auto& decl = declarations.at(idx);

@@ -1,0 +1,10 @@
+include <clib>; import <clib>;
+fn main(i32 argc,char** argv)->i32 {
+    mut i32[8192] values;
+    mut i32 i=0;
+    mut i32 j=8191;
+    while(i<8192) { values[j]=i; i+=1; j-=1; }
+    clib::memset(&values[4096],0,#sizeof(i32));
+    if(values[4096]!=4095) { i32* bad=nullptr; discard *bad; }
+    return 0;
+}

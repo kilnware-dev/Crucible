@@ -1,0 +1,7 @@
+fn main(i32 argc,char** argv)->i32 {
+    mut i32[8192] values;
+    mut i32* alias=&values[4096];
+    *alias=73;
+    if(values[4096]!=73 || values[0]!=0 || values[8191]!=0) { i32* bad=nullptr; discard *bad; }
+    return 0;
+}

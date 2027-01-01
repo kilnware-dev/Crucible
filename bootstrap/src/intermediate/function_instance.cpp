@@ -286,6 +286,9 @@ core::Result<void> ast_lowerer::lower_instance(InstanceRequest::ID request, std:
             if (core::source_location_intrinsic(operation)) {
                 valid = parameters.empty() && !declaration.c_variadic &&
                     result == (core::source_location_text(operation) ? builtin_type(K::kw_char,1) : builtin_type(K::kw_usize));
+            } else if (operation==I::AbstractObserveNonalertableSleep) {
+                valid = result==builtin_type(K::kw_void) && !declaration.c_variadic && declaration.failure_types.empty() &&
+                    parameters.empty();
             } else if (operation==I::AbstractCurrentThreadId) {
                 valid = result==builtin_type(K::kw_void) && !declaration.c_variadic && declaration.failure_types.empty() &&
                     parameters.size()==1 && parameters[0].type==builtin_type(K::kw_u32);
@@ -330,9 +333,44 @@ core::Result<void> ast_lowerer::lower_instance(InstanceRequest::ID request, std:
                     if (operation==I::AbstractAcquireHandle || operation==I::AbstractReleaseHandle || operation==I::AbstractWaitHandle)
                         valid &= parameters[0].type.pointer_depth==1;
                 }
+            } else if (core::abstract_module_intrinsic(operation)) {
+                valid = result==builtin_type(K::kw_void) && !declaration.c_variadic && declaration.failure_types.empty();
+                if (operation==I::AbstractRequireModuleIsolation) valid &= parameters.empty();
+                else {
+                    const bool release=operation==I::AbstractObserveModuleRelease;
+                    valid &= parameters.size()==(release?2:1);
+                    if (valid) valid=parameters[0].type.pointer_depth==1 && !parameters[0].type.reference_access &&
+                        (!release || (!parameters[1].type.pointer_depth && !parameters[1].type.reference_access &&
+                         (builtin_kind(parameters[1].type)==K::kw_i32 || builtin_kind(parameters[1].type)==K::kw_u32)));
+                }
+            } else if (core::abstract_window_class_intrinsic(operation)) {
+                valid = result==builtin_type(K::kw_void) && !declaration.c_variadic && declaration.failure_types.empty();
+                if (operation==I::AbstractRequireIsolatedWindowQueueSeed || operation==I::AbstractObserveIsolatedWindowQueueSeed) {
+                    const bool observe=operation==I::AbstractObserveIsolatedWindowQueueSeed;
+                    valid &= parameters.size()==(observe?2:1) && parameters[0].type.pointer_depth==1 &&
+                        !parameters[0].type.reference_access && parameters[0].type.mutable_pointee() &&
+                        (!observe || (!parameters[1].type.pointer_depth && !parameters[1].type.reference_access && builtin_kind(parameters[1].type)==K::kw_i32));
+                } else if (operation==I::AbstractRequireWindowClassRegistration) {
+                    valid &= parameters.size()==1 && parameters[0].type.pointer_depth==1 && !parameters[0].type.reference_access &&
+                        !parameters[0].type.mutable_pointee();
+                } else if (operation==I::AbstractRequireWindowClassUse) {
+                    valid &= parameters.size()==2 && parameters[0].type.pointer_depth==1 && !parameters[0].type.reference_access &&
+                        builtin_kind(parameters[0].type)==K::kw_wchar && !parameters[0].type.mutable_pointee() &&
+                        parameters[1].type.pointer_depth==1 && !parameters[1].type.reference_access;
+                } else {
+                    valid &= parameters.size()==1 && !parameters[0].type.pointer_depth && !parameters[0].type.reference_access &&
+                        builtin_kind(parameters[0].type)==(operation==I::AbstractObserveWindowClassRegistration?K::kw_u16:K::kw_i32);
+                }
             } else if (core::abstract_proof_intrinsic(operation)) {
                 valid = result == builtin_type(K::kw_void) && !declaration.c_variadic && declaration.failure_types.empty();
-                if (operation==I::AbstractObserveCopy || operation==I::AbstractObserveFill || operation==I::AbstractObserveCompare) {
+                if (operation==I::AbstractRequireNonretainingFill) {
+                    valid &= parameters.size()==3;
+                    if (valid) {
+                        const auto destination=parameters[0].type;
+                        valid = destination.pointer_depth==1 && !destination.reference_access && destination.mutable_pointee() &&
+                            builtin_kind(destination)==K::kw_void && parameters[1].type==builtin_type(K::kw_i32) && parameters[2].type==builtin_type(K::kw_usize);
+                    }
+                } else if (operation==I::AbstractObserveCopy || operation==I::AbstractObserveFill || operation==I::AbstractObserveCompare) {
                     const bool copy=operation==I::AbstractObserveCopy,fill=operation==I::AbstractObserveFill;
                     const auto writable_void=[&](Type type) {return type.pointer_depth==1 && !type.reference_access && type.mutable_pointee() && builtin_kind(type)==K::kw_void;};
                     valid &= parameters.size()==(copy?5:4);
@@ -387,6 +425,8 @@ core::Result<void> ast_lowerer::lower_instance(InstanceRequest::ID request, std:
                 } else if (operation==I::AbstractObserveSynchronousHandle || operation==I::AbstractObserveSynchronousInputHandle || operation==I::AbstractRequireSynchronousHandle) {
                     valid &= parameters.size()==1 && parameters[0].type.pointer_depth==1 && !parameters[0].type.reference_access &&
                         builtin_kind(parameters[0].type)==K::kw_void;
+                } else if (operation==I::AbstractRequireScopedSynchronousIo) {
+                    valid &= parameters.empty();
                 } else if (operation==I::AbstractRequireOutputCount || operation==I::AbstractObserveTransferCount) {
                     const bool observe=operation==I::AbstractObserveTransferCount;
                     valid &= parameters.size()==(observe?4:1);
@@ -440,11 +480,43 @@ core::Result<void> ast_lowerer::lower_instance(InstanceRequest::ID request, std:
                             (operation==I::AbstractReadElements?!pointer.mutable_pointee():pointer.mutable_pointee());
                         if (observe) valid &= parameters[2].type==count && parameters[3].type==builtin_type(K::kw_bool);
                     }
-                } else if (operation==I::AbstractReadCString || operation==I::AbstractObserveCString) {
+                } else if (operation==I::AbstractRequireDefaultAlignedCrtAllocation || operation==I::AbstractRequireDefaultAlignedCrtRelease) {
+                    const bool allocation=operation==I::AbstractRequireDefaultAlignedCrtAllocation;
+                    valid &= parameters.size()==(allocation?2:1);
+                    if (valid && allocation) valid=parameters[0].type==builtin_type(K::kw_usize) && parameters[1].type==builtin_type(K::kw_usize);
+                    else if (valid) {
+                        const auto pointer=parameters[0].type;
+                        valid = pointer.pointer_depth==1 && !pointer.reference_access && pointer.mutable_pointee() && builtin_kind(pointer)==K::kw_void;
+                    }
+                } else if (operation==I::AbstractRequireThreadDpiContext) {
+                    valid &= parameters.size()==1;
+                    if (valid) {
+                        const auto context=parameters[0].type;
+                        valid=context.pointer_depth==1 && !context.reference_access && !context.mutable_pointee();
+                    }
+                } else if (operation==I::AbstractRequireSystemArrowQuery) {
+                    valid &= parameters.size()==2;
+                    if (valid) {
+                        const auto instance=parameters[0].type,name=parameters[1].type;
+                        valid=instance.pointer_depth==1 && !instance.reference_access && !instance.mutable_pointee() &&
+                            name.pointer_depth==1 && !name.reference_access && !name.mutable_pointee() &&
+                            builtin_kind(Type{name.class_type})==K::kw_wchar;
+                    }
+                } else if (operation==I::AbstractRequireNonretainingUtf8Conversion) {
+                    valid &= parameters.size()==6;
+                    if (valid) {
+                        const auto source=parameters[2].type,destination=parameters[4].type;
+                        valid=parameters[0].type==builtin_type(K::kw_u32) && parameters[1].type==builtin_type(K::kw_u32) &&
+                            source==builtin_type(K::kw_char,1) && parameters[3].type==builtin_type(K::kw_i32) &&
+                            destination.pointer_depth==1 && !destination.reference_access && destination.mutable_pointee() &&
+                            builtin_kind(destination)==K::kw_wchar && parameters[5].type==builtin_type(K::kw_i32);
+                    }
+                } else if (operation==I::AbstractReadCString || operation==I::AbstractRequireNonretainingCStringRead || operation==I::AbstractObserveCString) {
                     valid &= parameters.size()==1 || (operation==I::AbstractObserveCString && parameters.size()==3);
                     if (valid) {
                         const auto pointer=parameters[0].type;
-                        valid = pointer.pointer_depth==1 && !pointer.reference_access && builtin_kind(pointer)==K::kw_char;
+                        valid = pointer.pointer_depth==1 && !pointer.reference_access && builtin_kind(pointer)==K::kw_char &&
+                            (operation!=I::AbstractRequireNonretainingCStringRead || !pointer.mutable_pointee());
                         if (parameters.size()==3) valid &= parameters[1].type==builtin_type(K::kw_usize) && parameters[2].type==builtin_type(K::kw_bool);
                     }
                 } else if (operation==I::AbstractRequireOutput) {
@@ -641,7 +713,7 @@ core::Result<void> ast_lowerer::lower_instance(InstanceRequest::ID request, std:
             if (ins.kind==I::Kind::FieldAddress && ins.result) native_fields.insert(ins.result.index());
         if (!build.function.lifetime_transitions.empty()) return unsupported_model(declaration.span);
         for (const auto& event : build.function.lifetime_ends)
-            if (!event.address || !locals.contains(event.address.index()) ||
+            if (event.relocation_destination || !event.address || !locals.contains(event.address.index()) ||
                 (event.kind != Function::LifetimeEnd::Kind::Scope && event.kind != Function::LifetimeEnd::Kind::ConditionalScope))
                 return unsupported_model(event.span);
         for (const auto& block : build.function.blocks) {

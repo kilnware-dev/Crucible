@@ -1,0 +1,51 @@
+include <clib>;
+import <clib>;
+include <std>;
+import <std>;
+import <std::limits>;
+
+fn exercise() -> void | std::allocation_failure | std::overflow {
+    std::string i8min = std::to_string(i08::min) ?? std::string;
+    clib::puts(i8min.cstr());
+    std::string i8max = std::to_string(i08::max) ?? std::string;
+    clib::puts(i8max.cstr());
+    std::string u8max = std::to_string(u08::max) ?? std::string;
+    clib::puts(u8max.cstr());
+    std::string i16min = std::to_string(i16::min) ?? std::string;
+    clib::puts(i16min.cstr());
+    std::string i16max = std::to_string(i16::max) ?? std::string;
+    clib::puts(i16max.cstr());
+    std::string u16max = std::to_string(u16::max) ?? std::string;
+    clib::puts(u16max.cstr());
+    std::string i32min = std::to_string(i32::min) ?? std::string;
+    clib::puts(i32min.cstr());
+    std::string i32max = std::to_string(i32::max) ?? std::string;
+    clib::puts(i32max.cstr());
+    std::string u32max = std::to_string(u32::max) ?? std::string;
+    clib::puts(u32max.cstr());
+    std::string i64min = std::to_string(i64::min) ?? std::string;
+    clib::puts(i64min.cstr());
+    std::string i64max = std::to_string(i64::max) ?? std::string;
+    clib::puts(i64max.cstr());
+    std::string u64max = std::to_string(u64::max) ?? std::string;
+    clib::puts(u64max.cstr());
+    std::string zero = std::to_string((u64)0) ?? std::string;
+    clib::puts(zero.cstr());
+    std::string ptrmin = std::to_string(ptrdiff::min) ?? std::string;
+    std::string ptrmax = std::to_string(ptrdiff::max) ?? std::string;
+    std::string sizemax = std::to_string(usize::max) ?? std::string;
+    if (#sizeof(usize) == 8) {
+        if (!(ptrmin.view() == "-9223372036854775808") ||
+            !(ptrmax.view() == "9223372036854775807") ||
+            !(sizemax.view() == "18446744073709551615")) { clib::abort(); }
+    } else if (#sizeof(usize) == 4) {
+        if (!(ptrmin.view() == "-2147483648") ||
+            !(ptrmax.view() == "2147483647") ||
+            !(sizemax.view() == "4294967295")) { clib::abort(); }
+    } else {
+        clib::abort();
+    }
+}
+fn main(i32 argc, char** argv) -> i32 {
+    exercise() ?? { case void: return 0; default: return 1; };
+}

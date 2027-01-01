@@ -1,0 +1,55 @@
+# Semantic-only regression sources; compiled by the embedded native conformance runner.
+
+[exact_independent_scalar_relocation]
+source = "exact_independent_scalar_relocation.cb"
+basis = "implementation"
+state-proofs = true
+check = true
+
+[compact_initialized_scalar_relocation]
+source = "compact_initialized_scalar_relocation.cb"
+basis = "implementation"
+state-proofs = true
+check = true
+
+[old_source_alias_retired]
+source = "old_source_alias_retired.cb"
+basis = "implementation"
+state-proofs = true
+reject = { code = "CAT1010", excludes = ["loop did not converge"], message = "invalidated lifetime", line = 143 }
+
+[destination_extent_insufficient]
+source = "destination_extent_insufficient.cb"
+basis = "implementation"
+state-proofs = true
+reject = { code = "CAT1010", excludes = ["loop did not converge"], message = "backing", line = 16 }
+
+[source_destination_overlap]
+source = "source_destination_overlap.cb"
+basis = "implementation"
+state-proofs = true
+reject = { code = "CAT1010", excludes = ["loop did not converge"], message = "overlap", line = 12 }
+
+[nonunit_rank_cannot_claim_full_prefix]
+source = "nonunit_rank_cannot_claim_full_prefix.cb"
+basis = "implementation"
+state-proofs = true
+reject = { code = "CAT1010", excludes = ["loop did not converge"], line = 20 }
+
+[readonly_destination_no_family_authority]
+source = "readonly_destination_no_family_authority.cb"
+basis = "implementation"
+state-proofs = true
+reject = { code = "CAT1006", message = "placement construction requires a mutable storage designation", line = 143 }
+
+[retired_source_base_cannot_be_recovered]
+source = "retired_source_base_cannot_be_recovered.cb"
+basis = "implementation"
+state-proofs = true
+reject = { code = "CAT1010", message = "invalidated lifetime", line = 145 }
+
+[explicit_readonly_destination_cast_no_family_authority]
+source = "explicit_readonly_destination_cast_no_family_authority.cb"
+basis = "implementation"
+state-proofs = true
+reject = { code = "CAT1006", message = "placement construction requires a mutable storage designation", line = 142 }

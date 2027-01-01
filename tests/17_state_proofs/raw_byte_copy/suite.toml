@@ -1,0 +1,13 @@
+# Semantic-only regression sources; compiled by the embedded native conformance runner.
+
+[actual_counted_copy_prefix]
+source = "actual_counted_copy_prefix.cb"
+basis = "implementation"
+state-proofs = true
+check = true
+
+[copy_does_not_initialize_new_suffix]
+source = "copy_does_not_initialize_new_suffix.cb"
+basis = "implementation"
+state-proofs = true
+reject = { code = "CAT1010", message = "initializ", excludes = ["loop did not converge"] }

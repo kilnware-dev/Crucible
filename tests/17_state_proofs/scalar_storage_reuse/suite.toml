@@ -1,0 +1,103 @@
+# Semantic-only placement reuse regression cases.
+
+[front_half_reuse]
+source = "front_half_reuse.cb"
+basis = "implementation"
+state-proofs = true
+check = true
+
+[both_halves_then_wider_reuse]
+source = "both_halves_then_wider_reuse.cb"
+basis = "implementation"
+state-proofs = true
+check = true
+
+[rear_half_reuse]
+source = "rear_half_reuse.cb"
+basis = "implementation"
+state-proofs = true
+check = true
+
+[stale_alias_after_smaller_reuse]
+source = "stale_alias_after_smaller_reuse.cb"
+basis = "implementation"
+state-proofs = true
+reject = { code = "CAT1010", message = "invalidated lifetime", line = 12 }
+
+[stale_alias_after_same_size_reuse]
+source = "stale_alias_after_same_size_reuse.cb"
+basis = "implementation"
+state-proofs = true
+reject = { code = "CAT1010", message = "invalidated lifetime", line = 12 }
+
+[uncovered_retired_byte_not_readable]
+source = "uncovered_retired_byte_not_readable.cb"
+basis = "implementation"
+state-proofs = true
+reject = { code = "CAT1010", message = "invalidated lifetime", line = 13 }
+
+[overlap_with_live_object]
+source = "overlap_with_live_object.cb"
+basis = "implementation"
+state-proofs = true
+reject = { code = "CAT1010", message = "overlap", line = 9 }
+
+[exact_user_i32_to_i16]
+source = "exact_user_i32_to_i16.cb"
+basis = "implementation"
+state-proofs = true
+check = true
+
+[exact_user_i32_to_u32]
+source = "exact_user_i32_to_u32.cb"
+basis = "implementation"
+state-proofs = true
+check = true
+
+[exact_user_i16_stale_original]
+source = "exact_user_i16_stale_original.cb"
+basis = "implementation"
+state-proofs = true
+reject = { code = "CAT1010", message = "invalidated lifetime", line = 13 }
+
+[exact_user_u32_stale_original]
+source = "exact_user_u32_stale_original.cb"
+basis = "implementation"
+state-proofs = true
+reject = { code = "CAT1010", message = "invalidated lifetime", line = 13 }
+
+[exact_user_unguarded_offset]
+source = "exact_user_unguarded_offset.cb"
+basis = "implementation"
+state-proofs = true
+reject = { code = "CAT1010", message = "null", line = 7 }
+
+[exact_user_unconstructed_store]
+source = "exact_user_unconstructed_store.cb"
+basis = "implementation"
+state-proofs = true
+reject = { code = "CAT1010", message = "typed object lifetime", line = 9 }
+
+[exact_user_validated_placement]
+source = "exact_user_validated_placement.cb"
+basis = "implementation"
+state-proofs = true
+check = true
+
+[exact_user_dangling_value_only]
+source = "exact_user_dangling_value_only.cb"
+basis = "implementation"
+state-proofs = true
+check = true
+
+[exact_user_after_free_dereference]
+source = "exact_user_after_free_dereference.cb"
+basis = "implementation"
+state-proofs = true
+reject = { code = "CAT1010", message = "invalidated lifetime", line = 13 }
+
+[numerical_reuse_does_not_revive_generation]
+source = "numerical_reuse_does_not_revive_generation.cb"
+basis = "implementation"
+state-proofs = true
+reject = { code = "CAT1010", message = "invalidated lifetime", line = 18 }

@@ -1,3 +1,5 @@
+export import "lib_error.cb";
+import <clib>;
 import <std::error>;
 import <std::string>;
 import "platform/main.cb";
@@ -36,14 +38,29 @@ namespace std {
 
         delete fn lib(lib& other);
 
+        // Explicit close can report failure and permits a retry: the
+        // live lease remains in the object until native release succeeds.
+        fn close(mut this) -> void | library_close_error {
+            if (this.handle == nullptr) { return; }
+            close_library(this.handle) ?? {
+                case void: yield;
+                case library_close_error failure: return $failure;
+            };
+            this.handle = nullptr;
+        }
+
         fn ~lib() {
-            if (this.handle != nullptr) {
-                close_library(this.handle);
-            }
+            // A destructor cannot return a close failure. If the caller
+            // has not explicitly closed the library, do not silently lose
+            // ownership on an unsuccessful native release.
+            @this.close() ?? {
+                case void: yield;
+                case library_close_error: { clib::abort(); yield; }
+            };
         }
 
         template<typename proc_t>
-        fn get_address(this, mut proc_t*& output, char* name) -> void | not_found | allocation_failure | overflow {
+        fn get_address(this, proc_t mut*& output, char* name) -> void | not_found | allocation_failure | overflow {
             var address = library_address(this.handle, name);
             if (address == nullptr) {
                 return not_found(name) ?? {
