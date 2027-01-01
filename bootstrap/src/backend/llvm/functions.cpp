@@ -11,6 +11,7 @@
 #include <llvm/IR/BasicBlock.h>
 #include <llvm/IR/Constants.h>
 #include <llvm/IR/Function.h>
+#include <llvm/IR/Instructions.h>
 #include "backend/llvm/intrinsics.hpp"
 #include <llvm/IR/Verifier.h>
 #include <llvm/BinaryFormat/Dwarf.h>
@@ -109,8 +110,22 @@ bool llvm_lowerer::debug_record_shape(intermediate::Class::ID id) {
 llvm::DIType* llvm_lowerer::debug_object_type(intermediate::Type type,bool allow_forward) {
     using K=frontend::Token::Kind;
     const auto* definition=program.find(type.class_type);
-    if (!definition || type.reference_access || type.pointer_depth>64 || definition->scoped_enum || definition->unscoped_enum) return nullptr;
+    if (!definition || type.pointer_depth>64 || definition->scoped_enum || definition->unscoped_enum) return nullptr;
     const auto& layout=module.getDataLayout();
+    if (type.reference_access) {
+        if (!type.pointer_depth || (type.reference_access!=1 && type.reference_access!=2)) return nullptr;
+        auto referent=type;
+        referent.reference_access=0;
+        referent.remove_pointers();
+        auto* base=debug_object_type(referent);
+        if (!base) return nullptr;
+        if (type.reference_access==1) base=debug_builder->createQualifiedType(llvm::dwarf::DW_TAG_const_type,base);
+        auto* native=lower_type(type);
+        if (!native || !native->isPointerTy()) return nullptr;
+        return debug_builder->createReferenceType(llvm::dwarf::DW_TAG_reference_type,base,
+            layout.getTypeAllocSizeInBits(native).getFixedValue(),
+            static_cast<uint32_t>(layout.getABITypeAlign(native).value()*8));
+    }
     if (type.pointer_depth) {
         auto pointee=type;
         pointee.remove_pointers();
@@ -315,7 +330,7 @@ core::Result<void> llvm_lowerer::lower_function(const intermediate::Function& fu
                 debug_files.at(id), line(scope.span.offset), 0));
         }
         for (const auto& binding : function.debug_bindings) {
-            if (binding.direct_constructor || binding.generated_construction || binding.excluded || !binding.end || binding.begin >= *binding.end ||
+            if (binding.direct_constructor || binding.generated_construction || binding.type.reference_access || binding.excluded || !binding.end || binding.begin >= *binding.end ||
                 *binding.end > instructions.size() || binding.parameter >= 65536 || !valid_span(binding.declaration) ||
                 binding.scope >= lexical_scopes.size() || !lexical_scopes[binding.scope]) continue;
             const auto& scope = function.debug_scopes[binding.scope];
@@ -365,7 +380,9 @@ core::Result<void> llvm_lowerer::lower_function(const intermediate::Function& fu
             else if (kind == K::kw_i08 || kind == K::kw_i16 || kind == K::kw_i32 ||
                 kind == K::kw_i64 || kind == K::kw_ptrdiff) encoding = llvm::dwarf::DW_ATE_signed;
             const auto bits = module.getDataLayout().getTypeAllocSizeInBits(lower_type(binding.type)).getFixedValue();
-            auto* type = debug_builder->createBasicType(llvm::StringRef(type_name.data(), type_name.size()), bits, encoding);
+            auto* type = binding.type.pointer_depth?debug_object_type(binding.type):
+                debug_builder->createBasicType(llvm::StringRef(type_name.data(), type_name.size()), bits, encoding);
+            if (!type) continue;
             auto* lexical = lexical_scopes[binding.scope];
             // The instance, declaration span and binding ordinal identify this
             // object; distinct nodes must not merge same-line declarations.
@@ -397,7 +414,8 @@ core::Result<void> llvm_lowerer::lower_function(const intermediate::Function& fu
         if (valid_span(scope) && raw[scope.offset] == '{') {
             for (const auto& binding : function.debug_bindings) {
                 const bool record=bool(binding.direct_constructor) || binding.generated_construction;
-                if ((!record && count==1) || binding.excluded || binding.scope != 0 || !binding.begin_block ||
+                const bool reference=binding.type.reference_access==1 || binding.type.reference_access==2;
+                if ((!record && !reference && count==1) || binding.excluded || binding.scope != 0 || !binding.begin_block ||
                     binding.begin_block.index() >= count || !binding.begin || binding.ends.empty() ||
                     binding.parameter >= 65536 || !valid_span(binding.declaration)) continue;
                 const auto name = identifiers.find(binding.name);
@@ -410,7 +428,7 @@ core::Result<void> llvm_lowerer::lower_function(const intermediate::Function& fu
                 const auto& initial = begin_instructions[binding.begin - 1];
                 const auto* cls=record?program.find(binding.type.class_type):nullptr;
                 const auto* constructor=binding.direct_constructor?program.find(binding.direct_constructor):nullptr;
-                if (!record && (initial.kind != Instruction::Kind::Store || initial.arguments.size() != 2 ||
+                if (!record && !reference && (initial.kind != Instruction::Kind::Store || initial.arguments.size() != 2 ||
                     initial.arguments.front() != binding.address)) continue;
                 if (record && (!cls || !debug_record_shape(binding.type.class_type))) continue;
                 if (binding.direct_constructor && (!constructor || constructor->external || constructor->native_extern ||
@@ -475,7 +493,7 @@ core::Result<void> llvm_lowerer::lower_function(const intermediate::Function& fu
                 if (!distinct) continue;
                 for (auto& positions : ends) {
                     std::sort(positions.begin(), positions.end());
-                    if (record) positions.erase(std::unique(positions.begin(),positions.end()),positions.end());
+                    if (record || reference) positions.erase(std::unique(positions.begin(),positions.end()),positions.end());
                     else if (std::adjacent_find(positions.begin(),positions.end())!=positions.end()) distinct=false;
                 }
                 if (!distinct) continue;
@@ -512,7 +530,7 @@ core::Result<void> llvm_lowerer::lower_function(const intermediate::Function& fu
                             status=live;
                         }
                         if (status && std::binary_search(ends[block].begin(),ends[block].end(),i)) {
-                            if ((!record && status!=live) || (block==begin && i<=binding.begin)) { distinct=false; break; }
+                            if ((!record && !reference && status!=live) || (block==begin && i<=binding.begin)) { distinct=false; break; }
                             status=dead;
                         }
                         if (record && status==live && std::binary_search(changed_lifetimes[block].begin(),changed_lifetimes[block].end(),i)) {
@@ -520,6 +538,20 @@ core::Result<void> llvm_lowerer::lower_function(const intermediate::Function& fu
                         }
                         if (i==instructions.size()) break;
                         const auto& instruction=instructions[i];
+                        if (reference) {
+                            // The debug value is the actual typed pointer SSA result
+                            // established in the successful declaration block. The
+                            // reference itself is not a storage allocation.
+                            if (instruction.result==binding.address) {
+                                const auto* native=lower_type(instruction.type);
+                                if (allocated || block!=begin || i>=binding.begin ||
+                                    instruction.type!=binding.type || !native || !native->isPointerTy()) {
+                                    distinct=false; break;
+                                }
+                                allocated=true;
+                            }
+                            continue;
+                        }
                         if (instruction.result==binding.address) {
                             if (allocated || block!=begin || i>=binding.begin-1 ||
                                 instruction.kind!=Instruction::Kind::Allocate || instruction.boolean ||
@@ -577,7 +609,7 @@ core::Result<void> llvm_lowerer::lower_function(const intermediate::Function& fu
                         if (!distinct) break;
                     }
                     if ((incoming[block] && item.terminator.kind==Term::Kind::Return && status!=dead) ||
-                        aliases.contains(item.terminator.value) || aliases.contains(item.terminator.condition)) distinct=false;
+                        (!reference && (aliases.contains(item.terminator.value) || aliases.contains(item.terminator.condition)))) distinct=false;
                 }
                 if (!distinct || !allocated || (record && !constructed)) continue;
                 using K=frontend::Token::Kind;
@@ -590,7 +622,7 @@ core::Result<void> llvm_lowerer::lower_function(const intermediate::Function& fu
                 else if (kind==K::kw_i08 || kind==K::kw_i16 || kind==K::kw_i32 ||
                          kind==K::kw_i64 || kind==K::kw_ptrdiff) encoding=llvm::dwarf::DW_ATE_signed;
                 const auto bits=module.getDataLayout().getTypeAllocSizeInBits(lower_type(binding.type)).getFixedValue();
-                auto* type=record?debug_record_type(binding.type):debug_builder->createBasicType(
+                auto* type=record?debug_record_type(binding.type):binding.type.pointer_depth?debug_object_type(binding.type):debug_builder->createBasicType(
                     llvm::StringRef(type_name.data(),type_name.size()),bits,encoding);
                 if (!type) continue;
                 const auto& lines=debug_lines.at(source_id);
@@ -604,12 +636,28 @@ core::Result<void> llvm_lowerer::lower_function(const intermediate::Function& fu
         }
     }
 
+    // O0 native debuggers can locate a real reference value in a register or
+    // spill, but not an address that is only a constant frame-index expression.
+    // Materialize the actual pointer (never the referenced object) only for
+    // direct alloca-derived references with a static member/element path.
+    std::unordered_map<const DebugBinding*,llvm::Value*> reference_slots;
+    const auto static_stack_address=[](llvm::Value* value) {
+        for (usize depth=0;depth<64;++depth) {
+            value=value->stripPointerCasts();
+            if (llvm::isa<llvm::AllocaInst>(value)) return true;
+            auto* gep=llvm::dyn_cast<llvm::GetElementPtrInst>(value);
+            if (!gep || !gep->hasAllConstantIndices()) return false;
+            value=gep->getPointerOperand();
+        }
+        return false;
+    };
     for (const auto* block_pointer : order) {
         const auto& block = *block_pointer;
         llvm::IRBuilder<> builder {blocks.at(block.id)};
         auto emit_location = [&](const VariableLocation& variable, llvm::Value* address) {
             debug_builder->insertDbgValueIntrinsic(address, variable.variable,
-                debug_builder->createExpression({llvm::dwarf::DW_OP_deref}),
+                variable.binding->type.reference_access && !reference_slots.contains(variable.binding)?debug_builder->createExpression():
+                    debug_builder->createExpression({llvm::dwarf::DW_OP_deref}),
                 variable.location, builder.GetInsertBlock());
         };
         auto boundary = [&](usize index) {
@@ -622,9 +670,24 @@ core::Result<void> llvm_lowerer::lower_function(const intermediate::Function& fu
                 const auto block_index=block.id.index();
                 if (!cfg.incoming[block_index]) continue;
                 const auto& variable=cfg.variable;
-                if ((index==0 && cfg.incoming[block_index]==2) ||
-                    (variable.binding->begin_block==block.id && variable.binding->begin==index))
-                    emit_location(variable,values.at(variable.binding->address));
+                const bool starts=variable.binding->begin_block==block.id && variable.binding->begin==index;
+                if ((index==0 && cfg.incoming[block_index]==2) || starts) {
+                    auto* address=values.at(variable.binding->address);
+                    if (starts && variable.binding->type.reference_access && static_stack_address(address)) {
+                        auto& entry=generated->getEntryBlock();
+                        llvm::IRBuilder<> allocation_builder(&entry,entry.getFirstInsertionPt());
+                        auto* slot=allocation_builder.CreateAlloca(address->getType(),nullptr,"debug.reference");
+                        // A private pointer slot is a real native debugger location.
+                        // Preserve the actual store even if the program itself
+                        // never reads the debug slot. This does not copy, extend
+                        // or otherwise modify the referent's lifetime.
+                        auto* store=builder.CreateStore(address,slot,true);
+                        store->setDebugLoc(llvm::DILocation::get(context,0,0,debug_function));
+                        reference_slots.emplace(variable.binding,slot);
+                    }
+                    if (const auto slot=reference_slots.find(variable.binding);slot!=reference_slots.end()) address=slot->second;
+                    emit_location(variable,address);
+                }
                 if (std::binary_search(cfg.ends[block_index].begin(),cfg.ends[block_index].end(),index))
                     emit_location(variable,llvm::UndefValue::get(builder.getPtrTy()));
             }

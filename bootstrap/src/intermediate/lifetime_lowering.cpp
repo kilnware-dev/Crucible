@@ -1159,13 +1159,20 @@ core::Result<Value::ID> ast_lowerer::move_object_outcome(FunctionBuild& build, T
 }
 
 core::Result<void> ast_lowerer::destroy_local_binding(FunctionBuild& build, const LocalBinding& binding, SourceSpan span) {
-    if (!binding.address || binding.borrowed) return {};
+    if (!binding.address) return {};
     for (auto& debug : build.function.debug_bindings) {
-        if (debug.address != binding.address) continue;
+        // A reference can share the same SSA address as another designation.
+        // Close only this source declaration's debugger location, never the
+        // referent's owned storage or the location of another alias.
+        if (debug.address != binding.address || debug.name != binding.name ||
+            debug.declaration.file != binding.declaration.file ||
+            debug.declaration.offset != binding.declaration.offset ||
+            debug.declaration.length != binding.declaration.length) continue;
         const auto position = build.function.blocks.at(build.current_block.index()).instructions.size();
         debug.ends.push_back({build.current_block, position});
         if (!debug.end && build.function.blocks.size() == 1) debug.end = position;
     }
+    if (binding.borrowed) return {};
     const auto end_storage = [&] {
         if (!program.state_proofs) return;
         const auto position=build.function.blocks.at(build.current_block.index()).instructions.size();

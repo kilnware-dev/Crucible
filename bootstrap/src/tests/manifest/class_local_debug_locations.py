@@ -39,6 +39,8 @@ class unsupported_pair {
 };
 fn main(i32 argc, char** argv) -> i32 {
     observed_pair observed(3, 42);
+    observed_pair& reference = observed;
+    discard reference.get();
     observed_pair escaped(4, 17);
     observed_pair* address = &escaped;
     discard address;
@@ -84,7 +86,15 @@ with tempfile.TemporaryDirectory(prefix="class-debug-") as work:
         identity = local.group(1)
         assert re.search(r'#dbg_value\(ptr %[^,]+, !' + identity + r', !DIExpression\(DW_OP_deref\)', ir), ir
         assert re.search(r'#dbg_value\(ptr undef, !' + identity + r',', ir), ir
-    for name in ("unsupported", "address", "replaced"):
+    assert 'DILocalVariable(name: "address"' in ir, ir
+    reference = re.search(r'!(\d+) = distinct !DILocalVariable\(name: "reference",[^\n]*type: !(\d+)',ir)
+    assert reference,ir
+    identity,ref_type=reference.groups()
+    assert re.search(r'!'+ref_type+r' = !DIDerivedType\(tag: DW_TAG_reference_type',ir),ir
+    assert re.search(r'store volatile ptr %[^,]+, ptr %debug\.reference',ir),ir
+    assert re.search(r'#dbg_value\(ptr %debug\.reference[^,]*, !'+identity+r', !DIExpression\(DW_OP_deref\)',ir),ir
+    assert re.search(r'#dbg_value\(ptr undef, !'+identity+r',',ir),ir
+    for name in ("unsupported", "replaced"):
         assert f'DILocalVariable(name: "{name}"' not in ir, ir
     executable = root / ".build/debug" / ("app.exe" if sys.platform == "win32" else "app")
     assert subprocess.run([str(executable)], cwd=root, timeout=10).returncode == 0

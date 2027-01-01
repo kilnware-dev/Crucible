@@ -52,7 +52,9 @@ with tempfile.TemporaryDirectory(prefix="cfg-debug-") as work:
         identity = variable.group(1)
         assert re.search(r'#dbg_value\(ptr %[^,]+, !' + identity + r', !DIExpression\(DW_OP_deref\)', ir), ir
         assert len(re.findall(r'#dbg_value\(ptr undef, !' + identity + r',', ir)) >= 2, ir
-    for name in ("escaped", "address", "nested", "argv"):
+    for name in ("address", "argv"):
+        assert f'DILocalVariable(name: "{name}"' in ir, ir
+    for name in ("escaped", "nested"):
         assert f'DILocalVariable(name: "{name}"' not in ir, ir
     if sys.platform == "win32":
         pdb = root / ".build/debug/app.pdb"

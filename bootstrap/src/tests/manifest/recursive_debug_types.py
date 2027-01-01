@@ -32,6 +32,7 @@ import <std::optional>;
 import <std::string>;
 class implicit_wrapper {
     std::string value;
+    fn lookup(auto this) -> auto(this) std::string& | std::no_value { return @this.value; }
 };
 template<typename element_t>
 class slot_pool {
@@ -85,6 +86,14 @@ fn main(i32 argc, char** argv) -> i32 {
     @direct_string.append("hello", 5) ?? { case void: yield; default: return 3; };
     implicit_wrapper implicit_string;
     @implicit_string.value.append("world", 5) ?? { case void: yield; default: return 4; };
+    std::string* raw_string = &direct_string;
+    discard raw_string;
+    std::string& direct_ref = direct_string;
+    std::string& dispatched_ref = implicit_string.lookup() ?? {
+        case std::string& value: yield value;
+        case std::no_value: return 5;
+    };
+    if (direct_ref.size() != dispatched_ref.size()) { return 6; }
     slot_pool<i32> pool;
     registration owner;
     @owner.register_pool<i32>(@pool);
@@ -157,6 +166,16 @@ with tempfile.TemporaryDirectory(prefix='recursive-debug-types-') as work:
         assert member(string_fields,'data',0)==(0x0670,'char*')
         assert member(string_fields,'capacity',8)==(0x0023,'unsigned __int64')
         assert member(string_fields,'length',16)==(0x0023,'unsigned __int64')
+        for variable in ('raw_string','direct_ref','dispatched_ref'):
+            symbol=re.search(r'S_LOCAL[^\n]*`'+variable+r'`\n[^\n]*type=(0x[0-9A-Fa-f]+)[^\n]*\n[^\n]*S_DEFRANGE_',symbols)
+            assert symbol,variable
+            pointer=records[int(symbol.group(1),16)]
+            assert 'LF_POINTER' in pointer and 'kind = ptr64' in pointer,pointer
+            assert ('mode = ref' in pointer)==(variable!='raw_string'),pointer
+            pointed_id=int(re.search(r'referent = (0x[0-9A-Fa-f]+)',pointer).group(1),16)
+            if 'LF_MODIFIER' in records[pointed_id]:
+                pointed_id=int(re.search(r'referent = (0x[0-9A-Fa-f]+)',records[pointed_id]).group(1),16)
+            assert complete(pointed_id)==string_id,pointer
         pool_id,pool_fields=local('pool','slot_pool<i32>',48)
         slots_fields=record(complete(member(pool_fields,'slots',0)[0]),'std::vector<std::optional<i32>>',24)
         free_fields=record(complete(member(pool_fields,'free_slots',24)[0]),'std::vector<usize>',24)

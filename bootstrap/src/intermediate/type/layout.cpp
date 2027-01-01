@@ -124,10 +124,25 @@ void ast_lowerer::describe_local(LocalBinding& binding, SourceSpan span, core::S
 void ast_lowerer::debug_binding(FunctionBuild& build, const LocalBinding& binding, usize parameter, Function::ID direct_constructor, bool generated_construction) {
     if (build.debug_scope_stack.empty() || build.debug_scope_stack.back().second != build.scopes.size() ||
         !build.meta_expansion_path.empty() || !build.associated_scopes.empty() ||
-        binding.borrowed || binding.relocated || binding.type.pointer_depth || binding.type.reference_access ||
+        binding.relocated || binding.type.pointer_depth>64 || binding.type.reference_access ||
         !binding.address || !binding.declaration.file || !binding.declaration.length) return;
+    auto debug_type = binding.type;
+    if (binding.borrowed) {
+        // A declared reference names its actual SSA pointer from the successful
+        // binding expression (including result dispatch), not a new local copy.
+        if (parameter || direct_constructor || generated_construction || !program.state_proofs) return;
+        const auto found = build.value_types.find(binding.address);
+        if (found==build.value_types.end()) return;
+        debug_type=found->second;
+        if (!debug_type.pointer_depth || debug_type.pointer_depth>64 ||
+            (debug_type.reference_access!=1 && debug_type.reference_access!=2)) return;
+        auto designated=debug_type;
+        designated.reference_access=0;
+        designated.remove_pointers();
+        if (designated!=binding.type) return;
+    }
     using K = frontend::Token::Kind;
-    switch (builtin_kind(binding.type)) {
+    if (!debug_type.pointer_depth) switch (builtin_kind(binding.type)) {
         case K::kw_bool: case K::kw_i08: case K::kw_i16: case K::kw_i32: case K::kw_i64:
         case K::kw_u08: case K::kw_u16: case K::kw_u32: case K::kw_u64:
         case K::kw_f32: case K::kw_f64: case K::kw_ptrdiff: case K::kw_usize: break;
@@ -144,7 +159,7 @@ void ast_lowerer::debug_binding(FunctionBuild& build, const LocalBinding& bindin
     const auto name = sources.identifier_table().find(binding.name);
     if (name.empty() || name.front() == '$') return;
     auto& bindings = build.function.debug_bindings;
-    bindings.push_back({binding.name, binding.type, binding.address, binding.declaration,
+    bindings.push_back({binding.name, debug_type, binding.address, binding.declaration,
         build.debug_scope_stack.back().first, bindings.size(), parameter,
         build.function.blocks.at(build.current_block.index()).instructions.size(), std::nullopt, false,
         build.current_block, {}, direct_constructor, generated_construction});
@@ -153,7 +168,7 @@ void ast_lowerer::debug_binding(FunctionBuild& build, const LocalBinding& bindin
 void ast_lowerer::exclude_debug_binding(FunctionBuild& build, Value::ID address, bool nonconsuming_reference) {
     for (auto& binding : build.function.debug_bindings) {
         if (binding.address != address) continue;
-        if (binding.direct_constructor || binding.generated_construction) {
+        if (binding.direct_constructor || binding.generated_construction || binding.type.reference_access) {
             if (nonconsuming_reference) continue;
             // Explicit relinquishment ends the old debugger location, never
             // retroactively hides the successfully constructed object.
