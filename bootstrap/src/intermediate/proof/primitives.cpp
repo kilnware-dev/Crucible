@@ -10,6 +10,69 @@
 
 namespace intermediate::proof {
 
+// A composed pointer offset and its complementary count can contain partial
+// expansions from different depths of the same immutable arithmetic DAG.
+// Canonicalize their remaining exact origins together, once per read, only
+// after the ordinary affine range proof declines. This is arithmetic evidence,
+// never a construction or initialization fact. Bound the traversal by the
+// existing 128-node local inference slice and affine_add's 32-term limit.
+static std::optional<AffineBound> canonical_read_affine_end(const State& state,const AffineBound& input) {
+    const auto proved_origin=[](const Value& value)->const Value::NumericOrigin* {
+        if (!value.numeric_origin || !value.numeric_origin->no_wrap) return nullptr;
+        const auto& origin=*value.numeric_origin;
+        if (origin.operation!=K::none && origin.operation!=K::punc_plus && origin.operation!=K::punc_minus &&
+            origin.operation!=K::punc_star) return nullptr;
+        return &origin;
+    };
+    std::set<Id> nodes;std::vector<Id> pending;
+    for (const auto& [id,coefficient]:input.terms) if (coefficient) pending.push_back(id);
+    while (!pending.empty()) {
+        const auto id=pending.back();pending.pop_back();
+        if (!nodes.insert(id).second) continue;
+        if (nodes.size()>128) return {};
+        const auto found=state.symbols.find(id);
+        if (!id || found==state.symbols.end() || found->second.type.pointer_depth) return {};
+        if (const auto* origin=proved_origin(found->second)) {
+            // Actual remembered value origins precede their result identity.
+            // Reject malformed or cyclic evidence rather than following it.
+            if (!origin->left || origin->left>=id || (origin->operation!=K::none &&
+                (!origin->right || origin->right>=id))) return {};
+            pending.push_back(origin->left);
+            if (origin->operation!=K::none) pending.push_back(origin->right);
+        }
+    }
+    std::map<Id,AffineBound> canonical;
+    for (auto id:nodes) {
+        const auto& value=state.symbols.at(id);
+        AffineBound opaque{{{id,1}},0};
+        if (const auto* origin=proved_origin(value)) {
+            const auto& left=canonical.at(origin->left);
+            std::optional<AffineBound> expression;
+            if (origin->operation==K::none) expression=left;
+            else {
+                const auto& right=canonical.at(origin->right);
+                if (origin->operation==K::punc_plus || origin->operation==K::punc_minus)
+                    expression=affine_add(left,right,origin->operation==K::punc_plus?1:-1);
+                else if (left.terms.empty()) expression=affine_scale(right,left.constant);
+                else if (right.terms.empty()) expression=affine_scale(left,right.constant);
+            }
+            // Do not substitute any unproved product or overflowing symbolic
+            // coefficient. Its own immutable value identity remains distinct.
+            if (expression) opaque=std::move(*expression);
+        } else if (!value.numeric_origin) {
+            const auto interval=state.interval(value);
+            if (interval.exact()) opaque=AffineBound{{},interval.low};
+        }
+        canonical.emplace(id,std::move(opaque));
+    }
+    AffineBound result{{},input.constant};
+    for (const auto& [id,coefficient]:input.terms) if (coefficient) {
+        auto next=affine_add(std::move(result),canonical.at(id),coefficient);
+        if (!next) return {};
+        result=std::move(*next);
+    }
+    return result;
+}
 // These transfers are selected only by the validated proof-only call path.
 // A read is an obligation, not a way to turn raw storage into live bytes.
 void Engine::require_read_bytes(State& state,const Value& pointer,const Value& amount,SourceSpan span) {
@@ -79,6 +142,21 @@ void Engine::require_read_bytes(State& state,const Value& pointer,const Value& a
         if (start && bytes && finish && extent.exact() && extent.low>=0 &&
             affine_order(state,{},*start) && affine_order(state,{},*bytes) &&
             affine_order(state,*finish,AffineBound{{},extent.low})) return;
+        // Independent numeric bounds already prove the actual byte offset
+        // and count nonnegative. For their end, recover exact cancellation
+        // hidden by earlier partial affine expansions; retain every existing
+        // storage/lifetime gate above and the same exact literal extent.
+        if (start && bytes && finish && extent.exact() && extent.low>=0 &&
+            !std::getenv("CRUCIBLE_DISABLE_READ_AFFINE_CANONICAL") &&
+            ((address.offset.low_known && address.offset.low>=0) || affine_order(state,{},*start)) &&
+            ((count.low_known && count.low>=0) || affine_order(state,{},*bytes))) {
+            if (const auto canonical=canonical_read_affine_end(state,*finish);
+                canonical && affine_order(state,*canonical,AffineBound{{},extent.low})) {
+                if (trace) std::fprintf(stderr,"NATIVE_READ_TRACE literal canonical affine end accepted prior_terms=%zu canonical_terms=%zu\n",
+                    finish->terms.size(),canonical->terms.size());
+                return;
+            }
+        }
         if (trace) std::fprintf(stderr,"NATIVE_READ_TRACE literal affine bounds rejected extent=%lld start=%d bytes=%d finish=%d\n",
             static_cast<long long>(extent.low),bool(start),bool(bytes),bool(finish));
     }
