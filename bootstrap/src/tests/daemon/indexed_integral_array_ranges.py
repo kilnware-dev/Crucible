@@ -29,9 +29,11 @@ cases=[
     ('exact-user-guarded-array',source,None),
     ('index-refinement-excludes-extreme',source.replace('{1, 2, 3}','{1, 2, -2147483648}').replace('argc < 3','argc < 2'),None),
     ('reachable-extreme-rejects-overflow',source.replace('{1, 2, 3}','{1, 2, -2147483648}'),'signed arithmetic requires proof'),
-    ('unguarded-array-index',source.replace('argc < 3','argc < 4'),'memory access'),
+    ('unguarded-array-index',source.replace('argc < 3','argc < 4'),'access ends at byte 16 but only 12 bytes are proven available'),
     ('updated-exact-value',source.replace('    if (argc','    values[1] = -2147483648;\n    if (argc'),'signed arithmetic requires proof'),
     ('symbolic-write-not-stale',source.replace('        return','        values[(usize)argc] = -2147483648;\n        return'),'signed arithmetic requires proof'),
+    ('alias-write-not-stale',source.replace('    if (argc','    mut i32* alias=&values[1]; *alias=-2147483648;\n    if (argc'),'signed arithmetic requires proof'),
+    ('bounded-different-symbolic-write-not-stale',source.replace('        return','        usize index=(usize)argc;\n        if (argc<2) { values[index+1]=-2147483648; }\n        return').replace('values[(usize)argc] - 2','values[(usize)argc + 1] - 2').replace('argc < 3','argc < 2'),'signed arithmetic requires proof'),
     ('compact-zero-default',source.replace('i32[3] values = {1, 2, 3};','i32[3] values;'),None),
     ('compact-zero-exact-override',source.replace('i32[3] values = {1, 2, 3};','i32[3] values; values[1] = -2147483648;'),'signed arithmetic requires proof'),
 ]
