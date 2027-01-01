@@ -166,7 +166,7 @@ with tempfile.TemporaryDirectory(prefix="crucible-batch-debug-") as directory:
             batch(root, "build", "app", 0)
             assert run_process([str(output(root, "app"))], cwd=root, timeout=30).returncode == 5
             if os.name == "nt" and setting:
-                assert (root / ".build/debug/app.exe.pdb").is_file()
+                assert (root / ".build/debug/app.pdb").is_file()
     for setting in ("debug: maybe", "debug: true\n    debug: false"):
         (root / "cinnabar.yaml").write_text('version: "2026.12"\nprofiles:\n  debug:\n    optimization: O0\n    ' + setting + '\n' + targets, encoding="utf-8")
         result = batch(root, "build", "app", 2)
@@ -341,7 +341,9 @@ fn escaping(i32 incoming) -> i32 {
 }
 fn branching(i32 brancharg) -> i32 {
     i32 branched = brancharg;
-    if (branched > 0) { return branched; }
+    if (branched > 0) { i32 nested = branched; discard nested; return branched; }
+    i32 late = branched;
+    discard late;
     return 0;
 }
 fn siblings(i32 sibling_arg) -> i32 {
@@ -377,8 +379,14 @@ fn main(i32 argc, char** argv) -> i32 {
                 f'encoding: DW_ATE_{encoding})') in ir, ir
     same = re.findall(r'!(\d+) = distinct !DILocalVariable\(name: "same", scope: !(\d+), [^\n]*', ir)
     assert len(same) == 2 and same[0][1] != same[1][1], ir
-    for name in ("escaped", "address", "brancharg", "branched"):
+    for name in ("escaped", "address", "nested"):
         assert f'DILocalVariable(name: "{name}"' not in ir, ir
+    for name in ("brancharg", "branched", "late"):
+        variable = re.search(r'!(\d+) = distinct !DILocalVariable\(name: "' + name + r'",[^\n]*', ir)
+        assert variable, ir
+        identity = variable.group(1)
+        assert re.search(r'#dbg_value\(ptr %[^,]+, !' + identity + r', !DIExpression\(DW_OP_deref\)', ir), ir
+        assert len(re.findall(r'#dbg_value\(ptr undef, !' + identity + r',', ir)) >= (1 if name == "late" else 2), ir
     if dwarfdump and sys.platform.startswith("linux"):
         artifact = output(root, "app")
         inspect([dwarfdump, "--verify", str(artifact)])
@@ -406,6 +414,8 @@ fn main(i32 argc, char** argv) -> i32 {
         for name, _, _, _, code in types:
             assert re.search(r'S_LOCAL[^\n]*`' + name + r'`\n\s*type=0x' + code +
                              r'[^\n]*\n[^\n]*S_DEFRANGE_FRAMEPOINTER_REL', pdb), pdb
-        for name in ("escaped", "address", "brancharg", "branched"):
+        for name in ("escaped", "address", "nested"):
             assert not re.search(r'S_LOCAL[^\n]*`' + name + r'`', pdb), pdb
-        print("PASS native COFF/PDB scalar primitive types and conservative omissions")
+        for name in ("brancharg", "branched", "late"):
+            assert re.search(r'S_LOCAL[^\n]*`' + name + r'`\n[^\n]+\n[^\n]*S_DEFRANGE_FRAMEPOINTER_REL', pdb), pdb
+        print("PASS native COFF/PDB scalar primitive types, CFG bindings and conservative omissions")

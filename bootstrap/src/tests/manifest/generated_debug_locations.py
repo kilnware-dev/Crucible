@@ -53,5 +53,5 @@ with tempfile.TemporaryDirectory(prefix="generated-debug-") as work:
     exe = root / ".build/debug" / ("app.exe" if sys.platform == "win32" else "app")
     assert subprocess.run([str(exe)], cwd=root, timeout=10).returncode == 0
     if sys.platform == "win32":
-        assert exe.with_name(exe.name + ".pdb").is_file()
+        assert exe.with_suffix(".pdb").is_file()
     print("PASS generated nested registry destructor calls have valid debug locations; source debug and proofs remain enabled")
