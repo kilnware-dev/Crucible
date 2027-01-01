@@ -4023,7 +4023,7 @@ bool Engine::summarize_readonly_retry_loop(const Function& fn,State& state,Frame
 // An early exit is kept as a separate outcome, not merged into the backedge.
 // Ordinary native code is untouched. Only an explicit proof-only nonalertable
 // sleep claim can admit its checked single native observation into induction.
-bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,Function::BasicBlock::ID& block_id,std::vector<LoopExit>& side_exits,bool early,bool recursive_arithmetic,bool allow_uniform_fill,bool* attempted_fill) {
+bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,Function::BasicBlock::ID& block_id,std::vector<LoopExit>& side_exits,bool early,bool recursive_arithmetic,bool allow_uniform_fill,bool* attempted_fill,bool equality_scan) {
     if (!state.integer_disjunctions.empty() || !state.unary_scalar_relations.empty()) return false;
     if (attempted_fill) *attempted_fill=false;
     if (receiver_trace || !state.abstract_fields.empty() || !state.abstract_distinct.empty()) return false;
@@ -4736,6 +4736,176 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
     for (auto block:*body) if (!check_block(fn.blocks.at(block.index()),false)) return (prefix_note("check_block",__LINE__),false);
     if (carried.empty() || carried.size()>8) return (prefix_note("check_block",__LINE__),false);
     for (auto region:stable_address_cells) if (carried.contains(region)) return (prefix_note("check_block",__LINE__),false);
+    if (equality_scan) {
+        // A small bounded comparison can otherwise fork one mismatch path per
+        // byte. Admit only the source equality scan, not arbitrary read-only
+        // functions or a spelling of a library function. The existing actual
+        // inductive interpreter below still validates every access/exit and
+        // restores the invariant on the actual continuing edge.
+        const auto reject=[&](int line) { return (prefix_note("equality_shape",line),false); };
+        if (!body_if_true || carried.size()!=1 || !prefix_writes.empty() || byte_copy_store || receiver_call || has_nonlocal_call ||
+            !state.running_program || state.infer_requirements || state.independent_library_globals || !state.loop_read_bounds.empty() ||
+            !state.borrowed_native_regions.empty() || !state.native_scalar_resources.empty() || !state.pending_relinquish.empty() ||
+            !state.held_mutexes.empty() || !state.pending_mutex_acquires.empty()) return reject(__LINE__);
+        const auto rank=carried.begin()->first;
+        const auto& cell=carried.begin()->second;
+        const auto& slot=state.regions.at(rank);
+        const auto count=state.interval(slot.cells.at(0).value);
+        if (slot.owner_frame!=frame.id || slot.storage_frame!=frame.id || slot.native_exposed || slot.native_global_publication_blocked ||
+            builtin(cell.type)!=K::kw_usize || !count.exact() || count.low!=1 || cell.stores.size()!=1) return reject(__LINE__);
+        const auto definition=[&](intermediate::Value::ID id)->const I* {
+            if (!id) return nullptr;
+            const auto found=loop_defs.find(id.index());
+            return found==loop_defs.end()?nullptr:found->second;
+        };
+        const auto rank_load=[&](intermediate::Value::ID id) {
+            const auto* ins=definition(id);
+            return ins && ins->kind==I::Kind::Load && ins->arguments.size()==1 && same_object_type(ins->type,cell.type) &&
+                local_cell(ins->arguments.front(),cell.type)==rank;
+        };
+        const auto* condition=definition(test.terminator.condition);
+        if (!condition || condition->kind!=I::Kind::Binary || condition->operation!=K::punc_lchevron || condition->arguments.size()!=2 ||
+            !same_object_type(condition->operand_type,cell.type) || !rank_load(condition->arguments.front())) return reject(__LINE__);
+        const auto* increment=definition(cell.stores.front()->arguments.back());
+        if (!increment || increment->kind!=I::Kind::Binary || increment->operation!=K::punc_plus || increment->arguments.size()!=2 ||
+            !same_object_type(increment->type,cell.type) || !same_object_type(increment->operand_type,cell.type)) return reject(__LINE__);
+        const auto one=[&](intermediate::Value::ID id) {
+            const auto* ins=definition(id);
+            return ins && ins->kind==I::Kind::Integer && ins->integer=="1" && same_object_type(ins->type,cell.type);
+        };
+        if (!((rank_load(increment->arguments[0]) && one(increment->arguments[1])) ||
+              (rank_load(increment->arguments[1]) && one(increment->arguments[0])))) return reject(__LINE__);
+        const I* mismatch=nullptr;
+        Block mismatch_exit{};
+        for (auto id:*body) {
+            const auto& term=fn.blocks.at(id.index()).terminator;
+            if (term.kind!=Term::Kind::ConditionalBranch) continue;
+            if (mismatch) return reject(__LINE__);
+            mismatch=definition(term.condition);
+            if (!mismatch || mismatch->kind!=I::Kind::Binary || mismatch->arguments.size()!=2 ||
+                !((mismatch->operation==K::punc_exclamationequal && !can_return(term.target) && can_return(term.alternate_target)) ||
+                  (mismatch->operation==K::punc_equalequal && can_return(term.target) && !can_return(term.alternate_target)))) return reject(__LINE__);
+            mismatch_exit=can_return(term.target)?term.alternate_target:term.target;
+        }
+        if (!mismatch) return reject(__LINE__);
+        // Only accept the literal Boolean returns of the equality scan. Its
+        // actual exit blocks (including cleanup) will still execute normally.
+        const auto returns_bool=[&](Block entry,bool expected) {
+            // Return lowering creates the literal SSA value before ordinary
+            // local destruction. A hidden destruction flag can introduce
+            // an acyclic conditional cleanup edge and a join before Return.
+            // Require every reachable return to use a proved Boolean literal
+            // dominating it, not just one possible cleanup route. These
+            // instructions still execute in the ordinary exit interpreter.
+            if (!entry || entry.index()>=fn.blocks.size() || in_loop(entry)) return false;
+            std::set<usize> nodes{entry.index()};
+            std::vector<Block> pending{entry};
+            std::map<usize,std::vector<usize>> edges;
+            std::map<usize,usize> indegree;
+            for (usize index=0;index<pending.size();++index) {
+                if (nodes.size()>32) return false;
+                const auto current=pending[index];
+                const auto& term=fn.blocks.at(current.index()).terminator;
+                const auto edge=[&](Block next) {
+                    if (!next || next.index()>=fn.blocks.size() || in_loop(next)) return false;
+                    edges[current.index()].push_back(next.index());++indegree[next.index()];
+                    if (nodes.insert(next.index()).second) pending.push_back(next);
+                    return true;
+                };
+                if (term.kind==Term::Kind::Return) continue;
+                if (term.kind!=Term::Kind::Branch && term.kind!=Term::Kind::ConditionalBranch) return false;
+                if (!edge(term.target) || (term.kind==Term::Kind::ConditionalBranch && !edge(term.alternate_target))) return false;
+            }
+            if (indegree[entry.index()]) return false;
+            std::vector<usize> ready{entry.index()};
+            std::map<usize,std::set<usize>> dominating_constants;
+            dominating_constants.emplace(entry.index(),std::set<usize>{});
+            usize processed=0,returns=0;
+            while (!ready.empty()) {
+                const auto current=ready.back();ready.pop_back();++processed;
+                auto& constants=dominating_constants.at(current);
+                const auto& block=fn.blocks.at(current);
+                for (const auto& ins:block.instructions)
+                    if (ins.kind==I::Kind::Boolean && ins.result && ins.boolean==expected && builtin(ins.type)==K::kw_bool && !ins.type.pointer_depth)
+                        constants.insert(ins.result.index());
+                const auto& term=block.terminator;
+                if (term.kind==Term::Kind::Return) {
+                    if (!term.value || !constants.contains(term.value.index())) return false;
+                    ++returns;
+                }
+                for (auto next:edges[current]) {
+                    auto [at,inserted]=dominating_constants.try_emplace(next,constants);
+                    if (!inserted) std::erase_if(at->second,[&](usize value) {return !constants.contains(value);});
+                    if (!--indegree.at(next)) ready.push_back(next);
+                }
+            }
+            return processed==nodes.size() && returns;
+        };
+        if (!returns_bool(mismatch_exit,false) || !returns_bool(exit,true)) return reject(__LINE__);
+        // Prove the two input bases and comparison bound do not depend on the
+        // carried rank. They may be ordinary read-only member designations.
+        const auto stable_input=[&](auto&& self,intermediate::Value::ID id,usize depth)->bool {
+            if (!id || depth>8 || rank_load(id)) return false;
+            const auto* ins=definition(id);
+            if (!ins) return frame.values.contains(id.index());
+            if (ins->kind==I::Kind::Integer || ins->kind==I::Kind::Boolean) return true;
+            if (ins->arguments.size()!=1) return false;
+            if (ins->kind!=I::Kind::Load && ins->kind!=I::Kind::FieldAddress &&
+                !(ins->kind==I::Kind::Conversion && ins->type.pointer_depth && ins->operand_type.pointer_depth)) return false;
+            return self(self,ins->arguments.front(),depth+1);
+        };
+        if (!stable_input(stable_input,condition->arguments.back(),0)) return reject(__LINE__);
+        std::set<const I*> element_offsets;
+        std::array<Id,2> bases{};
+        for (usize index=0;index<bases.size();++index) {
+            const auto* read=definition(mismatch->arguments[index]);
+            if (!read || read->kind!=I::Kind::Load || read->arguments.size()!=1 || read->type.pointer_depth || read->type.reference_access ||
+                (builtin(read->type)!=K::kw_char && builtin(read->type)!=K::kw_u08) || !same_object_type(read->type,mismatch->operand_type)) return reject(__LINE__);
+            const auto* offset=definition(read->arguments.front());
+            if (!offset || offset->kind!=I::Kind::PointerOffset || offset->operation==K::punc_minus || offset->arguments.size()!=2 ||
+                !same_object_type(offset->operand_type,read->type) || !rank_load(offset->arguments.back()) ||
+                !stable_input(stable_input,offset->arguments.front(),0)) return reject(__LINE__);
+            element_offsets.insert(offset);
+            // Actual prior-iteration designations select a candidate only.
+            // The widened iteration reevaluates both source loads itself.
+            const auto found=frame.values.find(offset->arguments.front().index());
+            if (found==frame.values.end()) return reject(__LINE__);
+            const auto& address=found->second.address;
+            if (address.kind!=AddressKind::Region || address.sum_member || address.offset_symbol || !address.offset.exact() || address.offset.low!=0 ||
+                address.scalar_lifetime || address.prefix_origin || !state.regions.contains(address.region)) return reject(__LINE__);
+            const auto& region=state.regions.at(address.region);
+            if (region.alive!=Liveness::Live || region.nullness!=Nullness::NonNull || !region.read_only || !region.readable ||
+                region.storage_ended || region.discarded_range || region.initialization_forgotten || region.native_exposed || region.native_global_publication_blocked ||
+                region.parent || region.backing || region.has_objects() || !region.possible_releases.empty() ||
+                !same_object_type(region.object_type,read->type)) return reject(__LINE__);
+            bases[index]=address.region;
+        }
+        const auto& lhs=state.regions.at(bases[0]);const auto& rhs=state.regions.at(bases[1]);
+        const auto literal=[](const Region& r) { return r.kind==RegionKind::Literal && r.initialized_all && r.extent.exact(); };
+        const auto unknown_string=[](const Region& r) { return r.kind==RegionKind::External && r.terminated_string && r.native_entry_string_source && !r.native_entry_argv_invalidated; };
+        // Preserve the exact ordinary replay of known literal/known literal
+        // comparisons. The source startup-backed unknown string is the first
+        // admitted readonly range; no authority is inferred from its type.
+        if (!((literal(lhs) && unknown_string(rhs)) || (literal(rhs) && unknown_string(lhs)))) return reject(__LINE__);
+        const auto pure_block=[&](const Function::BasicBlock& block) {
+            for (const auto& ins:block.instructions) {
+                switch (ins.kind) {
+                case I::Kind::Integer:case I::Kind::Boolean:case I::Kind::ZeroInitialize:case I::Kind::NullPointer:
+                case I::Kind::FieldAddress:case I::Kind::Allocate:case I::Kind::Load:case I::Kind::Store:break;
+                case I::Kind::Conversion:
+                    if (ins.operand_type.pointer_depth!=ins.type.pointer_depth && (ins.operand_type.pointer_depth || ins.type.pointer_depth)) return false;
+                    break;
+                case I::Kind::PointerOffset:if (!element_offsets.contains(&ins)) return false;break;
+                case I::Kind::Binary:if (&ins!=condition && &ins!=mismatch && &ins!=increment) return false;break;
+                default:return false;
+                }
+            }
+            return true;
+        };
+        if (!pure_block(test)) return reject(__LINE__);
+        for (auto id:*body) if (!pure_block(fn.blocks.at(id.index()))) return reject(__LINE__);
+        prefix_note("equality_candidate",__LINE__);
+    }
     if (!prefix_writes.empty() && (early || recursive_arithmetic || has_nonlocal_call ||
         !state.pending_relinquish.empty() || !state.held_mutexes.empty() || !state.pending_mutex_acquires.empty() ||
         std::any_of(carried.begin(),carried.end(),[&](const auto& cell){
@@ -5705,6 +5875,7 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
             for (auto value:body_defs) exit_frame.values.erase(value);
             state=std::move(exiting);frame=std::move(exit_frame);block_id=exit;
             side_exits=std::move(candidate_exits);
+            if (equality_scan) prefix_note("equality_accepted",__LINE__);
             return true;
         } catch (const Failure& failure) {
             if (prefix_trace) std::fprintf(stderr,"PROOF_PREFIX_TRACE checked_failure=%s\n",failure.error.message().c_str());
@@ -6421,6 +6592,26 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                 std::vector<Outcome> retry_terminations;
                 if (summarize_readonly_retry_loop(fn,state,frame,block_id,retry_terminations)) {
                     for (auto& outcome:retry_terminations) complete_outcome(std::move(outcome));
+                    continue;
+                }
+            }
+            // Short exact-bounded equality scans otherwise fork one mismatch
+            // per byte before the generic loop threshold. Try the more narrow
+            // source-readonly slice on the second actual header. No failure or
+            // declined candidate changes ordinary short-circuit execution.
+            if (visits==2 && !progress_probe && !progress_probe_depth && !receiver_trace && !retry_trace &&
+                !scalar_partition_probe_depth && !optional_source_inference && independent_object_inference_probe_depth==1 &&
+                !std::getenv("CRUCIBLE_DISABLE_READONLY_EQUALITY_INDUCTION") && exact_rank_context(state) && state.running_program &&
+                state.native_window_classes.empty() && !fn.external && !fn.abstract_contract && !fn.native_extern && !fn.inline_imported &&
+                fn.function_abi.empty() && !fn.return_type.pointer_depth && !fn.return_type.reference_access && builtin(fn.return_type)==K::kw_bool &&
+                candidate_header.terminator.kind==Term::Kind::ConditionalBranch && !candidate_header.instructions.empty() &&
+                candidate_header.instructions.back().kind==I::Kind::Binary && candidate_header.instructions.back().operation==K::punc_lchevron) {
+                std::vector<LoopExit> equality_exits;
+                if (summarize_scalar_loop(fn,state,frame,block_id,equality_exits,false,false,false,nullptr,true)) {
+                    for (auto at=equality_exits.rbegin();at!=equality_exits.rend();++at) {
+                        ++paths;
+                        queue_resume(Resume{std::move(at->state),std::move(at->frame),at->block,0});
+                    }
                     continue;
                 }
             }

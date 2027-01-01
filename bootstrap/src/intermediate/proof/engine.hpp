@@ -348,7 +348,7 @@ private:
     bool input_class_destructor_probe(const Function*,Type,SourceSpan);
     bool class_tail_contains(const State&,const Region&,i64 offset) const;
     Value materialize_class_tail(State&,Id backing,i64 offset,Type pointer_type,SourceSpan);
-    bool summarize_scalar_loop(const Function&,State&,Frame&,Function::BasicBlock::ID&,std::vector<LoopExit>&,bool early=false,bool recursive_arithmetic=false,bool allow_uniform_fill=true,bool* attempted_fill=nullptr);
+    bool summarize_scalar_loop(const Function&,State&,Frame&,Function::BasicBlock::ID&,std::vector<LoopExit>&,bool early=false,bool recursive_arithmetic=false,bool allow_uniform_fill=true,bool* attempted_fill=nullptr,bool equality_scan=false);
     bool summarize_readonly_retry_loop(const Function&,State&,Frame&,Function::BasicBlock::ID&,std::vector<Outcome>&);
     void instruction(const Function&, const I&, State&, Frame&);
     std::vector<Outcome> call(const Function&, State, const std::vector<Value>&, Id, SourceSpan);

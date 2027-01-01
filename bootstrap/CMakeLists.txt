@@ -442,6 +442,9 @@ if(BUILD_TESTING)
     add_test(NAME daemon_reference_member_proofs COMMAND "${Python3_EXECUTABLE}" -E -u
         "${CMAKE_CURRENT_SOURCE_DIR}/src/tests/daemon/reference_member_proofs.py" $<TARGET_FILE:Crucible>)
     set_tests_properties(daemon_reference_member_proofs PROPERTIES LABELS integration TIMEOUT 120)
+    add_test(NAME daemon_readonly_equality_induction_proofs COMMAND "${Python3_EXECUTABLE}" -E -u
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/tests/daemon/readonly_equality_induction_proofs.py" $<TARGET_FILE:Crucible>)
+    set_tests_properties(daemon_readonly_equality_induction_proofs PROPERTIES LABELS integration TIMEOUT 120)
     add_test(NAME daemon_class_state_proofs COMMAND "${Python3_EXECUTABLE}" -E -u
         "${CMAKE_CURRENT_SOURCE_DIR}/src/tests/daemon/class_state_proofs.py" $<TARGET_FILE:Crucible>)
     set_tests_properties(daemon_class_state_proofs PROPERTIES LABELS integration TIMEOUT 120)
