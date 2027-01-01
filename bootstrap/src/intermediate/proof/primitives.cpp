@@ -4351,6 +4351,15 @@ std::vector<Outcome> Engine::apply_primitive(const Function& fn,const Primitive&
     if (p.kind == Primitive::Kind::Acquire) {
         const auto& length = args.at(*p.extent_parameter);
         auto extent = state.interval(length);
+        // A strict acquisition can establish its positive extent through the
+        // same immutable integer DAG used for backing bounds. Retain the
+        // proved minimum in this new region only; the symbol's machine range
+        // and all alignment, release and lifetime obligations remain unchanged.
+        if (p.nonzero_extent && (!extent.low_known || extent.low<=0) &&
+            proven_integer_at_least(state,length.symbol,1)) {
+            extent.low=1;
+            extent.low_known=true;
+        }
         if (!extent.low_known || extent.low < 0)
             fail(span, "acquisition size is not a proven nonnegative byte count");
         if (p.nonzero_extent && extent.low<=0)
