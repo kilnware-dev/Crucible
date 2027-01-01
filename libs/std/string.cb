@@ -481,7 +481,10 @@ namespace std {
 
         fn equals(this, basic_string_view other) -> bool {
             if (this.count != other.count) { return false; }
-            return this.matches_at(other, 0);
+            for (usize index = 0; index < this.count; ++index) {
+                if (this.pointer[index] != other.pointer[index]) { return false; }
+            }
+            return true;
         }
 
         fn operator==(this, basic_string_view other) -> bool {
