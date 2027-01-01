@@ -79,7 +79,13 @@ void llvm_lowerer::begin_debug_function(const intermediate::Function& function, 
 
 void llvm_lowerer::debug_location(llvm::IRBuilder<>& builder, SourceSpan span, SourceSpan owner) {
     builder.SetCurrentDebugLocation({});
-    if (!debug_function || !span.file || span.file != owner.file || !span.length) return;
+    if (!debug_function) return;
+    // Generated cleanup and other synthetic operations may lack a representable
+    // source span. LLVM nevertheless requires a location on inlinable calls
+    // inside a debug subprogram. Line zero denotes compiler-generated code;
+    // do not attribute such operations to an unrelated user source line.
+    builder.SetCurrentDebugLocation(llvm::DILocation::get(context, 0, 0, debug_function));
+    if (!span.file || span.file != owner.file || !span.length) return;
     const auto id = span.file.index();
     const auto& raw = *program.debug_sources.at(id).raw;
     if (span.offset >= raw.size()) return;
