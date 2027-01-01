@@ -2,6 +2,7 @@
 #include "core/native_target.hpp"
 #include "tests/project.hpp"
 #include "frontend/meta_selection.hpp"
+#include "intermediate/proof/suspended_state.hpp"
 
 #include <catch2/catch_test_macros.hpp>
 #include <chrono>
@@ -15,6 +16,84 @@ core::DiagnosticOptions json_diagnostics() {
     options.format = core::DiagnosticFormat::json;
     return options;
 }
+}
+
+TEST_CASE("Suspended proof outcome restores exact additions, deletions and ordered histories") {
+    using namespace intermediate::proof;
+    State baseline;
+    for (Id id=1;id<=600;++id) {
+        Region region;region.kind=RegionKind::Stack;region.alive=Liveness::Live;
+        region.extent=Interval::constant(static_cast<i64>(id));
+        baseline.regions.emplace(id,region);
+        Value value;value.symbol=id;value.range=region.extent;
+        baseline.symbols.emplace(id,value);baseline.intervals.emplace(id,value.range);
+    }
+    baseline.next_id=2000;
+    baseline.set_interval(50,{1,10});REQUIRE(baseline.refine_disjunction(50,{{1,2},{7,10}}));
+    baseline.symbols.at(60).range={0,10};baseline.symbols.at(61).range={1,2};
+    baseline.set_interval(60,{0,10});baseline.set_interval(61,{1,2});
+    REQUIRE(baseline.install_scalar_relation(60,61,{{{0,2},1},{{3,6},2},{{7,10},1}}));
+    baseline.disjoint={{1,2},{2,3}};baseline.less_equal={{1,2},{2,3}};baseline.strict_less={{1,2}};
+    baseline.pointer_offsets.emplace(601,AffineBound{{{1,1}},2});
+    const std::array<u64,6> first_expression{1,2,3,4,5,6};
+    baseline.integer_expression_values.emplace(first_expression,1);
+    baseline.assumptions={"first","second"};baseline.requirements={"first"};baseline.effects={"first","different","last"};
+    State altered=baseline;
+    altered.regions.erase(7);altered.regions.at(8).alive=Liveness::Dead;altered.regions.emplace(901,Region{});
+    altered.symbols.erase(11);altered.symbols.at(12).range=Interval::constant(99);altered.symbols.emplace(902,Value{});
+    altered.intervals.erase(3);altered.intervals.at(4)=Interval::constant(22);altered.intervals.emplace(903,Interval::constant(88));
+    altered.disjoint.erase({1,2});altered.disjoint.emplace(1,3);
+    altered.less_equal.erase({2,3});altered.less_equal.emplace(3,4);
+    altered.strict_less.clear();altered.strict_less.emplace(4,5);
+    altered.pointer_offsets.at(601).constant=7;altered.pointer_offsets.emplace(602,AffineBound{});
+    altered.integer_expression_values.erase(first_expression);altered.integer_expression_values.emplace(std::array<u64,6>{6,5,4,3,2,1},2);
+    altered.assumptions={"first","new","last"};altered.requirements.clear();altered.effects={"first","replacement","last","extra"};
+    REQUIRE(altered.exclude_disjunctive_value(50,8));
+    REQUIRE(altered.narrow_interval(61,Interval::constant(1)));
+    REQUIRE(altered.excludes_disjunctive_value(60,5));
+    altered.next_id=2001;altered.native_abort_observer=true;
+    const auto exact=[&](const State& actual,const State& expected) {
+        REQUIRE(actual.regions==expected.regions);REQUIRE(actual.symbols==expected.symbols);REQUIRE(actual.intervals==expected.intervals);
+        REQUIRE(actual.integer_disjunctions==expected.integer_disjunctions);
+        REQUIRE(actual.unary_scalar_relations==expected.unary_scalar_relations);
+        REQUIRE(actual.disjoint==expected.disjoint);REQUIRE(actual.less_equal==expected.less_equal);REQUIRE(actual.strict_less==expected.strict_less);
+        REQUIRE(actual.pointer_offsets==expected.pointer_offsets);REQUIRE(actual.integer_expression_values==expected.integer_expression_values);
+        REQUIRE(actual.assumptions==expected.assumptions);REQUIRE(actual.requirements==expected.requirements);REQUIRE(actual.effects==expected.effects);
+        REQUIRE(actual.next_id==expected.next_id);REQUIRE(actual.native_abort_observer==expected.native_abort_observer);
+    };
+    OutcomeState first(baseline),second(altered);
+    SuspendedStateStorage codec("roundtrip");codec.pack(first,3);codec.pack(second,4);
+    if (!std::getenv("CRUCIBLE_DISABLE_SUSPENDED_STATE_PACKING")) {
+        REQUIRE(SuspendedStateStorage::shared_baseline(first));
+        REQUIRE(SuspendedStateStorage::shared_baseline(first)==SuspendedStateStorage::shared_baseline(second));
+    }
+    OutcomeState sibling=second;
+    const auto base=SuspendedStateStorage::shared_baseline(second);
+    exact(first.get(),baseline);exact(second.get(),altered);
+    second.get().regions.at(9).alive=Liveness::Dead;
+    State changed=altered;changed.regions.at(9).alive=Liveness::Dead;
+    SuspendedStateStorage::repack(second,base);
+    SourceSpan span{};span.offset=17;
+    SuspendedStateStorage::record_call_invalidation(second,9,span);changed.regions.at(9).invalidating_call=span;
+    exact(second.get(),changed);exact(sibling.get(),altered);
+    second.get().set_interval(50,{0,20});
+    REQUIRE_FALSE(second.get().integer_disjunctions.contains(50));
+    REQUIRE((second.get().intervals.at(50)==Interval{0,20}));
+    REQUIRE(sibling.get().integer_disjunctions.contains(50));
+    second.get().set_interval(60,{4,5});
+    REQUIRE_FALSE(second.get().unary_scalar_relations.contains(61));
+    REQUIRE((second.get().intervals.at(61)==Interval{1,2}));
+    REQUIRE(sibling.get().unary_scalar_relations.contains(61));
+    State edges;
+    constexpr i64 minimum=std::numeric_limits<i64>::min(),maximum=std::numeric_limits<i64>::max();
+    edges.set_interval(1,{minimum,maximum});
+    REQUIRE(edges.refine_disjunction(1,{{minimum,minimum},{minimum+1,minimum+1},{maximum,maximum}}));
+    REQUIRE(edges.integer_disjunctions.at(1).size()==2);
+    REQUIRE(edges.exclude_disjunctive_value(1,minimum));
+    REQUIRE((edges.intervals.at(1)==Interval{minimum+1,maximum}));
+    REQUIRE(edges.exclude_disjunctive_value(1,maximum));
+    REQUIRE_FALSE(edges.integer_disjunctions.contains(1));
+    REQUIRE(edges.intervals.at(1)==Interval::constant(minimum+1));
 }
 
 TEST_CASE("Intermediate function body revisions share until mutation") {

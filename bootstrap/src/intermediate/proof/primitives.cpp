@@ -572,7 +572,7 @@ void Engine::observe_cstring_length(State& state,const Value& text,const Value& 
         }
     }
     if (bound.low.sgt(bound.high)) fail(span,"native string length contradicts the proved readable representation");
-    set_math_range(state.symbols.at(observed.symbol),bound);state.intervals[observed.symbol]=project_math(bound);
+    set_math_range(state.symbols.at(observed.symbol),bound);state.set_interval(observed.symbol,project_math(bound));
     if (fact && exact_source) {
         Id terminator=fact->length;
         if (fact->first && address.offset.low==0) {
@@ -662,7 +662,7 @@ void Engine::observe_byte_output(State& state,const Value& pointer,const Value& 
         if (count.high_known) {transferred.high=transferred.high_known?std::min(transferred.high,count.high):count.high;transferred.high_known=true;}
         if (transferred.bounded() && transferred.low>transferred.high)
             fail(span,"native transfer result contradicts the proved requested byte count");
-        state.intervals[actual.symbol]=transferred;
+        state.set_interval(actual.symbol,transferred);
         if (requested.symbol) state.less_equal.emplace(actual.symbol,requested.symbol);
     }
     if ((count.exact() && count.low==0) || (success && transferred.exact() && transferred.low==0)) return;
@@ -752,7 +752,7 @@ void Engine::observe_transfer_count(State& state,const Value& buffer,const Value
     auto range=state.interval(actual);
     if (request.high_known) {range.high=range.high_known?std::min(range.high,request.high):request.high;range.high_known=true;}
     if (range.bounded() && range.low>range.high) fail(span,"native transfer count contradicts requested capacity");
-    state.intervals[actual.symbol]=range;
+    state.set_interval(actual.symbol,range);
     if (requested.symbol) state.less_equal.emplace(actual.symbol,requested.symbol);
     if (writes_buffer) observe_byte_output(state,buffer,requested,actual,span);
     state.effects.push_back("observe output count in checked original native argument and bound it by the request");
@@ -925,7 +925,7 @@ std::vector<Outcome> Engine::abstract_module_call(const Function& helper,State s
         lo=std::max(lo,lower);hi=std::min(hi,upper);
         if (lo>hi) return;
         auto next=state;
-        next.intervals[status.symbol]={lo,hi};
+        next.set_interval(status.symbol,{lo,hi});
         if (success) {
             invalidate(next,address.region,span);
             next.effects.push_back("consume one module lease on actual nonzero native release status");
@@ -1366,7 +1366,7 @@ std::vector<Outcome> Engine::native_window_class_operation(State state,Frame& fr
         lo=std::max(lo,low);hi=std::min(hi,high);
         if (lo>hi) return;
         auto next=state;
-        next.intervals[args[0].symbol]={lo,hi};
+        next.set_interval(args[0].symbol,{lo,hi});
         if (success && registering) {
             if (!next.native_window_classes.emplace(args[0].symbol,*frame.abstract_window_registration).second)
                 fail(span,"native atom observation must introduce one exact callback registration");
@@ -1770,7 +1770,7 @@ void Engine::observe_element_output(State& state,const Value& pointer,const Valu
         returned.high=returned.high_known?std::min(returned.high,capacity.high):capacity.high;returned.high_known=true;
     }
     if (returned.bounded() && returned.low>returned.high) fail(span,"native output count contradicts the observed result");
-    state.intervals[actual.symbol]=returned;
+    state.set_interval(actual.symbol,returned);
     if (!query && requested.symbol) state.less_equal.emplace(actual.symbol,requested.symbol);
     if (query || (capacity.exact() && capacity.low==0)) return;
     require_native_elements(state,pointer,requested,true,span);
@@ -3603,15 +3603,15 @@ std::vector<Outcome> Engine::apply_primitive(const Function& fn,const Primitive&
             if (child.terminated || (entry->return_type.pointer_depth && child.result.address.kind!=AddressKind::Null) ||
                 (!entry->return_type.pointer_depth && !scalar(entry->return_type) && builtin(entry->return_type)!=K::kw_void))
                 fail(span,"initial thread proof requires a normally returning callback with supported result");
-            validate_mutex_exit(child.state,span);
+            validate_mutex_exit(child.state(),span);
             auto parent=state;
             // A child may make an observer reachable before it completes.
             // Retain that possibility in this parent path immediately, not
             // merely after a successful join.
-            parent.native_abort_observer|=child.state.native_abort_observer;
-            parent.compact_array_unknown_observer|=child.state.compact_array_unknown_observer;
+            parent.native_abort_observer|=child.state().native_abort_observer;
+            parent.compact_array_unknown_observer|=child.state().compact_array_unknown_observer;
             for (auto& [id,region]:parent.regions) {
-                if (const auto newer=child.state.regions.find(id);newer!=child.state.regions.end()) {
+                if (const auto newer=child.state().regions.find(id);newer!=child.state().regions.end()) {
                     region.compact_array_blocked|=newer->second.compact_array_blocked;
                     region.native_entry_argv_invalidated|=newer->second.native_entry_argv_invalidated;
                 }
@@ -3619,22 +3619,22 @@ std::vector<Outcome> Engine::apply_primitive(const Function& fn,const Primitive&
                     if (const auto marker=region.cells.find(0);marker!=region.cells.end() &&
                         marker->second.value.integral_array_run) region.cells.erase(marker);
             }
-            parent.next_id=child.state.next_id;
-            parent.lock_order.insert(child.state.lock_order.begin(),child.state.lock_order.end());
+            parent.next_id=child.state().next_id;
+            parent.lock_order.insert(child.state().lock_order.begin(),child.state().lock_order.end());
             auto effect=std::make_shared<State::ChildEffect>();
             effect->handle_symbol=handle.symbol;effect->handle_region=handle_region;effect->context=context_id;effect->family=p.family;effect->spawn_span=span;
-            effect->reads=child.state.child_reads;effect->writes=child.state.child_writes;
-            effect->atomic_reads=child.state.child_atomic_reads;effect->atomic_writes=child.state.child_atomic_writes;
-            effect->shared_mutex_regions=child.state.child_shared_mutex_regions;
+            effect->reads=child.state().child_reads;effect->writes=child.state().child_writes;
+            effect->atomic_reads=child.state().child_atomic_reads;effect->atomic_writes=child.state().child_atomic_writes;
+            effect->shared_mutex_regions=child.state().child_shared_mutex_regions;
             if (context_id) {
-                effect->after=child.state.regions.at(context_id);
+                effect->after=child.state().regions.at(context_id);
                 // No pointer-valued or aggregate escape from the child. New
                 // aliases to child locals are never published at the join.
                 if (!effect->after.symbolic_cells.empty()) fail(span,"child context contains unsupported symbolic cells");
                 for (auto& [offset,cell]:effect->after.cells) {
                     if (cell.value.type.pointer_depth || cell.value.payload || cell.value.record_elements || cell.value.array_elements)
                         fail(span,"child context contains unsupported escaping provenance");
-                    cell.value.range=child.state.interval(cell.value);
+                    cell.value.range=child.state().interval(cell.value);
                     cell.value.symbol=0;cell.value.condition.reset();
                 }
             }
@@ -3655,7 +3655,7 @@ std::vector<Outcome> Engine::apply_primitive(const Function& fn,const Primitive&
                             !effect->shared_mutex_regions.contains(value.address.region) && !literal)
                             fail(span,"child heap context contains unsupported escaping provenance");
                     }
-                    value.range=child.state.interval(value);value.symbol=0;value.condition.reset();value.numeric_origin.reset();
+                    value.range=child.state().interval(value);value.symbol=0;value.condition.reset();value.numeric_origin.reset();
                     if (value.payload) value.payload=std::make_shared<Value>(self(self,*value.payload));
                     if (value.record_elements) {
                         auto fresh=std::make_shared<std::map<usize,Value>>();
@@ -3670,20 +3670,20 @@ std::vector<Outcome> Engine::apply_primitive(const Function& fn,const Primitive&
                     return value;
                 };
                 for (auto id:graph_regions) {
-                    auto snapshot=child.state.regions.at(id);
-                    if (child.state.pending_relinquish.contains(id)) fail(span,"child leaves a pending heap lifetime transfer");
+                    auto snapshot=child.state().regions.at(id);
+                    if (child.state().pending_relinquish.contains(id)) fail(span,"child leaves a pending heap lifetime transfer");
                     if (snapshot.occupant && !graph_regions.contains(snapshot.occupant)) fail(span,"child created unsupported heap object identity");
                     for (const auto& [slot,member]:snapshot.fields) if (!graph_regions.contains(member)) fail(span,"child created unsupported heap member identity");
                     for (const auto& [offset,object]:snapshot.object_regions) if (!graph_regions.contains(object)) fail(span,"child created unsupported heap object identity");
                     if (!snapshot.symbolic_cells.empty()) fail(span,"child heap context contains unsupported symbolic cells");
                     if (snapshot.extent_symbol && !parent.symbols.contains(snapshot.extent_symbol)) {
-                        snapshot.extent=child.state.extent(snapshot);snapshot.extent_symbol=0;
+                        snapshot.extent=child.state().extent(snapshot);snapshot.extent_symbol=0;
                     }
                     if (snapshot.alignment_symbol && !parent.symbols.contains(snapshot.alignment_symbol)) {
-                        snapshot.alignment=proved_alignment(child.state,snapshot);snapshot.alignment_symbol=0;
+                        snapshot.alignment=proved_alignment(child.state(),snapshot);snapshot.alignment_symbol=0;
                     }
                     for (auto& range:snapshot.initialized_ranges) if (range.count_symbol && !parent.symbols.contains(range.count_symbol)) {
-                        range.count=child.state.intervals.at(range.count_symbol);range.count_symbol=0;
+                        range.count=child.state().intervals.at(range.count_symbol);range.count_symbol=0;
                     }
                     for (auto& [offset,cell]:snapshot.cells) cell.value=rebind(rebind,std::move(cell.value));
                     effect->graph_after.emplace(id,std::move(snapshot));
@@ -4067,7 +4067,7 @@ std::vector<Outcome> Engine::apply_primitive(const Function& fn,const Primitive&
                         std::to_string(limit)+" bytes for this buffer",span);
                     auto refined=count;refined.high=limit;refined.high_known=true;
                     if (count.high_known) refined.high=std::min(refined.high,count.high);
-                    state.intervals.insert_or_assign(count_value.symbol,refined);
+                    state.set_interval(count_value.symbol,refined);
                     return;
                 }
                 fail(span,"cannot prove the byte count fits within this storage range");

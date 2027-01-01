@@ -329,7 +329,7 @@ std::vector<Outcome> Engine::imported_record_call(const Function& fn,const std::
     auto replay=checked_record_program(fn,encoded,span);
     guard_native_stack(span);
     auto paths=invoke(replay,std::move(state),args,caller_frame,span);
-    for (auto& path:paths) path.state.effects.push_back("apply inferred CBI record transition for "+std::string(identifiers.find(fn.name)));
+    for (auto& path:paths) path.state().effects.push_back("apply inferred CBI record transition for "+std::string(identifiers.find(fn.name)));
     return paths;
 }
 } // namespace intermediate::proof

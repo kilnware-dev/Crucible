@@ -359,6 +359,19 @@ struct State {
     std::map<Id,Id> native_window_class_encodings;
     std::map<Id, Value> symbols;
     std::map<Id, Interval> intervals;
+    // Exact finite unions of bounded integral intervals for immutable SSA
+    // input symbols. Their hull is always in intervals. The extra witness
+    // may be forgotten, never silently inherited by a replacement interval.
+    std::map<Id,std::vector<Interval>> integer_disjunctions;
+    struct UnaryScalarCase { Interval input; i64 result{}; bool operator==(const UnaryScalarCase&) const = default; };
+    struct UnaryScalarRelation {
+        Id input{};
+        std::shared_ptr<const std::vector<UnaryScalarCase>> cases;
+        bool operator==(const UnaryScalarRelation&) const = default;
+    };
+    // A verified, closed, total unary scalar function contributes one
+    // immutable input/result relation, not an eager branch for each category.
+    std::map<Id,UnaryScalarRelation> unary_scalar_relations;
     std::vector<std::string> assumptions;
     std::vector<std::string> requirements;
     struct RequirementOrigin { SourceSpan span; std::string message; };
@@ -454,6 +467,142 @@ struct State {
             if (region.all_ones_address.value_or(false)) return AddressKind::Sentinel;
         }
         return address.kind;
+    }
+    void set_interval(Id id,Interval value) {
+        integer_disjunctions.erase(id);
+        // Unknown replacement is not a refinement. Forget any relation
+        // involving the replaced symbolic fact; when its input is replaced,
+        // also conservatively forget the result's derived marginal range.
+        for (auto at=unary_scalar_relations.begin();at!=unary_scalar_relations.end();) {
+            if (at->first==id || at->second.input==id) {
+                if (at->first!=id) {
+                    const auto result=at->first;
+                    integer_disjunctions.erase(result);
+                    if (const auto found=symbols.find(result);found!=symbols.end()) intervals.insert_or_assign(result,found->second.range);
+                }
+                at=unary_scalar_relations.erase(at);
+            } else ++at;
+        }
+        intervals.insert_or_assign(id,value);
+    }
+    bool refine_disjunction_local(Id id,std::vector<Interval> allowed) {
+        const auto known=intervals.find(id);
+        if (known==intervals.end()) return false;
+        for (auto& range:allowed) {
+            if (!range.bounded()) return false;
+            if (known->second.low_known) range.low=std::max(range.low,known->second.low);
+            if (known->second.high_known) range.high=std::min(range.high,known->second.high);
+        }
+        std::erase_if(allowed,[](const auto& range){return range.low>range.high;});
+        std::sort(allowed.begin(),allowed.end(),[](const auto& a,const auto& b){return a.low<b.low;});
+        std::vector<Interval> normalized;
+        for (auto range:allowed) {
+            if (!normalized.empty() && (range.low<=normalized.back().high ||
+                (normalized.back().high<std::numeric_limits<i64>::max() && range.low==normalized.back().high+1)))
+                normalized.back().high=std::max(normalized.back().high,range.high);
+            else normalized.push_back(range);
+        }
+        if (const auto prior=integer_disjunctions.find(id);prior!=integer_disjunctions.end()) {
+            std::vector<Interval> intersections;
+            usize a=0,b=0;
+            while (a<normalized.size() && b<prior->second.size()) {
+                const auto& left=normalized[a];const auto& right=prior->second[b];
+                const Interval overlap{std::max(left.low,right.low),std::min(left.high,right.high)};
+                if (overlap.low<=overlap.high) intersections.push_back(overlap);
+                if (left.high<right.high) ++a;else ++b;
+            }
+            normalized=std::move(intersections);
+        }
+        if (normalized.empty()) return false;
+        intervals.insert_or_assign(id,Interval{normalized.front().low,normalized.back().high});
+        if (normalized.size()==1) integer_disjunctions.erase(id);
+        else integer_disjunctions.insert_or_assign(id,std::move(normalized));
+        return true;
+    }
+    std::vector<Interval> bounded_integer_domain(Id id) const {
+        if (const auto found=integer_disjunctions.find(id);found!=integer_disjunctions.end()) return found->second;
+        if (const auto found=intervals.find(id);found!=intervals.end() && found->second.bounded()) return {found->second};
+        return {};
+    }
+    bool scalar_relation_mentions(Id id) const {
+        return unary_scalar_relations.contains(id) || std::any_of(unary_scalar_relations.begin(),unary_scalar_relations.end(),[&](const auto& entry) {
+            return entry.second.input==id;
+        });
+    }
+    std::vector<UnaryScalarCase> feasible_scalar_cases(Id result) const {
+        std::vector<UnaryScalarCase> feasible;
+        const auto at=unary_scalar_relations.find(result);
+        if (at==unary_scalar_relations.end() || !at->second.cases) return feasible;
+        const auto inputs=bounded_integer_domain(at->second.input),results=bounded_integer_domain(result);
+        for (const auto& branch:*at->second.cases) {
+            if (std::none_of(results.begin(),results.end(),[&](const auto& range){return branch.result>=range.low && branch.result<=range.high;})) continue;
+            for (const auto& input:inputs) {
+                const Interval overlap{std::max(input.low,branch.input.low),std::min(input.high,branch.input.high)};
+                if (overlap.low<=overlap.high) feasible.push_back({overlap,branch.result});
+            }
+        }
+        return feasible;
+    }
+    // Relations are stars from plain integer inputs to distinct categorical
+    // result symbols. Intersect their exact marginal sets until stable.
+    // Every change strictly removes cases or endpoints, never adds a value.
+    bool propagate_scalar_relations() {
+        bool changed;
+        do {
+            changed=false;
+            for (const auto& [result,relation]:unary_scalar_relations) {
+                const auto before_input=bounded_integer_domain(relation.input),before_result=bounded_integer_domain(result);
+                const auto cases=feasible_scalar_cases(result);
+                if (cases.empty()) return false;
+                std::vector<Interval> inputs,outputs;
+                for (const auto& branch:cases) {inputs.push_back(branch.input);outputs.push_back(Interval::constant(branch.result));}
+                if (!refine_disjunction_local(relation.input,std::move(inputs)) || !refine_disjunction_local(result,std::move(outputs))) return false;
+                changed|=before_input!=bounded_integer_domain(relation.input) || before_result!=bounded_integer_domain(result);
+            }
+        } while(changed);
+        return true;
+    }
+    bool install_scalar_relation(Id input,Id result,std::vector<UnaryScalarCase> cases) {
+        if (!input || input==result || cases.empty() || !intervals.contains(input) || !intervals.contains(result) ||
+            unary_scalar_relations.contains(result) || unary_scalar_relations.contains(input) || scalar_relation_mentions(result) ||
+            std::any_of(cases.begin(),cases.end(),[](const auto& branch){return !branch.input.bounded() || branch.input.low>branch.input.high;})) return false;
+        unary_scalar_relations.emplace(result,UnaryScalarRelation{input,std::make_shared<const std::vector<UnaryScalarCase>>(std::move(cases))});
+        return propagate_scalar_relations();
+    }
+    bool refine_disjunction(Id id,std::vector<Interval> allowed) {
+        return refine_disjunction_local(id,std::move(allowed)) && (!scalar_relation_mentions(id) || propagate_scalar_relations());
+    }
+    bool narrow_interval(Id id,Interval value) {
+        if (!integer_disjunctions.contains(id)) {
+            if (const auto old=intervals.find(id);old!=intervals.end()) {
+                if (old->second.low_known && (!value.low_known || old->second.low>value.low)) {value.low=old->second.low;value.low_known=true;}
+                if (old->second.high_known && (!value.high_known || old->second.high<value.high)) {value.high=old->second.high;value.high_known=true;}
+            }
+            if (value.bounded() && value.low>value.high) return false;
+            intervals.insert_or_assign(id,value);return !scalar_relation_mentions(id) || propagate_scalar_relations();
+        }
+        const auto& prior=integer_disjunctions.at(id);
+        Interval bounded{value.low_known?value.low:prior.front().low,value.high_known?value.high:prior.back().high};
+        return refine_disjunction(id,{bounded});
+    }
+    bool exclude_disjunctive_value(Id id,i64 value) {
+        const auto ranges=bounded_integer_domain(id);
+        if (ranges.empty()) return true;
+        std::vector<Interval> remaining;
+        for (const auto& range:ranges) {
+            if (value<range.low || value>range.high) remaining.push_back(range);
+            else {
+                if (range.low<value) remaining.emplace_back(range.low,value-1);
+                if (range.high>value) remaining.emplace_back(value+1,range.high);
+            }
+        }
+        return refine_disjunction(id,std::move(remaining));
+    }
+    bool excludes_disjunctive_value(Id id,i64 value) const {
+        const auto at=integer_disjunctions.find(id);
+        return at!=integer_disjunctions.end() && std::none_of(at->second.begin(),at->second.end(),[&](const auto& range) {
+            return value>=range.low && value<=range.high;
+        });
     }
     Interval interval(const Value& v) const {
         if (v.symbol) if (auto at = intervals.find(v.symbol); at != intervals.end()) return at->second;
@@ -580,9 +729,29 @@ struct AbstractHelperContext {
     std::vector<std::pair<Value,std::optional<AffineBound>>> terminated_reads,terminated_writes;
     bool thread_transition{},thread_guarded{};
 };
+struct SuspendedStatePacket;
+class SuspendedStateStorage;
+
+// An outcome may transport an exact encoded state without opening it at each
+// caller boundary. Active interpretation always obtains an ordinary State.
+class OutcomeState {
+public:
+    OutcomeState()=default;
+    OutcomeState(State value) : storage(std::move(value)) {}
+    State& get();
+    const State& get() const;
+private:
+    friend class SuspendedStateStorage;
+    void restore() const;
+    mutable State storage;
+    mutable std::shared_ptr<const SuspendedStatePacket> packet;
+};
+
 struct Outcome {
-    State state; Value result; bool terminated{}; SourceSpan exit_span{};
+    OutcomeState path; Value result; bool terminated{}; SourceSpan exit_span{};
     std::optional<AbstractHelperContext> abstract_helper_context;
+    State& state() { return path.get(); }
+    const State& state() const { return path.get(); }
 };
 
 // std::vector's initializer_list constructor copies its const elements, even

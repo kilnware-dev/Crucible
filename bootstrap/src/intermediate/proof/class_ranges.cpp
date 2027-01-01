@@ -123,7 +123,7 @@ std::optional<Value> Engine::uniform_class_probe(const Function* method,Type typ
         guard_native_stack(span);
         auto outcomes=invoke(*method,std::move(probe),{actual},0,span);
         if (outcomes.size()!=1 || outcomes.front().terminated) return {};
-        probe=std::move(outcomes.front().state);
+        probe=std::move(outcomes.front().state());
     }
     if (!probe.pending_relinquish.empty() || probe.has_children() || probe.child_first_id ||
         !probe.abstract_fields.empty() || !probe.global_slots.empty() || (probe.native_unknown_global_observer || probe.compact_array_unknown_observer || probe.native_abort_observer)) return {};
@@ -191,7 +191,7 @@ bool Engine::input_class_destructor_probe(const Function* method,Type type,Sourc
     auto outcomes=invoke(*method,std::move(symbolic),{receiver},0,span);
     if (outcomes.empty()) return false;
     for (const auto& outcome:outcomes) {
-        const auto& path=outcome.state;
+        const auto& path=outcome.state();
         if (outcome.terminated || path.has_children() || path.child_first_id ||
             !path.pending_relinquish.empty() || !path.global_slots.empty() || !path.abstract_fields.empty() ||
             !path.native_scalar_resources.empty() || !path.borrowed_native_regions.empty() ||
@@ -231,6 +231,7 @@ bool Engine::input_class_destructor_probe(const Function* method,Type type,Sourc
 // two-counter induction, not execution of every concrete iteration.
 bool Engine::summarize_affine_indexed_array_loop(const Function& fn,State& state,Frame& frame,
     Function::BasicBlock::ID& block_id) {
+    if (!state.integer_disjunctions.empty() || !state.unary_scalar_relations.empty()) return false;
     const auto header=block_id;
     const auto* filter=std::getenv("CRUCIBLE_PROOF_AFFINE_ARRAY_TRACE");
     const auto name=identifiers.find(fn.name);
@@ -636,6 +637,7 @@ bool Engine::summarize_affine_indexed_array_loop(const Function& fn,State& state
 
 bool Engine::summarize_integral_suffix_loop(const Function& fn,State& state,Frame& frame,
     Function::BasicBlock::ID& block_id,std::vector<LoopExit>& alternatives) {
+    if (!state.integer_disjunctions.empty() || !state.unary_scalar_relations.empty()) return false;
     using End=Function::LifetimeEnd::Kind;
     const auto header=block_id;
     const auto* filter=std::getenv("CRUCIBLE_PROOF_SUFFIX_TRACE");
@@ -1168,6 +1170,7 @@ bool Engine::summarize_integral_suffix_loop(const Function& fn,State& state,Fram
 
 bool Engine::summarize_class_lifetime_loop(const Function& fn,State& state,Frame& frame,
     Function::BasicBlock::ID& block_id,std::vector<LoopExit>& alternatives) {
+    if (!state.integer_disjunctions.empty() || !state.unary_scalar_relations.empty()) return false;
     if (state.has_children() || state.child_first_id || !state.pending_relinquish.empty()) return false;
     using End=Function::LifetimeEnd::Kind;
     const auto header=block_id;
@@ -1565,7 +1568,7 @@ bool Engine::summarize_class_lifetime_loop(const Function& fn,State& state,Frame
             std::vector<State> retired;
             for (auto& outcome:outcomes) {
                 if (outcome.terminated) return {};
-                auto& current=outcome.state;
+                auto& current=outcome.state();
                 auto& actual=current.regions.at(id);
                 auto& allocation=current.regions.at(backing);
                 if (actual.alive!=Liveness::Live || actual.has_objects() || actual.declared_bytes ||
@@ -1656,6 +1659,7 @@ bool Engine::summarize_class_lifetime_loop(const Function& fn,State& state,Frame
 // move constructors and observable loop effects are not generalized.
 bool Engine::summarize_class_relocation_loop(const Function& fn,State& state,Frame& frame,
     Function::BasicBlock::ID& block_id,std::vector<LoopExit>& alternatives) {
+    if (!state.integer_disjunctions.empty() || !state.unary_scalar_relations.empty()) return false;
     using End=Function::LifetimeEnd::Kind;
     const auto header=block_id;
     const auto* filter=std::getenv("CRUCIBLE_PROOF_RELOCATION_TRACE");

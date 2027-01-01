@@ -75,6 +75,33 @@ AddressKind kind(const State& state, const Address& address) {
 }
 }
 
+struct UnaryComparison {
+    Id input{};
+    std::vector<Interval> true_inputs,false_inputs;
+};
+static std::optional<UnaryComparison> compare_unary_scalar_relations(const State& state,K operation,Id left,Id right) {
+    const auto a=state.unary_scalar_relations.find(left),b=state.unary_scalar_relations.find(right);
+    if (a==state.unary_scalar_relations.end() || b==state.unary_scalar_relations.end() || a->second.input!=b->second.input) return {};
+    UnaryComparison result;result.input=a->second.input;
+    for (const auto& x:state.feasible_scalar_cases(left)) for (const auto& y:state.feasible_scalar_cases(right)) {
+        const Interval shared{std::max(x.input.low,y.input.low),std::min(x.input.high,y.input.high)};
+        if (shared.low>shared.high) continue;
+        bool truth;
+        switch(operation) {
+        case K::punc_equalequal:truth=x.result==y.result;break;
+        case K::punc_exclamationequal:truth=x.result!=y.result;break;
+        case K::punc_lchevron:truth=x.result<y.result;break;
+        case K::punc_lchevron_equal:truth=x.result<=y.result;break;
+        case K::punc_rchevron:truth=x.result>y.result;break;
+        case K::punc_rchevron_equal:truth=x.result>=y.result;break;
+        default:return {};
+        }
+        (truth?result.true_inputs:result.false_inputs).push_back(shared);
+    }
+    if (result.true_inputs.empty() && result.false_inputs.empty()) return {};
+    return result;
+}
+
 std::optional<bool> Engine::compare(const State& state, K op, const Value& a, const Value& b) const {
     if (a.type.pointer_depth || b.type.pointer_depth) {
         if (op != K::punc_equalequal && op != K::punc_exclamationequal) return {};
@@ -264,12 +291,20 @@ std::optional<bool> Engine::compare(const State& state, K op, const Value& a, co
         }
         return {};
     }
+    if (ak==bk && same_object_type(a.type,b.type) && integer_width(ak,pointer_size))
+        if (auto actual=compare_unary_scalar_relations(state,op,a.symbol,b.symbol)) {
+            if (actual->true_inputs.empty()) return false;
+            if (actual->false_inputs.empty()) return true;
+        }
     if (op == K::punc_equalequal || op == K::punc_exclamationequal) {
         std::optional<bool> eq;
         if (a.symbol && a.symbol == b.symbol) eq = true;
         else if (x.exact() && y.exact()) eq = x.low == y.low;
         else if ((x.high_known && y.low_known && x.high < y.low) ||
                  (y.high_known && x.low_known && y.high < x.low)) eq = false;
+        else if (ak==bk && same_object_type(a.type,b.type) && integer_width(ak,pointer_size) &&
+            ((y.exact() && state.excludes_disjunctive_value(a.symbol,y.low)) ||
+             (x.exact() && state.excludes_disjunctive_value(b.symbol,x.low)))) eq=false;
         if (eq) return op == K::punc_equalequal ? *eq : !*eq;
     } else if (op == K::punc_lchevron) {
         if (x.high_known && y.low_known && x.high < y.low) return true;
@@ -285,7 +320,7 @@ std::optional<bool> Engine::compare(const State& state, K op, const Value& a, co
 bool Engine::assume(State& state, const Value& condition, bool truth, SourceSpan span) {
     const auto known = state.interval(condition);
     if (known.exact()) return (known.low != 0) == truth;
-    if (condition.symbol) state.intervals[condition.symbol] = Interval::constant(truth);
+    if (condition.symbol) state.set_interval(condition.symbol,Interval::constant(truth));
     if (!condition.condition) {
         state.assumptions.push_back("condition at byte " + std::to_string(span.offset) + (truth ? " is true" : " is false"));
         return true;
@@ -341,6 +376,14 @@ bool Engine::assume(State& state, const Value& condition, bool truth, SourceSpan
         }
         return true;
     };
+    if (!a.type.pointer_depth && !b.type.pointer_depth && same_object_type(a.type,b.type) &&
+        integer_width(builtin(a.type),program.target_layout.pointer_size))
+        if (auto actual=compare_unary_scalar_relations(state,op,a.symbol,b.symbol)) {
+            if (actual->true_inputs.empty() || !state.refine_disjunction(actual->input,std::move(actual->true_inputs))) return false;
+            record_integer_order(state,op,a.symbol,b.symbol);
+            state.assumptions.push_back("checked unary scalar relation refined by comparison");
+            return order_feasible();
+        }
     if (a.type.pointer_depth || b.type.pointer_depth) {
         const auto opaque_base = [&](const Value& value) {
             const auto& address = value.address;
@@ -405,7 +448,7 @@ bool Engine::assume(State& state, const Value& condition, bool truth, SourceSpan
                 }
                 if (x.low.sgt(x.high)) return false;
                 set_math_range(state.symbols.at(a.symbol),x);
-                state.intervals[a.symbol]=project_math(x);
+                state.set_interval(a.symbol,project_math(x));
                 state.assumptions.push_back("wide integer #"+std::to_string(a.symbol)+" refined by comparison");
                 return order_feasible();
             }
@@ -426,8 +469,8 @@ bool Engine::assume(State& state, const Value& condition, bool truth, SourceSpan
                 }
                 if (refined) {
                     if (x.low.sgt(x.high) || y.low.sgt(y.high)) return false;
-                    set_math_range(state.symbols.at(a.symbol),x);state.intervals[a.symbol]=project_math(x);
-                    set_math_range(state.symbols.at(b.symbol),y);state.intervals[b.symbol]=project_math(y);
+                    set_math_range(state.symbols.at(a.symbol),x);state.set_interval(a.symbol,project_math(x));
+                    set_math_range(state.symbols.at(b.symbol),y);state.set_interval(b.symbol,project_math(y));
                 }
             }
             state.assumptions.push_back("wide comparison at byte "+std::to_string(span.offset)+(truth?" is true":" is false"));
@@ -437,6 +480,12 @@ bool Engine::assume(State& state, const Value& condition, bool truth, SourceSpan
         if (!y.exact() && x.exact()) { std::swap(a,b); std::swap(x,y); op = reverse(op); }
         if (a.symbol && y.exact()) {
             const auto value = y.low;
+            if (op==K::punc_exclamationequal && ak==bk && same_object_type(a.type,b.type) &&
+                (state.integer_disjunctions.contains(a.symbol) || state.scalar_relation_mentions(a.symbol))) {
+                if (!state.exclude_disjunctive_value(a.symbol,value)) return false;
+                state.assumptions.push_back("value #"+std::to_string(a.symbol)+" excludes "+std::to_string(value));
+                return order_feasible();
+            }
             auto upper = [&](i64 v) { x.high = x.high_known ? std::min(x.high,v) : v; x.high_known = true; };
             auto lower = [&](i64 v) { x.low = x.low_known ? std::max(x.low,v) : v; x.low_known = true; };
             switch (op) {
@@ -452,7 +501,7 @@ bool Engine::assume(State& state, const Value& condition, bool truth, SourceSpan
             default: break; // an exclusion need not be representable by one interval
             }
             if (x.bounded() && x.low > x.high) return false;
-            state.intervals[a.symbol] = x;
+            if (!state.narrow_interval(a.symbol,x)) return false;
             state.assumptions.push_back("value #" + std::to_string(a.symbol) + " refined to " + describe(state,a));
             return order_feasible();
         }
@@ -475,7 +524,7 @@ bool Engine::assume(State& state, const Value& condition, bool truth, SourceSpan
             }
             if (refined) {
                 if ((x.bounded() && x.low>x.high) || (y.bounded() && y.low>y.high)) return false;
-                state.intervals[a.symbol]=x;state.intervals[b.symbol]=y;
+                if (!state.narrow_interval(a.symbol,x) || !state.narrow_interval(b.symbol,y)) return false;
             }
         }
     }

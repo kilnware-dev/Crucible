@@ -1,6 +1,7 @@
 #include "intermediate/proof/engine.hpp"
 #include "intermediate/native_symbol.hpp"
 #include "intermediate/proof/numeric.hpp"
+#include "intermediate/proof/suspended_state.hpp"
 #include "core/intrinsic.hpp"
 #include "core/integer_literal.hpp"
 #include "core/native_stack.hpp"
@@ -19,6 +20,13 @@
 #include <magic_enum/magic_enum.hpp>
 
 namespace intermediate::proof {
+
+void OutcomeState::restore() const {
+    if (!packet) return;
+    SuspendedStateStorage::restore(storage,*packet);packet.reset();
+}
+State& OutcomeState::get() { restore();return storage; }
+const State& OutcomeState::get() const { restore();return storage; }
 
 // Opt-in diagnostics only. Timings and native stack samples are never proof
 // facts, never change the exploration budget, and never enter proof reports.
@@ -609,12 +617,12 @@ std::optional<ScalarContract> Engine::project_scalar_contract(const Function& fn
         contract.parameters.push_back(builtin(parameter.type));
     }
     for (const auto& outcome:outcomes) {
-        if (outcome.terminated || !outcome.state.requirements.empty() || outcome.result.type!=fn.return_type) return {};
-        const auto range=outcome.state.interval(outcome.result);
+        if (outcome.terminated || !outcome.state().requirements.empty() || outcome.result.type!=fn.return_type) return {};
+        const auto range=outcome.state().interval(outcome.result);
         if (!range.bounded()) return {};
         ScalarCase branch;branch.result={range.low,range.high};
         for (usize index=0;index<args.size();++index) {
-            const auto input=outcome.state.interval(args[index]);
+            const auto input=outcome.state().interval(args[index]);
             if (!input.bounded()) return {};
             branch.arguments.push_back({input.low,input.high});
             if (args[index].symbol && args[index].symbol==outcome.result.symbol && contract.parameters[index]==contract.result)
@@ -648,7 +656,7 @@ std::vector<Outcome> Engine::imported_scalar_call(const Function& fn,const Scala
             Interval intersection{known.low_known?std::max(known.low,constraint.low):constraint.low,
                 known.high_known?std::min(known.high,constraint.high):constraint.high};
             if (intersection.low>intersection.high) {possible=false;break;}
-            if (args[index].symbol) path.intervals.insert_or_assign(args[index].symbol,intersection);
+            if (args[index].symbol && !path.narrow_interval(args[index].symbol,intersection)) {possible=false;break;}
         }
         if (!possible) continue;
         Value result;
@@ -959,12 +967,12 @@ std::vector<Outcome> Engine::apply_byte_replay(const Function& fn,const ByteRepl
                     else {
                         auto branch=path.frame;
                         assign(branch,ins.result,std::move(outcome.result));
-                        pending.emplace_back(Resume{std::move(outcome.state),std::move(branch),path.block,path.action,true});
+                        pending.emplace_back(Resume{std::move(outcome.state()),std::move(branch),path.block,path.action,true});
                     }
                 }
                 auto& first=outcomes.front();
                 if (first.terminated) {completed.push_back(std::move(first));break;}
-                path.state=std::move(first.state);
+                path.state=std::move(first.state());
                 assign(path.frame,ins.result,std::move(first.result));
                 continue;
             }
@@ -996,7 +1004,7 @@ std::vector<Outcome> Engine::apply_byte_replay(const Function& fn,const ByteRepl
     // after the full ordered body exploration has completed.
     for (auto& outcome:completed) {
         check_call_result(fn,outcome,frame_id);
-        leave_frame(outcome.state,frame_id,caller_frame,outcome.result,
+        leave_frame(outcome.state(),frame_id,caller_frame,outcome.result,
             outcome.exit_span.file?outcome.exit_span:fn.span,outcome.terminated);
     }
     return completed;
@@ -1013,12 +1021,12 @@ std::optional<ByteContract> Engine::infer_byte_contract(const Function& fn,const
     }
     const Outcome* active=nullptr;const Outcome* zero=nullptr;
     for (const auto& outcome:outcomes) {
-        if (outcome.terminated || outcome.state.inferred_byte_effects.size()>1) return {};
-        if (outcome.state.inferred_byte_effects.empty()) {if (zero || !outcome.state.requirements.empty()) return {};zero=&outcome;}
+        if (outcome.terminated || outcome.state().inferred_byte_effects.size()>1) return {};
+        if (outcome.state().inferred_byte_effects.empty()) {if (zero || !outcome.state().requirements.empty()) return {};zero=&outcome;}
         else {if (active) return {};active=&outcome;}
     }
     if (!active) return {};
-    contract.effect=active->state.inferred_byte_effects.front();
+    contract.effect=active->state().inferred_byte_effects.front();
     if (contract.effect.kind==ByteEffect::Kind::Fill) contract.effect.second=contract.parameters.size();
     if (contract.effect.count>=args.size()) return {};
     contract.skip_zero=zero!=nullptr;
@@ -1029,14 +1037,14 @@ std::optional<ByteContract> Engine::infer_byte_contract(const Function& fn,const
         const auto original=args[index].range;
         auto wanted=original;
         if (index==contract.effect.count && zero) wanted.low=1;
-        if (active->state.interval(args[index])!=wanted) return {};
+        if (active->state().interval(args[index])!=wanted) return {};
         if (zero) {
             if (index==contract.effect.count) wanted=Interval::constant(0);else wanted=original;
-            if (zero->state.interval(args[index])!=wanted) return {};
+            if (zero->state().interval(args[index])!=wanted) return {};
         }
     }
     if (zero && contract.result!=K::kw_void) {
-        const auto result=zero->state.interval(zero->result);if (!result.exact()) return {};
+        const auto result=zero->state().interval(zero->result);if (!result.exact()) return {};
         contract.zero_result=result.low;
     }
     if (!valid_byte_contract(contract)) return {};
@@ -1061,12 +1069,12 @@ std::vector<Outcome> Engine::imported_byte_call(const Function& fn,const ByteCon
     std::vector<Outcome> results;
     if (contract.skip_zero && range.low==0) {
         auto zero=state;
-        if (length.symbol) zero.intervals.insert_or_assign(length.symbol,Interval::constant(0));
+        if (length.symbol) zero.set_interval(length.symbol,Interval::constant(0));
         Value result;
         if (contract.zero_result) {result.type=fn.return_type;result.range=Interval::constant(*contract.zero_result);result=zero.remember(result);}
         results.push_back({std::move(zero),std::move(result)});
         if (range.exact()) return results;
-        if (length.symbol) {auto positive=range;positive.low=1;state.intervals.insert_or_assign(length.symbol,positive);}
+        if (length.symbol) {auto positive=range;positive.low=1;state.set_interval(length.symbol,positive);}
     }
     Primitive primitive;primitive.address_parameter=contract.effect.first;primitive.source_parameter=contract.effect.second;
     primitive.extent_parameter=contract.effect.count;primitive.may_overlap=contract.effect.overlap;
@@ -1087,9 +1095,9 @@ std::vector<Outcome> Engine::imported_byte_call(const Function& fn,const ByteCon
         // The wrapper's actual return expression may transform the primitive
         // status. Only the exact zero case was certified; retain its full type
         // domain in the nonzero case rather than claiming extra facts.
-        if (contract.result!=K::kw_void) {result.type=fn.return_type;result.range=numeric_type_range(result.type);result=path.state.remember(result);}
-        path.state.effects.push_back("apply inferred CBI byte transition for "+std::string(identifiers.find(fn.name)));
-        results.push_back({std::move(path.state),std::move(result)});
+        if (contract.result!=K::kw_void) {result.type=fn.return_type;result.range=numeric_type_range(result.type);result=path.state().remember(result);}
+        path.state().effects.push_back("apply inferred CBI byte transition for "+std::string(identifiers.find(fn.name)));
+        results.push_back({std::move(path.state()),std::move(result)});
     }
     return results;
 }
@@ -1119,17 +1127,17 @@ void Engine::check_call_result(const Function& fn,Outcome& outcome,Id frame_id) 
         auto type = fn.return_type;
         type.remove_pointers(); type.reference_access = 0;
         if (!outcome.terminated) {
-            access(outcome.state,outcome.result,type,fn.return_type.reference_access == 2,fn.span,AccessMode::Binding);
-            outcome.result=bind_scalar_lifetime(outcome.state,std::move(outcome.result),type);
+            access(outcome.state(),outcome.result,type,fn.return_type.reference_access == 2,fn.span,AccessMode::Binding);
+            outcome.result=bind_scalar_lifetime(outcome.state(),std::move(outcome.result),type);
         }
     } else if (!outcome.terminated && fn.return_type.pointer_depth &&
         outcome.result.address.kind==AddressKind::Region &&
-        outcome.state.regions.at(outcome.result.address.region).owner_frame!=frame_id) {
+        outcome.state().regions.at(outcome.result.address.region).owner_frame!=frame_id) {
         // A typed pointer borrowed from pre-existing storage (for
         // example a member accessor) designates the extant object, not
         // an owning allocation result or a freshly obtained backing.
         auto type=fn.return_type;type.remove_pointers();type.reference_access=0;
-        outcome.result=bind_scalar_lifetime(outcome.state,std::move(outcome.result),type);
+        outcome.result=bind_scalar_lifetime(outcome.state(),std::move(outcome.result),type);
     }
 }
 
@@ -1871,16 +1879,18 @@ std::vector<Outcome> Engine::invoke(const Function& fn, State state, const std::
     if (fn.abstract_contract && outcomes.empty())
         fail(call_span,"abstract contract has no modeled native outcome");
     for (auto& outcome : outcomes) {
+        auto base=SuspendedStateStorage::shared_baseline(outcome.path);
         check_call_result(fn,outcome,frame_id);
-        leave_frame(outcome.state,frame_id,caller_frame,outcome.result,
+        leave_frame(outcome.state(),frame_id,caller_frame,outcome.result,
             outcome.exit_span.file?outcome.exit_span:fn.span,outcome.terminated);
         // The lifetime has ended, but the physical stack storage will still
         // leave its original caller's scope. Keep its dead provenance there.
         for (const auto& [id,owner]:consumed) {
-            if (!outcome.terminated && outcome.state.regions.at(id).alive!=Liveness::Dead)
+            if (!outcome.terminated && outcome.state().regions.at(id).alive!=Liveness::Dead)
                 fail(call_span,"consuming call did not end its transferred object lifetime");
-            reown(reown,outcome.state,id,owner);
+            reown(reown,outcome.state(),id,owner);
         }
+        SuspendedStateStorage::repack(outcome.path,std::move(base));
     }
     return outcomes;
 }
@@ -2052,6 +2062,36 @@ static u32 scalar_argument_relevance(const Function& fn,const Program& program,
     return relevant;
 }
 
+// Lowering may allocate the target of an acyclic edge before its source
+// (notably switch labels and dispatch tests). Numeric block order is not a
+// ranking proof. Check the actual finite graph, retaining the old cases and
+// rejecting cycles, malformed IDs and loops without skipping body checks.
+static bool acyclic_scalar_cfg(const Function& fn) {
+    const auto count=fn.blocks.size();
+    if (!count) return false;
+    std::vector<usize> incoming(count);
+    const auto edges=[&](usize index,auto&& visit) {
+        const auto& term=fn.blocks[index].terminator;
+        if (term.kind==Term::Kind::Branch || term.kind==Term::Kind::ConditionalBranch) visit(term.target);
+        if (term.kind==Term::Kind::ConditionalBranch) visit(term.alternate_target);
+    };
+    bool valid=true;
+    for (usize index=0;index<count;++index) {
+        if (!fn.blocks[index].id || fn.blocks[index].id.index()!=index) return false;
+        edges(index,[&](auto target) {
+            if (!target || target.index()>=count) valid=false;
+            else ++incoming[target.index()];
+        });
+    }
+    if (!valid) return false;
+    std::vector<usize> ready;ready.reserve(count);
+    for (usize index=0;index<count;++index) if (!incoming[index]) ready.push_back(index);
+    for (usize index=0;index<ready.size();++index) edges(ready[index],[&](auto target) {
+        if (!--incoming[target.index()]) ready.push_back(target.index());
+    });
+    return ready.size()==count;
+}
+
 std::optional<std::vector<Outcome>> Engine::reuse_scalar_summary(const Function& fn,State& state,
     const std::vector<Value>& args,SourceSpan span) {
     // A replayed/synthetic Function can have a producer's numeric ID but
@@ -2104,6 +2144,12 @@ std::optional<std::vector<Outcome>> Engine::reuse_scalar_summary(const Function&
     // The existing contextual evaluator remains the fallback for every
     // function or argument state outside the verified fragment.
     const bool active=std::find(call_stack.begin(),call_stack.end(),fn.id)!=call_stack.end();
+    const bool numbered_forward=std::all_of(fn.blocks.begin(),fn.blocks.end(),[](const auto& block) {
+        const auto& term=block.terminator;
+        return ((term.kind!=Term::Kind::Branch && term.kind!=Term::Kind::ConditionalBranch) ||
+            (term.target && term.target.index()>block.id.index())) &&
+            (term.kind!=Term::Kind::ConditionalBranch || (term.alternate_target && term.alternate_target.index()>block.id.index()));
+    });
     const auto isolated=[&](State input,const std::vector<Value>& values,bool probe)->std::optional<std::vector<Outcome>> {
         const auto old_steps=steps,old_paths=paths;
         const auto old_points=record_points;
@@ -2131,14 +2177,9 @@ std::optional<std::vector<Outcome>> Engine::reuse_scalar_summary(const Function&
         usize instructions=0;
         bool small=scalar_contract_domain(builtin(fn.return_type)).has_value();
         for (const auto& parameter:fn.parameters) small &= scalar_contract_domain(builtin(parameter.type)).has_value();
-        for (const auto& block:fn.blocks) {
-            instructions+=block.instructions.size();
-            const auto& term=block.terminator;
-            if ((term.kind==Term::Kind::Branch || term.kind==Term::Kind::ConditionalBranch) &&
-                term.target.index()<=block.id.index()) small=false;
-            if (term.kind==Term::Kind::ConditionalBranch && term.alternate_target.index()<=block.id.index()) small=false;
-        }
-        if (small && instructions<=128) {
+        for (const auto& block:fn.blocks) instructions+=block.instructions.size();
+        const bool acyclic=acyclic_scalar_cfg(fn);
+        if (small && acyclic && instructions<=128) {
             State symbolic;symbolic.infer_requirements=false;
             std::vector<Value> values;
             for (usize i=0;i<fn.parameters.size();++i) values.push_back(symbolic_parameter(symbolic,fn.parameters[i],i));
@@ -2156,6 +2197,13 @@ std::optional<std::vector<Outcome>> Engine::reuse_scalar_summary(const Function&
                 }
                 if (precise) summary.partition=std::move(*contract);
             }
+        }
+        if (const auto* setting=std::getenv("CRUCIBLE_PROOF_SCALAR_PARTITION_TRACE")) {
+            const auto name=identifiers.find(fn.name);
+            if (std::string_view(setting)=="1" || name.find(setting)!=std::string_view::npos)
+                std::fprintf(stderr,"PROOF_SCALAR_PARTITION function=%.*s forward_numbering=%d acyclic=%d instructions=%zu cases=%zu\n",
+                    static_cast<int>(name.size()),name.data(),numbered_forward,acyclic,instructions,
+                    summary.partition?summary.partition->cases.size():0);
         }
     }
     const auto summarized_result=[&](State& path,const ScalarCase& branch) {
@@ -2186,7 +2234,83 @@ std::optional<std::vector<Outcome>> Engine::reuse_scalar_summary(const Function&
         }
     }
     if (summary.partition && !exact) {
+        const auto* category=program.find(fn.return_type.class_type);
+        const bool union_context=!std::getenv("CRUCIBLE_DISABLE_SCALAR_DISJUNCTION") && state.running_program &&
+            !state.infer_requirements && !state.independent_library_globals &&
+            !state.has_children() && !state.child_first_id && !progress_probe_depth && !independent_object_inference_probe_depth &&
+            !scalar_partition_probe_depth && !receiver_trace && !retry_trace && !optional_source_inference;
+        if (union_context && category && (category->scoped_enum || category->unscoped_enum) &&
+            args.size()==1 && args[0].symbol && !args[0].condition && plain_integer(args[0].type) &&
+            builtin(args[0].type)!=K::kw_bool && !wide_integer(builtin(args[0].type),pointer_size) &&
+            state.intervals.contains(args[0].symbol)) {
+            struct Group { const ScalarCase* result;std::vector<Interval> allowed; };
+            std::vector<Group> groups;std::map<i64,usize> group_for;
+            bool precise=true;
+            for (const auto& branch:summary.partition->cases) {
+                if (branch.result_argument || branch.result.low!=branch.result.high || branch.arguments.size()!=1) {precise=false;break;}
+                const auto known=state.interval(args[0]);const auto constraint=branch.arguments.front();
+                const Interval intersection{known.low_known?std::max(known.low,constraint.low):constraint.low,
+                    known.high_known?std::min(known.high,constraint.high):constraint.high};
+                if (intersection.low>intersection.high) continue;
+                auto [at,inserted]=group_for.emplace(branch.result.low,groups.size());
+                if (inserted) groups.push_back({&branch,{}});
+                groups[at->second].allowed.push_back(intersection);
+            }
+            if (precise && !groups.empty() && groups.size()>1 && !std::getenv("CRUCIBLE_DISABLE_SCALAR_RELATION")) {
+                // A total checked pure unary relation need not eagerly choose
+                // its categorical result. Keep the exact case relation on a
+                // fresh result symbol; comparisons refine both immutable
+                // endpoints. Unobserved result categories never fork memory.
+                std::vector<State::UnaryScalarCase> cases;
+                i64 low=groups.front().result->result.low,high=low;
+                for (const auto& group:groups) {
+                    const auto category=group.result->result.low;
+                    low=std::min(low,category);high=std::max(high,category);
+                    for (const auto& input:group.allowed) cases.push_back({input,category});
+                }
+                auto path=state;
+                Value result;result.type=fn.return_type;result.range={low,high};
+                result=path.remember(std::move(result));
+                if (path.install_scalar_relation(args[0].symbol,result.symbol,std::move(cases))) {
+                    if (const auto* setting=std::getenv("CRUCIBLE_PROOF_SCALAR_PARTITION_TRACE")) {
+                        const auto name=identifiers.find(fn.name);
+                        if (std::string_view(setting)=="1" || name.find(setting)!=std::string_view::npos)
+                            std::fprintf(stderr,"PROOF_SCALAR_RELATION function=%.*s partition_cases=%zu symbolic_results=1\n",
+                                static_cast<int>(name.size()),name.data(),summary.partition->cases.size());
+                    }
+                    budget(span);++scalar_summary_partition_hits;contextual_calls.insert(fn.id.index());
+                    return single_outcome({std::move(path),std::move(result),false,span});
+                }
+            }
+            if (precise && !groups.empty()) {
+                std::vector<Outcome> outcomes;
+                SuspendedStateStorage suspended(identifiers.find(fn.name));
+                // Because this verified closed relation has exactly one input
+                // and one constant result per case, equal-result groups are
+                // the exact union of input subsets, not the hull of them. No
+                // path-local memory, external effects or multi-input relation
+                // is joined. All caller facts remain present.
+                for (auto& group:groups) {
+                    auto path=state;
+                    if (!path.refine_disjunction(args[0].symbol,std::move(group.allowed))) continue;
+                    auto result=summarized_result(path,*group.result);
+                    outcomes.push_back({std::move(path),std::move(result),false,span});
+                    suspended.pack(outcomes.back().path,outcomes.size()-1);
+                }
+                if (!outcomes.empty()) {
+                    if (const auto* setting=std::getenv("CRUCIBLE_PROOF_SCALAR_PARTITION_TRACE")) {
+                        const auto name=identifiers.find(fn.name);
+                        if (std::string_view(setting)=="1" || name.find(setting)!=std::string_view::npos)
+                            std::fprintf(stderr,"PROOF_SCALAR_DISJUNCTION function=%.*s partition_cases=%zu exact_groups=%zu\n",
+                                static_cast<int>(name.size()),name.data(),summary.partition->cases.size(),outcomes.size());
+                    }
+                    budget(span);++scalar_summary_partition_hits;contextual_calls.insert(fn.id.index());
+                    return outcomes;
+                }
+            }
+        }
         std::vector<Outcome> outcomes;
+        SuspendedStateStorage suspended(identifiers.find(fn.name));
         for (const auto& branch:summary.partition->cases) {
             // Avoid copying the state for an impossible box. Repeated input
             // symbols are intersected consistently in the actual path.
@@ -2206,11 +2330,15 @@ std::optional<std::vector<Outcome>> Engine::reuse_scalar_summary(const Function&
                 if (intersection.low>intersection.high) {possible=false;break;}
                 if (builtin(args[index].type)==K::kw_bool && intersection.exact() && !known.exact() &&
                     !assume(path,args[index],intersection.low!=0,span)) {possible=false;break;}
-                if (args[index].symbol) path.intervals.insert_or_assign(args[index].symbol,intersection);
+                if (args[index].symbol && !path.narrow_interval(args[index].symbol,intersection)) {possible=false;break;}
             }
             if (!possible) continue;
             auto result=summarized_result(path,branch);
             outcomes.push_back({std::move(path),std::move(result),false,span});
+            // Newly admitted graphs keep the exact disjunctive input cases.
+            // Their suspended states can share immutable table entries without
+            // joining the distinctions between input intervals.
+            if (!numbered_forward) suspended.pack(outcomes.back().path,outcomes.size()-1);
         }
         if (!outcomes.empty()) {
             // A closed scalar classifier can map several disjoint input
@@ -2220,11 +2348,11 @@ std::optional<std::vector<Outcome>> Engine::reuse_scalar_summary(const Function&
             // exact partition cached; only this invocation's input facts
             // are conservatively widened, never a caller memory region.
             const auto* result_class=program.find(fn.return_type.class_type);
-            if (result_class && (result_class->scoped_enum || result_class->unscoped_enum) && outcomes.size()>1) {
+            if (numbered_forward && result_class && (result_class->scoped_enum || result_class->unscoped_enum) && outcomes.size()>1) {
                 std::map<i64,std::vector<usize>> groups;
                 for (usize index=0;index<outcomes.size();++index) {
                     const auto& outcome=outcomes[index];
-                    const auto result=outcome.state.interval(outcome.result);
+                    const auto result=outcome.state().interval(outcome.result);
                     if (!result.exact() || std::any_of(args.begin(),args.end(),[&](const Value& value){return value.symbol && value.symbol==outcome.result.symbol;})) continue;
                     groups[result.low].push_back(index);
                 }
@@ -2242,9 +2370,9 @@ std::optional<std::vector<Outcome>> Engine::reuse_scalar_summary(const Function&
                         if (found==joined_at.end()) {compact.push_back(std::move(outcomes[index]));continue;}
                         auto path=state; // retains every incoming relation and lifetime
                         for (const auto& argument:args) if (argument.symbol) {
-                            Interval hull=outcomes[index].state.interval(argument);
+                            Interval hull=outcomes[index].state().interval(argument);
                             for (auto member:found->second) {
-                                const auto part=outcomes[member].state.interval(argument);
+                                const auto part=outcomes[member].state().interval(argument);
                                 hull.low_known &= part.low_known; hull.high_known &= part.high_known;
                                 if (hull.low_known) hull.low=std::min(hull.low,part.low);
                                 if (hull.high_known) hull.high=std::max(hull.high,part.high);
@@ -2253,7 +2381,7 @@ std::optional<std::vector<Outcome>> Engine::reuse_scalar_summary(const Function&
                             const auto incoming=path.interval(argument);
                             if (incoming.low_known && (!hull.low_known || incoming.low>hull.low)) {hull.low=incoming.low;hull.low_known=true;}
                             if (incoming.high_known && (!hull.high_known || incoming.high<hull.high)) {hull.high=incoming.high;hull.high_known=true;}
-                            path.intervals.insert_or_assign(argument.symbol,hull);
+                            path.set_interval(argument.symbol,hull);
                         }
                         auto category=path.remember(outcomes[index].result);
                         compact.push_back({std::move(path),std::move(category),false,span});
@@ -2279,9 +2407,9 @@ std::optional<std::vector<Outcome>> Engine::reuse_scalar_summary(const Function&
     std::vector<Value> detached_arguments;
     for (usize i=0;i<key.size();++i) detached_arguments.push_back(detached.remember(bits_value(fn.parameters[i].type,key[i])));
     auto results=isolated(std::move(detached),detached_arguments,false);
-    if (!results || results->size()!=1 || results->front().terminated || !results->front().state.requirements.empty()) return {};
+    if (!results || results->size()!=1 || results->front().terminated || !results->front().state().requirements.empty()) return {};
     const auto& result=results->front();
-    const auto bits=exact_integer(result.result,result.state.interval(result.result),builtin(fn.return_type),pointer_size);
+    const auto bits=exact_integer(result.result,result.state().interval(result.result),builtin(fn.return_type),pointer_size);
     if (!bits || result.result.type!=fn.return_type) return {};
     const auto packed=pack(*bits);
     if (summary.exact.size()<256 && scalar_summary_entries<4096) {
@@ -2695,7 +2823,7 @@ std::vector<Outcome> Engine::apply_linear_summary(const Function& fn,const Linea
                         if (outcome.terminated) fail(ins.span,"thread transition has an unsupported termination outcome");
                         auto branch=path.frame;
                         assign(branch,ins.result,std::move(outcome.result));
-                        next.push_back({std::move(outcome.state),std::move(branch)});
+                        next.push_back({std::move(outcome.state()),std::move(branch)});
                     }
                 } else {
                     if (action.forwarded) {
@@ -2712,7 +2840,7 @@ std::vector<Outcome> Engine::apply_linear_summary(const Function& fn,const Linea
         for (auto& path:paths) {
             Outcome outcome{std::move(path.state),lookup(path.frame,term.value),false,term.span};
             check_call_result(fn,outcome,path.frame.id);
-            leave_frame(outcome.state,path.frame.id,caller_frame,outcome.result,term.span,false);
+            leave_frame(outcome.state(),path.frame.id,caller_frame,outcome.result,term.span,false);
             outcomes.push_back(std::move(outcome));
         }
         ++thread_summary_uses;thread_summary_elided+=plan.elided;
@@ -2743,7 +2871,7 @@ std::vector<Outcome> Engine::apply_linear_summary(const Function& fn,const Linea
 // This removes only unreachable proof history, never reuses IDs, merges two
 // states, changes a retained interval, or invents a source call summary.
 void Engine::project_closed_call(Outcome& outcome,Id first_fresh,const std::vector<Value>& args) {
-    auto& state=outcome.state;
+    auto& state=outcome.state();
     if (projection_ambiguous_observer && std::getenv("CRUCIBLE_PROOF_FRAME_PROJECTION_TRACE"))
         std::fprintf(stderr,"PROOF_FRAME_PROJECTION hold ambiguous-native-observer\n");
     if (projection_ambiguous_observer || outcome.terminated || outcome.abstract_helper_context || !state.running_program || state.infer_requirements ||
@@ -2872,6 +3000,7 @@ void Engine::project_closed_call(Outcome& outcome,Id first_fresh,const std::vect
         const auto id=work[index];
         if (const auto found=state.regions.find(id);found!=state.regions.end()) trace_region(found->second);
         if (const auto found=state.symbols.find(id);found!=state.symbols.end()) trace_value(found->second);
+        if (const auto found=state.unary_scalar_relations.find(id);found!=state.unary_scalar_relations.end()) mark(found->second.input);
         if (const auto found=state.pointer_offsets.find(id);found!=state.pointer_offsets.end()) affine(found->second);
         if (const auto found=related.find(id);found!=related.end()) for (auto peer:found->second) mark(peer);
     }
@@ -2881,7 +3010,7 @@ void Engine::project_closed_call(Outcome& outcome,Id first_fresh,const std::vect
             if (!marked(at->first)) at=entries.erase(at);else ++at;
         }
     };
-    prune(state.regions);prune(state.symbols);prune(state.intervals);prune(state.pointer_offsets);
+    prune(state.regions);prune(state.symbols);prune(state.intervals);prune(state.integer_disjunctions);prune(state.unary_scalar_relations);prune(state.pointer_offsets);
     const auto prune_order=[&](auto& edges) {
         for (auto at=edges.begin();at!=edges.end();) {
             if (!marked(at->first) && !marked(at->second)) at=edges.erase(at);else ++at;
@@ -2916,7 +3045,11 @@ std::vector<Outcome> Engine::call(const Function& fn, State state, const std::ve
     if (candidate && !project && std::getenv("CRUCIBLE_PROOF_FRAME_PROJECTION_TRACE"))
         std::fprintf(stderr,"PROOF_FRAME_PROJECTION hold %s\n",projection_ambiguous_observer?"ambiguous-native-observer":"prior-exposed-mutable-container");
     const auto finish=[&](std::vector<Outcome> outcomes) {
-        if (project) for (auto& outcome:outcomes) project_closed_call(outcome,first_fresh,args);
+        if (project) for (auto& outcome:outcomes) {
+            auto base=SuspendedStateStorage::shared_baseline(outcome.path);
+            project_closed_call(outcome,first_fresh,args);
+            SuspendedStateStorage::repack(outcome.path,std::move(base));
+        }
         return outcomes;
     };
     if (unsupported_crt_callback_configuration(fn)) fail(span,"native CRT allocator callback configuration requires a checked interference contract");
@@ -2969,10 +3102,8 @@ std::vector<Outcome> Engine::call(const Function& fn, State state, const std::ve
         if (bytes && call_stats) ++call_stats->byte_plan_calls;
         auto results=bytes?apply_byte_replay(fn,*bytes,std::move(state),args,caller,span):
             invoke(fn,std::move(state),args,caller,span);
-        for (auto& result:results) for (auto id:live) {
-            auto& region=result.state.regions.at(id);
-            if (region.alive==Liveness::Dead || region.discarded_range) region.invalidating_call=span;
-        }
+        for (auto& result:results) for (auto id:live)
+            SuspendedStateStorage::record_call_invalidation(result.path,id,span);
         return finish(std::move(results));
     }
     catch (Failure& failure) {
@@ -3009,6 +3140,7 @@ std::vector<Outcome> Engine::call(const Function& fn, State state, const std::ve
 // the same invariant on EVERY backedge. Runtime code remains unchanged.
 bool Engine::summarize_actual_progress_loop(const Function& fn,const State& state,const Frame& frame,
     Function::BasicBlock::ID header,std::vector<Outcome>& terminal_outcomes) {
+    if (!state.integer_disjunctions.empty() || !state.unary_scalar_relations.empty()) return false;
     using Block=Function::BasicBlock::ID;
     const auto name=identifiers.find(fn.name);
     const auto* filter=std::getenv("CRUCIBLE_PROGRESS_TRACE");
@@ -3226,7 +3358,7 @@ bool Engine::summarize_actual_progress_loop(const Function& fn,const State& stat
     // their real native observations; never claim an external operation ran
     // once, succeeded, or must eventually return.
     for (auto& outcome:outcomes)
-        outcome.state.effects.push_back("checked bounded progress invariant with actual provider outcomes");
+        outcome.state().effects.push_back("checked bounded progress invariant with actual provider outcomes");
     terminal_outcomes=std::move(outcomes);
     if (tracing) std::fprintf(stderr,"PROOF_PROGRESS_TRACE accepted header=%zu backedges=%zu outcomes=%zu\n",
         header.index(),probe.backedges.size(),terminal_outcomes.size());
@@ -3239,6 +3371,7 @@ bool Engine::summarize_actual_progress_loop(const Function& fn,const State& stat
 // deliberately separate from finite scalar/range induction.
 bool Engine::summarize_readonly_retry_loop(const Function& fn,State& state,Frame& frame,
     Function::BasicBlock::ID& block_id,std::vector<Outcome>& terminal_outcomes) {
+    if (!state.integer_disjunctions.empty() || !state.unary_scalar_relations.empty()) return false;
     using Block=Function::BasicBlock::ID;
     if (retry_trace || fn.abstract_contract || recursive_functions.contains(fn.id.index()) ||
         state.has_children() || state.child_first_id || !state.mutexes.empty() ||
@@ -3544,15 +3677,15 @@ bool Engine::summarize_readonly_retry_loop(const Function& fn,State& state,Frame
                 std::optional<Outcome> normal;
                 for (auto& outcome:outcomes) {
                     if (outcome.terminated) {
-                        if (&ins!=wait_call || outcome.state.normal_termination) return false;
+                        if (&ins!=wait_call || outcome.state().normal_termination) return false;
                         speculative_terminations.push_back(std::move(outcome));
                     } else {
-                        if (normal || !ready_context(outcome.state)) return false;
+                        if (normal || !ready_context(outcome.state())) return false;
                         normal=std::move(outcome);
                     }
                 }
                 if (!normal) return false;
-                current=std::move(normal->state);assign(values,ins.result,std::move(normal->result));
+                current=std::move(normal->state());assign(values,ins.result,std::move(normal->result));
             }
             return true;
         };
@@ -3621,12 +3754,12 @@ bool Engine::summarize_readonly_retry_loop(const Function& fn,State& state,Frame
         for (const auto& requirement:induction.requirements) exiting.require(requirement);
         for (const auto& requirement:induction.requirement_origins) exiting.require(requirement.message,requirement.span);
         for (const auto& outcome:speculative_terminations) {
-            for (const auto& requirement:outcome.state.requirements) exiting.require(requirement);
-            for (const auto& requirement:outcome.state.requirement_origins) exiting.require(requirement.message,requirement.span);
+            for (const auto& requirement:outcome.state().requirements) exiting.require(requirement);
+            for (const auto& requirement:outcome.state().requirement_origins) exiting.require(requirement.message,requirement.span);
         }
         for (auto& outcome:speculative_terminations) {
-            for (const auto& requirement:exiting.requirements) outcome.state.require(requirement);
-            for (const auto& requirement:exiting.requirement_origins) outcome.state.require(requirement.message,requirement.span);
+            for (const auto& requirement:exiting.requirements) outcome.state().require(requirement);
+            for (const auto& requirement:exiting.requirement_origins) outcome.state().require(requirement.message,requirement.span);
         }
         // The exit comparison constrains the actual observed load, not a
         // later independent atomic observation of this address. Keep the
@@ -3653,6 +3786,7 @@ bool Engine::summarize_readonly_retry_loop(const Function& fn,State& state,Frame
 // Ordinary native code is untouched. Only an explicit proof-only nonalertable
 // sleep claim can admit its checked single native observation into induction.
 bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,Function::BasicBlock::ID& block_id,std::vector<LoopExit>& side_exits,bool early,bool recursive_arithmetic,bool allow_uniform_fill,bool* attempted_fill) {
+    if (!state.integer_disjunctions.empty() || !state.unary_scalar_relations.empty()) return false;
     if (attempted_fill) *attempted_fill=false;
     if (receiver_trace || !state.abstract_fields.empty() || !state.abstract_distinct.empty()) return false;
     using Block=Function::BasicBlock::ID;
@@ -4765,10 +4899,10 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
                         if (outcomes.size()!=1 || outcomes.front().terminated ||
                             trace.length_writes!=1 || trace.byte_writes!=1) return (prefix_note("inductive_step",__LINE__),false);
                         if (builtin(callee->return_type)==K::kw_bool) {
-                            const auto success=outcomes.front().state.interval(outcomes.front().result);
+                            const auto success=outcomes.front().state().interval(outcomes.front().result);
                             if (!success.exact() || success.low!=1) return (prefix_note("inductive_step",__LINE__),false);
                         }
-                        current=std::move(outcomes.front().state);
+                        current=std::move(outcomes.front().state());
                         assign(values,ins.result,std::move(outcomes.front().result));
                         continue;
                     }
@@ -4779,8 +4913,8 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
                             args[0].record_elements || args[0].array_elements) return (prefix_note("inductive_step",__LINE__),false);
                         auto outcomes=call(*callee,std::move(current),args,frame.id,ins.span);
                         if (outcomes.size()!=1 || outcomes.front().terminated ||
-                            !scheduling_context(outcomes.front().state)) return (prefix_note("inductive_step",__LINE__),false);
-                        current=std::move(outcomes.front().state);
+                            !scheduling_context(outcomes.front().state())) return (prefix_note("inductive_step",__LINE__),false);
+                        current=std::move(outcomes.front().state());
                         assign(values,ins.result,std::move(outcomes.front().result));
                         continue;
                     }
@@ -4793,7 +4927,7 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
                         if (outcomes.size()==1) {
                             // Preserve exact value identity and relational
                             // conditions for a single deterministic outcome.
-                            current=std::move(outcomes.front().state);
+                            current=std::move(outcomes.front().state());
                             assign(values,ins.result,std::move(outcomes.front().result));
                             continue;
                         }
@@ -4802,14 +4936,14 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
                         // requirements, and conservatively join only the
                         // scalar return range (never pointer identity).
                         const auto kind=builtin(ins.type);
-                        auto joined=mathematical_range(outcomes.front().state,outcomes.front().result,kind,pointer_size);
+                        auto joined=mathematical_range(outcomes.front().state(),outcomes.front().result,kind,pointer_size);
                         for (const auto& result:outcomes) {
-                            current.quantified_read_ok &= result.state.quantified_read_ok;
-                            const auto range=mathematical_range(result.state,result.result,kind,pointer_size);
+                            current.quantified_read_ok &= result.state().quantified_read_ok;
+                            const auto range=mathematical_range(result.state(),result.result,kind,pointer_size);
                             joined.low=math_min(joined.low,range.low);joined.high=math_max(joined.high,range.high);
-                            for (const auto& requirement:result.state.requirements)
+                            for (const auto& requirement:result.state().requirements)
                                 current.require(requirement);
-                            for (const auto& requirement:result.state.requirement_origins)
+                            for (const auto& requirement:result.state().requirement_origins)
                                 current.require(requirement.message,requirement.span);
                         }
                         Value result;result.type=ins.type;set_math_range(result,joined);
@@ -4819,7 +4953,7 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
                             ? call(*callee,std::move(current),args,frame.id,ins.span)
                             : primitive_call(*callee,std::move(current),args,frame.id,ins.span);
                         if (outcomes.size()!=1 || outcomes.front().terminated) return (prefix_note("inductive_step",__LINE__),false);
-                        current=std::move(outcomes.front().state);
+                        current=std::move(outcomes.front().state());
                         assign(values,ins.result,std::move(outcomes.front().result));
                     }
                 } else if (byte_copy && (&ins==byte_copy_load || &ins==byte_copy_store)) {
@@ -5691,7 +5825,7 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
     // of proof paths can otherwise exhaust the finite native thread stack
     // before the verifier's own exploration budget is reached.
     struct Resume {
-        State state;
+        OutcomeState path;
         Frame frame;
         Function::BasicBlock::ID block;
         usize begin;
@@ -5700,6 +5834,19 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
     };
     std::vector<std::variant<Resume,Outcome>> pending;
     std::vector<Outcome> completed;
+    SuspendedStateStorage suspended(identifiers.find(fn.name));
+    const auto queue_resume=[&](Resume value) {
+        suspended.pack(value.path,pending.size()+completed.size());
+        pending.emplace_back(std::move(value));
+    };
+    const auto queue_outcome=[&](Outcome value) {
+        suspended.pack(value.path,pending.size()+completed.size());
+        pending.emplace_back(std::move(value));
+    };
+    const auto complete_outcome=[&](Outcome value) {
+        suspended.pack(value.path,pending.size()+completed.size());
+        completed.push_back(std::move(value));
+    };
     const auto* state_trace_filter=std::getenv("CRUCIBLE_PROOF_STATE_TRACE");
     const auto state_trace_name=identifiers.find(fn.name);
     const bool state_trace=state_trace_filter && *state_trace_filter &&
@@ -6020,7 +6167,7 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                     summarize_class_lifetime_loop(fn,state,frame,block_id,class_exits)) {
                     for (auto at=class_exits.rbegin();at!=class_exits.rend();++at) {
                         ++paths;
-                        pending.emplace_back(Resume{std::move(at->state),std::move(at->frame),at->block,0});
+                        queue_resume(Resume{std::move(at->state),std::move(at->frame),at->block,0});
                     }
                     continue;
                 }
@@ -6028,16 +6175,14 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
             if (!progress_probe && !progress_probe_depth && visits==2) {
                 std::vector<Outcome> progress_outcomes;
                 if (summarize_actual_progress_loop(fn,state,frame,block_id,progress_outcomes)) {
-                    completed.insert(completed.end(),std::make_move_iterator(progress_outcomes.begin()),
-                                     std::make_move_iterator(progress_outcomes.end()));
+                    for (auto& outcome:progress_outcomes) complete_outcome(std::move(outcome));
                     goto next_path;
                 }
             }
             if (state.native_window_classes.empty() && (visits==4 || visits>64) && !retry_trace) {
                 std::vector<Outcome> retry_terminations;
                 if (summarize_readonly_retry_loop(fn,state,frame,block_id,retry_terminations)) {
-                    completed.insert(completed.end(),std::make_move_iterator(retry_terminations.begin()),
-                                     std::make_move_iterator(retry_terminations.end()));
+                    for (auto& outcome:retry_terminations) complete_outcome(std::move(outcome));
                     continue;
                 }
             }
@@ -6049,7 +6194,7 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                      (attempted_fill && summarize_scalar_loop(fn,state,frame,block_id,loop_exits,early,recursive_arithmetic,false)))) {
                     for (auto at=loop_exits.rbegin();at!=loop_exits.rend();++at) {
                         ++paths;
-                        pending.emplace_back(Resume{std::move(at->state),std::move(at->frame),at->block,0});
+                        queue_resume(Resume{std::move(at->state),std::move(at->frame),at->block,0});
                     }
                     continue;
                 }
@@ -6786,14 +6931,14 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                     auto outcomes=abstract_module_call(*callee,std::move(state),frame,args,ins.span);
                     if (outcomes.empty()) goto next_path;
                     if (outcomes.size()==1 && !outcomes.front().terminated) {
-                        state=std::move(outcomes.front().state);
+                        state=std::move(outcomes.front().state());
                         assign(frame,ins.result,std::move(outcomes.front().result));
                         point(fn,state,frame,ins,true);
                         continue;
                     }
                     for (auto at=outcomes.rbegin();at!=outcomes.rend();++at) {
-                        if (at->terminated) pending.emplace_back(std::move(*at));
-                        else pending.emplace_back(Resume{std::move(at->state),frame,block_id,index+1,&ins,std::move(at->result)});
+                        if (at->terminated) queue_outcome(std::move(*at));
+                        else queue_resume(Resume{std::move(at->path),frame,block_id,index+1,&ins,std::move(at->result)});
                     }
                     goto next_path;
                 }
@@ -6803,14 +6948,14 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                     auto outcomes=abstract_thread_call(*callee,std::move(state),frame,args,ins.span);
                     if (outcomes.empty()) goto next_path;
                     if (outcomes.size()==1 && !outcomes.front().terminated) {
-                        state=std::move(outcomes.front().state);
+                        state=std::move(outcomes.front().state());
                         assign(frame,ins.result,std::move(outcomes.front().result));
                         point(fn,state,frame,ins,true);
                         continue;
                     }
                     for (auto at=outcomes.rbegin();at!=outcomes.rend();++at) {
-                        if (at->terminated) pending.emplace_back(std::move(*at));
-                        else pending.emplace_back(Resume{std::move(at->state),frame,block_id,index+1,&ins,std::move(at->result)});
+                        if (at->terminated) queue_outcome(std::move(*at));
+                        else queue_resume(Resume{std::move(at->path),frame,block_id,index+1,&ins,std::move(at->result)});
                     }
                     goto next_path;
                 }
@@ -6820,14 +6965,14 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                     auto outcomes=native_window_class_operation(std::move(state),frame,fn,proof_operation,args,ins.span);
                     if (outcomes.empty()) goto next_path;
                     if (outcomes.size()==1 && !outcomes.front().terminated) {
-                        state=std::move(outcomes.front().state);
+                        state=std::move(outcomes.front().state());
                         assign(frame,ins.result,std::move(outcomes.front().result));
                         point(fn,state,frame,ins,true);
                         continue;
                     }
                     for (auto at=outcomes.rbegin();at!=outcomes.rend();++at) {
-                        if (at->terminated) pending.emplace_back(std::move(*at));
-                        else pending.emplace_back(Resume{std::move(at->state),frame,block_id,index+1,&ins,std::move(at->result)});
+                        if (at->terminated) queue_outcome(std::move(*at));
+                        else queue_resume(Resume{std::move(at->path),frame,block_id,index+1,&ins,std::move(at->result)});
                     }
                     goto next_path;
                 }
@@ -6842,7 +6987,7 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                         Primitive primitive;primitive.kind=Primitive::Kind::Terminate;primitive.program_cleanup=cleanup.low==1;
                         guard_native_stack(ins.span);
                         auto outcomes=apply_primitive(fn,primitive,std::move(state),frame.abstract_native_arguments,frame.id,ins.span);
-                        for (auto& outcome:outcomes) completed.push_back(std::move(outcome));
+                        for (auto& outcome:outcomes) complete_outcome(std::move(outcome));
                         goto next_path;
                     } else if (proof_operation==core::Intrinsic::AbstractRequireNonretainingFill) {
                         if (!exact_nonretaining_memset(fn) || frame.abstract_observation || frame.abstract_nonretaining_fill_checked || args.size()!=3 ||
@@ -6887,7 +7032,7 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                             guard_native_stack(ins.span);
                             auto outcomes=apply_primitive(effect,primitive,std::move(state),operands,frame.id,ins.span);
                             if (outcomes.size()!=1 || outcomes.front().terminated) fail(ins.span,"native representation transition must have a single returning outcome");
-                            auto outcome=std::move(outcomes.front());state=std::move(outcome.state);
+                            auto outcome=std::move(outcomes.front());state=std::move(outcome.state());
                             predicted_result=std::move(outcome.result);
                         }
                         const auto observed=*frame.abstract_observation;
@@ -6902,7 +7047,7 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                             if (predicted.low_known && (!actual.low_known || predicted.low>actual.low)) {actual.low=predicted.low;actual.low_known=true;}
                             if (predicted.high_known && (!actual.high_known || predicted.high<actual.high)) {actual.high=predicted.high;actual.high_known=true;}
                             if (actual.bounded() && actual.low>actual.high) fail(ins.span,"native comparison contradicts its observed outcome");
-                            state.intervals.insert_or_assign(observed.symbol,actual);
+                            state.set_interval(observed.symbol,actual);
                         }
                     } else if (proof_operation==core::Intrinsic::AbstractObserveScalarRange) {
                         if (!frame.abstract_observation || args.size()!=3 || args[0].symbol!=frame.abstract_observation->symbol ||
@@ -6915,7 +7060,7 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                             fail(ins.span,"native scalar guarantee requires ordered exact bounds");
                         observed.low=math_max(observed.low,lower.low);observed.high=math_min(observed.high,upper.low);
                         if (observed.low.sgt(observed.high)) fail(ins.span,"native scalar guarantee contradicts its observed outcome");
-                        set_math_range(state.symbols.at(args[0].symbol),observed);state.intervals[args[0].symbol]=project_math(observed);
+                        set_math_range(state.symbols.at(args[0].symbol),observed);state.set_interval(args[0].symbol,project_math(observed));
                         state.effects.push_back("constrain the actual observed native scalar result");
                     } else if (proof_operation==core::Intrinsic::AbstractObserveBorrowedHandle ||
                         proof_operation==core::Intrinsic::AbstractObservePointerRepresentation || proof_operation==core::Intrinsic::AbstractRequireHandleUse) {
@@ -7238,7 +7383,7 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                         guard_native_stack(ins.span);
                         auto outcomes=apply_primitive(fn,fill_effect,std::move(state),args,frame.id,ins.span);
                         if (outcomes.size()!=1 || outcomes.front().terminated) fail(ins.span,"nonretaining fill must have a single checked returning state");
-                        auto outcome=std::move(outcomes.front());state=std::move(outcome.state);
+                        auto outcome=std::move(outcomes.front());state=std::move(outcome.state());
                         frame.abstract_nonretaining_fill_result=std::move(outcome.result);
                     }
                     // The exact Windows default CRT release has just proved its
@@ -7276,7 +7421,7 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                             core::Intrinsic::AbstractRequireIsolatedWindowQueueSeed,std::vector<Value>{args[0]},ins.span);
                         if (outcomes.size()!=1 || outcomes.front().terminated || !frame.abstract_isolated_queue_seed_checked)
                             fail(ins.span,"isolated queue seed did not preserve its checked scoped output preflight");
-                        state=std::move(outcomes.front().state);
+                        state=std::move(outcomes.front().state());
                     }
                     std::optional<ScopedIo> scoped_io;
                     if (frame.abstract_scoped_synchronous_io_checked)
@@ -7313,11 +7458,11 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                         if (!range.bounded() || range.low>=pending_status || range.high<=pending_status)
                             fail(ins.span,"unexpected numeric domain for scoped synchronous file-mode status");
                         auto upper=state;
-                        upper.intervals[status.symbol]={pending_status+1,range.high};
-                        state.intervals[status.symbol]={range.low,pending_status-1};
+                        upper.set_interval(status.symbol,{pending_status+1,range.high});
+                        state.set_interval(status.symbol,{range.low,pending_status-1});
                         ++paths;
                         point(fn,upper,frame,ins,true);
-                        pending.emplace_back(Resume{std::move(upper),frame,block_id,index+1});
+                        queue_resume(Resume{std::move(upper),frame,block_id,index+1});
                     }
                     point(fn,state,frame,ins,true);
                     continue;
@@ -7396,7 +7541,7 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                 };
                 if (before) for (auto& outcome:outcomes) {
                     if (outcome.terminated) fail(ins.span,"shared harness test does not return control to restore its incoming state");
-                    check_preservation(outcome.state,*before,ins.span);
+                    check_preservation(outcome.state(),*before,ins.span);
                 }
                 if (!frame.harness_snapshots.empty())
                     for (const auto& outcome:outcomes) if (outcome.terminated)
@@ -7404,7 +7549,7 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                 if (outcomes.empty()) goto next_path;
                 if (outcomes.size() == 1 && !outcomes.front().terminated) {
                     import_helper_context(frame,outcomes.front());
-                    state = std::move(outcomes.front().state);
+                    state = std::move(outcomes.front().state());
                     assign(frame,ins.result,std::move(outcomes.front().result));
                     point(fn,state,frame,ins,true);
                     continue;
@@ -7413,10 +7558,10 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                 // terminated outcomes and proof-report points, is preserved.
                 for (auto at=outcomes.rbegin();at!=outcomes.rend();++at) {
                     if (proof_helper && at->terminated) fail(ins.span,"abstract proof helper cannot terminate its caller");
-                    if (at->terminated) pending.emplace_back(std::move(*at));
+                    if (at->terminated) queue_outcome(std::move(*at));
                     else {
                         auto resumed=frame;import_helper_context(resumed,*at);
-                        pending.emplace_back(Resume{std::move(at->state),std::move(resumed),block_id,index+1,&ins,std::move(at->result)});
+                        queue_resume(Resume{std::move(at->path),std::move(resumed),block_id,index+1,&ins,std::move(at->result)});
                     }
                 }
                 goto next_path;
@@ -7448,7 +7593,7 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                     std::move(frame.abstract_element_reads),std::move(frame.abstract_element_writes),
                     std::move(frame.abstract_terminated_reads),std::move(frame.abstract_terminated_writes),
                     frame.abstract_thread_transition,frame.abstract_thread_guarded};
-                completed.push_back({std::move(state),{},false,term.span,std::move(context)});
+                complete_outcome({std::move(state),{},false,term.span,std::move(context)});
                 goto next_path;
             }
             if (fn.abstract_contract) {
@@ -7486,12 +7631,12 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                 if (constrained.type==returned.type && constrained.address.region!=returned.address.region)
                     returned=constrained;
             }
-            completed.push_back({std::move(state),std::move(returned),false,term.span});
+            complete_outcome({std::move(state),std::move(returned),false,term.span});
             goto next_path;
         }
         case Term::Kind::Terminate:
             if (!frame.harness_snapshots.empty()) fail(term.span,"nested harness terminated before restoring the incoming state");
-            completed.push_back({std::move(state),{},true,term.span});
+            complete_outcome({std::move(state),{},true,term.span});
             goto next_path;
         case Term::Kind::Unreachable:
             if (fn.abstract_contract && term.abstract_diagnostic) {
@@ -7595,15 +7740,15 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                             integer_width(type,width) && !wide_integer(type,width) && range.bounded() && exact.exact() &&
                             range.low<exact.low && exact.low<range.high) {
                             auto upper=excluded;
-                            upper.intervals[value.symbol]={exact.low+1,range.high};
-                            excluded.intervals[value.symbol]={range.low,exact.low-1};
+                            upper.set_interval(value.symbol,{exact.low+1,range.high});
+                            excluded.set_interval(value.symbol,{range.low,exact.low-1});
                             ++paths;
-                            pending.emplace_back(Resume{std::move(upper),frame,excluded_target,0});
+                            queue_resume(Resume{std::move(upper),frame,excluded_target,0});
                         }
                     }
                 }
                 ++paths;
-                pending.emplace_back(Resume{std::move(state),frame,term.alternate_target,0});
+                queue_resume(Resume{std::move(state),frame,term.alternate_target,0});
                 state=std::move(left);
                 block_id=term.target;
                 begin=0;
@@ -7627,7 +7772,7 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
         }
         if (pending.empty()) return completed;
         auto& next=std::get<Resume>(pending.back());
-        state=std::move(next.state);
+        state=std::move(next.path.get());
         frame=std::move(next.frame);
         block_id=next.block;
         begin=next.begin;
@@ -7650,7 +7795,7 @@ std::vector<Outcome> Engine::run_program(const Function& entry,State state,const
         for (auto& start:starts) {
             if (start.terminated) {next.push_back(std::move(start));continue;}
             guard_native_stack(startup->span);
-            auto outcomes=invoke(*startup,std::move(start.state),{},0,startup->span);
+            auto outcomes=invoke(*startup,std::move(start.state()),{},0,startup->span);
             next.insert(next.end(),std::make_move_iterator(outcomes.begin()),std::make_move_iterator(outcomes.end()));
         }
         starts=std::move(next);
@@ -7659,7 +7804,7 @@ std::vector<Outcome> Engine::run_program(const Function& entry,State state,const
     for (auto& start:starts) {
         if (start.terminated) {pending.push_back(std::move(start));continue;}
         guard_native_stack(entry.span);
-        auto outcomes=invoke(entry,std::move(start.state),args,0,entry.span);
+        auto outcomes=invoke(entry,std::move(start.state()),args,0,entry.span);
         pending.insert(pending.end(),std::make_move_iterator(outcomes.begin()),std::make_move_iterator(outcomes.end()));
     }
     std::vector<Outcome> completed;
@@ -7667,34 +7812,34 @@ std::vector<Outcome> Engine::run_program(const Function& entry,State state,const
         auto result=std::move(pending.back());pending.pop_back();
         const auto exit=result.exit_span.file?result.exit_span:entry.span;
         budget(exit);
-        if (result.terminated && !result.state.normal_termination) {completed.push_back(std::move(result));continue;}
+        if (result.terminated && !result.state().normal_termination) {completed.push_back(std::move(result));continue;}
         // The native exit operation does not return to its caller, but it
         // does run the existing program cleanup sequence. Do not forgive
         // leaked backing storage just because the call was non-returning.
         result.terminated=false;
-        if (result.state.has_children()) fail(exit,"normal program exit leaves an unjoined child thread");
-        validate_mutex_exit(result.state,exit);
-        if (!result.state.global_cleanup.empty()) {
-            const auto cleanup=result.state.global_cleanup.back();
-            result.state.global_cleanup.pop_back();
+        if (result.state().has_children()) fail(exit,"normal program exit leaves an unjoined child thread");
+        validate_mutex_exit(result.state(),exit);
+        if (!result.state().global_cleanup.empty()) {
+            const auto cleanup=result.state().global_cleanup.back();
+            result.state().global_cleanup.pop_back();
             const auto* fn=program.find(cleanup.function);
             if (!fn) fail(cleanup.span,"program cleanup function is unavailable");
-            auto outcomes=call(*fn,std::move(result.state),{},0,cleanup.span);
+            auto outcomes=call(*fn,std::move(result.state()),{},0,cleanup.span);
             for (auto& outcome:outcomes) {
-                if (!outcome.terminated) end_stack(outcome.state,outcome.state.global_slots.at(cleanup.slot),cleanup.span);
+                if (!outcome.terminated) end_stack(outcome.state(),outcome.state().global_slots.at(cleanup.slot),cleanup.span);
                 outcome.result=result.result;outcome.exit_span=exit;
                 pending.push_back(std::move(outcome));
             }
             continue;
         }
-        for (const auto& [id,region]:result.state.regions) {
+        for (const auto& [id,region]:result.state().regions) {
             const bool borrowed_startup_prefix=region.native_entry_argv_count && region.kind==RegionKind::External && region.read_only &&
                 region.typed_prefix && region.objects.empty() && region.object_regions.empty() && !region.class_tail && !region.native_opaque &&
                 !region.placement_object && !region.declared_bytes && !region.backing && !region.parent;
             if (region.declared_bytes || (region.has_objects() && !borrowed_startup_prefix) || (region.placement_object && region.alive==Liveness::Live))
-                undestroyed(exit,result.state,id,"normal program boundary leaves a construction obligation outstanding");
+                undestroyed(exit,result.state(),id,"normal program boundary leaves a construction obligation outstanding");
             if (region.kind==RegionKind::Resource && region.alive==Liveness::Live)
-                overwritten_resource(exit,result.state,id,"normal program boundary leaves an owned resource unreleased");
+                overwritten_resource(exit,result.state(),id,"normal program boundary leaves an owned resource unreleased");
         }
         completed.push_back(std::move(result));
     }
@@ -8306,7 +8451,7 @@ Verification Engine::run(const std::set<usize>& disconnected_providers,
                 for (auto& start:starts) {
                     if (start.terminated) { next.push_back(std::move(start)); continue; }
                     guard_native_stack(startup->span);
-                    auto outcomes=invoke(*startup,std::move(start.state),{},0,startup->span);
+                    auto outcomes=invoke(*startup,std::move(start.state()),{},0,startup->span);
                     next.insert(next.end(),std::make_move_iterator(outcomes.begin()),std::make_move_iterator(outcomes.end()));
                 }
                 starts=std::move(next);
@@ -8315,17 +8460,17 @@ Verification Engine::run(const std::set<usize>& disconnected_providers,
             for (const auto& start:starts) {
                 if (start.terminated) continue;
                 ++live_paths;
-                if (start.state.has_children()) fail(startup_span,"library initialization leaves an unjoined child thread");
+                if (start.state().has_children()) fail(startup_span,"library initialization leaves an unjoined child thread");
                 // Cleanup of mutable globals after arbitrary independent
                 // calls is not justified by the initializer snapshot.
-                if (!start.state.global_cleanup.empty())
-                    fail(start.state.global_cleanup.back().span,
+                if (!start.state().global_cleanup.empty())
+                    fail(start.state().global_cleanup.back().span,
                         "library global destruction requires a verified inter-call lifetime contract");
-                for (const auto& [symbol,resource]:start.state.native_scalar_resources) if (resource.live)
+                for (const auto& [symbol,resource]:start.state().native_scalar_resources) if (resource.live)
                     fail(startup_span,"library initialization leaves an unsupported owned global native scalar resource");
-                for (const auto& [id,region]:start.state.regions) {
+                for (const auto& [id,region]:start.state().regions) {
                     if (region.declared_bytes || region.has_objects())
-                        undestroyed(startup_span,start.state,id,"library initialization leaves an unsupported constructed storage obligation");
+                        undestroyed(startup_span,start.state(),id,"library initialization leaves an unsupported constructed storage obligation");
                     if (region.kind==RegionKind::Resource && region.alive==Liveness::Live)
                         fail(startup_span,"library initialization leaves an unsupported owned global resource");
                 }
@@ -8336,7 +8481,7 @@ Verification Engine::run(const std::set<usize>& disconnected_providers,
             // made available across independent calls.
             if (live_paths==1) {
                 auto source=std::find_if(starts.begin(),starts.end(),[](const auto& item){return !item.terminated;});
-                State snapshot=std::move(source->state);
+                State snapshot=std::move(source->state());
                 std::set<Id> retained;
                 const auto freeze=[&](auto&& self,Id id,std::set<Id>& graph)->bool {
                     const auto& region=snapshot.regions.at(id);
@@ -8564,7 +8709,7 @@ Verification Engine::run(const std::set<usize>& disconnected_providers,
                     // Their entire native representation must fit size_t.
                     const i64 max_argc=stride==4?static_cast<i64>(0xffffffffULL/4-1):std::numeric_limits<i32>::max();
                     const auto count=arguments[0].symbol;
-                    state.intervals[count]={0,max_argc};
+                    state.set_interval(count,{0,max_argc});
                     auto& region=state.regions.at(arguments[1].address.region);
                     region.kind=RegionKind::External;region.parameter.reset();region.parameter_path.clear();
                     region.alive=Liveness::Live;region.nullness=Nullness::NonNull;region.read_only=true;region.readable=true;
@@ -8633,11 +8778,11 @@ Verification Engine::run(const std::set<usize>& disconnected_providers,
             if (independent_global) for (const auto& result:results) {
                 if (result.terminated) continue;
                 if (mutable_scalar_entry) {
-                    if (result.state.has_children()) fail(fn.span,"mutable global transition leaves an unjoined child thread");
+                    if (result.state().has_children()) fail(fn.span,"mutable global transition leaves an unjoined child thread");
                     for (auto slot:mutable_scalar_slots) {
-                        const auto found=result.state.global_slots.find(slot);
-                        if (found==result.state.global_slots.end()) fail(fn.span,"mutable global transition loses storage identity");
-                        const auto& region=result.state.regions.at(found->second);
+                        const auto found=result.state().global_slots.find(slot);
+                        if (found==result.state().global_slots.end()) fail(fn.span,"mutable global transition loses storage identity");
+                        const auto& region=result.state().regions.at(found->second);
                         const auto cell=region.cells.find(0);
                         if (region.alive!=Liveness::Live || region.kind!=RegionKind::Global ||
                             region.placement_object || region.storage_ended || region.occupant || region.declared_bytes ||
@@ -8650,8 +8795,8 @@ Verification Engine::run(const std::set<usize>& disconnected_providers,
                 }
                 const auto escapes_global=[&](auto&& self,const Value& value)->bool {
                     if (value.address.kind==AddressKind::Region) {
-                        auto at=result.state.regions.find(value.address.region);
-                        if (at!=result.state.regions.end() && at->second.kind==RegionKind::Global) return true;
+                        auto at=result.state().regions.find(value.address.region);
+                        if (at!=result.state().regions.end() && at->second.kind==RegionKind::Global) return true;
                     }
                     if (value.payload && self(self,*value.payload)) return true;
                     if (value.record_elements) for (const auto& [index,member]:*value.record_elements)
@@ -8663,7 +8808,7 @@ Verification Engine::run(const std::set<usize>& disconnected_providers,
                 if (escapes_global(escapes_global,result.result))
                     fail(result.exit_span.file?result.exit_span:fn.span,
                         "independent library entry cannot export a global address without a global-state contract");
-                for (const auto& [id,region]:result.state.regions) {
+                for (const auto& [id,region]:result.state().regions) {
                     if (region.alive!=Liveness::Live || region.kind==RegionKind::Global) continue;
                     const auto check=[&](const auto& cells) {
                         for (const auto& [offset,cell]:cells) if (escapes_global(escapes_global,cell.value))
@@ -8674,10 +8819,10 @@ Verification Engine::run(const std::set<usize>& disconnected_providers,
                 }
             }
             const bool native_window_class_effect=std::any_of(results.begin(),results.end(),[](const auto& result) {
-                return result.state.native_window_class_effect;
+                return result.state().native_window_class_effect;
             });
             const bool inferred_object_end=std::any_of(results.begin(),results.end(),[](const auto& result) {
-                return !result.state.inferred_independent_object_ends.empty();
+                return !result.state().inferred_independent_object_ends.empty();
             });
             if (inferred_object_end || fn.source_replayed_caller_requirements)
                 entry["interfaceState"]="conditional complete-object lifetime requirements; exact source replay required, no callable CBI lifetime summary published";
@@ -8708,15 +8853,15 @@ Verification Engine::run(const std::set<usize>& disconnected_providers,
             entry["paths"]=Json::array();
             for (const auto& result : results) {
                 auto& origins=verified_requirements[fn.id.index()];
-                origins.insert(origins.end(),result.state.requirement_origins.begin(),result.state.requirement_origins.end());
-                entry["paths"].push_back({{"conditions",result.state.assumptions},{"requires",result.state.requirements},
-                    {"effects",result.state.effects},{"return",result.terminated?"termination":describe(result.state,result.result)},
-                    {"returnFact",result.terminated?Json(nullptr):value_fact(result.state,result.result)}});
-                if (!result.state.inferred_independent_object_ends.empty()) {
+                origins.insert(origins.end(),result.state().requirement_origins.begin(),result.state().requirement_origins.end());
+                entry["paths"].push_back({{"conditions",result.state().assumptions},{"requires",result.state().requirements},
+                    {"effects",result.state().effects},{"return",result.terminated?"termination":describe(result.state(),result.result)},
+                    {"returnFact",result.terminated?Json(nullptr):value_fact(result.state(),result.result)}});
+                if (!result.state().inferred_independent_object_ends.empty()) {
                     auto& obligations=entry["paths"].back()["independentObjectEnds"]=Json::array();
-                    for (const auto& [object,requirement]:result.state.inferred_independent_object_ends) {
+                    for (const auto& [object,requirement]:result.state().inferred_independent_object_ends) {
                         const auto* cls=program.find(requirement.type.class_type);
-                        const auto& backing=result.state.regions.at(requirement.raw_backing);
+                        const auto& backing=result.state().regions.at(requirement.raw_backing);
                         obligations.push_back({{"parameter",requirement.parameter+1},{"path",requirement.parameter_path},
                             {"type",cls?identifiers.find(cls->name):std::string_view{}},
                             {"requires","independent complete placement at backing base, exclusive destruction responsibility, occupied scalar members"},
@@ -8727,9 +8872,9 @@ Verification Engine::run(const std::set<usize>& disconnected_providers,
                 if (mutable_scalar_entry && !result.terminated) {
                     auto& transition=entry["paths"].back()["globalExitInvariant"]=Json::array();
                     for (auto slot:mutable_scalar_slots) {
-                        const auto& region=result.state.regions.at(result.state.global_slots.at(slot));
+                        const auto& region=result.state().regions.at(result.state().global_slots.at(slot));
                         transition.push_back({{"storage",identifiers.find(program.named_storage[slot].name)},
-                            {"lifetime","live"},{"value",value_fact(result.state,region.cells.at(0).value)}});
+                            {"lifetime","live"},{"value",value_fact(result.state(),region.cells.at(0).value)}});
                     }
                 }
             }
