@@ -121,7 +121,7 @@ void ast_lowerer::describe_local(LocalBinding& binding, SourceSpan span, core::S
     sources.mark_declared_type(binding.declaration, type_definition(binding.type));
 }
 
-void ast_lowerer::debug_binding(FunctionBuild& build, const LocalBinding& binding, usize parameter, Function::ID direct_constructor) {
+void ast_lowerer::debug_binding(FunctionBuild& build, const LocalBinding& binding, usize parameter, Function::ID direct_constructor, bool generated_construction) {
     if (build.debug_scope_stack.empty() || build.debug_scope_stack.back().second != build.scopes.size() ||
         !build.meta_expansion_path.empty() || !build.associated_scopes.empty() ||
         binding.borrowed || binding.relocated || binding.type.pointer_depth || binding.type.reference_access ||
@@ -137,7 +137,7 @@ void ast_lowerer::debug_binding(FunctionBuild& build, const LocalBinding& bindin
             const auto* cls = program.find(binding.type.class_type);
             // The class layout may be completed only after this body is
             // lowered. Validate the final class definition in the backend.
-            if (!direct_constructor || parameter || !program.state_proofs || !cls || cls->builtin_type != K::none) return;
+            if ((!direct_constructor && !generated_construction) || parameter || !program.state_proofs || !cls || cls->builtin_type != K::none) return;
             break;
         }
     }
@@ -147,12 +147,20 @@ void ast_lowerer::debug_binding(FunctionBuild& build, const LocalBinding& bindin
     bindings.push_back({binding.name, binding.type, binding.address, binding.declaration,
         build.debug_scope_stack.back().first, bindings.size(), parameter,
         build.function.blocks.at(build.current_block.index()).instructions.size(), std::nullopt, false,
-        build.current_block, {}, direct_constructor});
+        build.current_block, {}, direct_constructor, generated_construction});
 }
 
 void ast_lowerer::exclude_debug_binding(FunctionBuild& build, Value::ID address, bool nonconsuming_reference) {
-    for (auto& binding : build.function.debug_bindings)
-        if (binding.address == address && !(binding.direct_constructor && nonconsuming_reference)) binding.excluded = true;
+    for (auto& binding : build.function.debug_bindings) {
+        if (binding.address != address) continue;
+        if (binding.direct_constructor || binding.generated_construction) {
+            if (nonconsuming_reference) continue;
+            // Explicit relinquishment ends the old debugger location, never
+            // retroactively hides the successfully constructed object.
+            const auto position = build.function.blocks.at(build.current_block.index()).instructions.size();
+            binding.ends.push_back({build.current_block, position});
+        } else binding.excluded = true;
+    }
 }
 
 core::Result<Value::ID> ast_lowerer::allocate_local(FunctionBuild& build, IdentifierTable::Symbol name, Type type,

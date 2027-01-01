@@ -315,7 +315,7 @@ core::Result<void> llvm_lowerer::lower_function(const intermediate::Function& fu
                 debug_files.at(id), line(scope.span.offset), 0));
         }
         for (const auto& binding : function.debug_bindings) {
-            if (binding.direct_constructor || binding.excluded || !binding.end || binding.begin >= *binding.end ||
+            if (binding.direct_constructor || binding.generated_construction || binding.excluded || !binding.end || binding.begin >= *binding.end ||
                 *binding.end > instructions.size() || binding.parameter >= 65536 || !valid_span(binding.declaration) ||
                 binding.scope >= lexical_scopes.size() || !lexical_scopes[binding.scope]) continue;
             const auto& scope = function.debug_scopes[binding.scope];
@@ -396,7 +396,7 @@ core::Result<void> llvm_lowerer::lower_function(const intermediate::Function& fu
         };
         if (valid_span(scope) && raw[scope.offset] == '{') {
             for (const auto& binding : function.debug_bindings) {
-                const bool record=bool(binding.direct_constructor);
+                const bool record=bool(binding.direct_constructor) || binding.generated_construction;
                 if ((!record && count==1) || binding.excluded || binding.scope != 0 || !binding.begin_block ||
                     binding.begin_block.index() >= count || !binding.begin || binding.ends.empty() ||
                     binding.parameter >= 65536 || !valid_span(binding.declaration)) continue;
@@ -409,11 +409,11 @@ core::Result<void> llvm_lowerer::lower_function(const intermediate::Function& fu
                 if (binding.begin > begin_instructions.size()) continue;
                 const auto& initial = begin_instructions[binding.begin - 1];
                 const auto* cls=record?program.find(binding.type.class_type):nullptr;
-                const auto* constructor=record?program.find(binding.direct_constructor):nullptr;
+                const auto* constructor=binding.direct_constructor?program.find(binding.direct_constructor):nullptr;
                 if (!record && (initial.kind != Instruction::Kind::Store || initial.arguments.size() != 2 ||
                     initial.arguments.front() != binding.address)) continue;
-                if (record && (!cls || !debug_record_shape(binding.type.class_type) ||
-                    !constructor || constructor->external || constructor->native_extern ||
+                if (record && (!cls || !debug_record_shape(binding.type.class_type))) continue;
+                if (binding.direct_constructor && (!constructor || constructor->external || constructor->native_extern ||
                     constructor->blocks.empty() || constructor->parameters.empty() ||
                     constructor->parameters.front().type!=intermediate::Type{binding.type.class_type,1} ||
                     builtin_kind(constructor->return_type)!=frontend::Token::Kind::kw_void)) continue;
@@ -475,7 +475,8 @@ core::Result<void> llvm_lowerer::lower_function(const intermediate::Function& fu
                 if (!distinct) continue;
                 for (auto& positions : ends) {
                     std::sort(positions.begin(), positions.end());
-                    if (std::adjacent_find(positions.begin(),positions.end())!=positions.end()) distinct=false;
+                    if (record) positions.erase(std::unique(positions.begin(),positions.end()),positions.end());
+                    else if (std::adjacent_find(positions.begin(),positions.end())!=positions.end()) distinct=false;
                 }
                 if (!distinct) continue;
                 const auto changes = [&](usize block, unsigned status) {
@@ -499,7 +500,7 @@ core::Result<void> llvm_lowerer::lower_function(const intermediate::Function& fu
                     if (term.kind == Term::Kind::ConditionalBranch) forward(term.alternate_target);
                 }
                 if (!distinct || !incoming[begin]) continue;
-                bool allocated=false, constructed=false;
+                bool allocated=false, constructed=binding.generated_construction;
                 for (usize block=0; block<count && distinct; ++block) {
                     const auto& item=function.blocks.at(block);
                     const auto& instructions=item.instructions;
@@ -511,7 +512,7 @@ core::Result<void> llvm_lowerer::lower_function(const intermediate::Function& fu
                             status=live;
                         }
                         if (status && std::binary_search(ends[block].begin(),ends[block].end(),i)) {
-                            if (status!=live || (block==begin && i==binding.begin)) { distinct=false; break; }
+                            if ((!record && status!=live) || (block==begin && i<=binding.begin)) { distinct=false; break; }
                             status=dead;
                         }
                         if (record && status==live && std::binary_search(changed_lifetimes[block].begin(),changed_lifetimes[block].end(),i)) {
@@ -538,6 +539,11 @@ core::Result<void> llvm_lowerer::lower_function(const intermediate::Function& fu
                             }
                             if (!status) { distinct=false; break; }
                             if (block==begin && i<binding.begin) {
+                                // Generated default construction already completed
+                                // all members before the frontend receipt. Only
+                                // the exact local allocation is needed here; there
+                                // is no location during partial initialization.
+                                if (binding.generated_construction && allocated) continue;
                                 if (argument || !allocated || constructed || instruction.kind!=Instruction::Kind::Call ||
                                     instruction.callee!=binding.direct_constructor || instruction.arguments.front()!=binding.address) {
                                     distinct=false; break;

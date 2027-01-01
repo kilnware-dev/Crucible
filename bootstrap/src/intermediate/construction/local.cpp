@@ -366,10 +366,18 @@ core::Result<void> ast_lowerer::lower_object_construction(FunctionBuild& build,
                 initial_value = dispatch_result(build, dispatch, *initial_value, span);
                 if (!initial_value) return std::unexpected(initial_value.error());
             }
+            // Value initialization has completed the actual generated object.
+            // Only reuse its existing construction storage, never manufacture
+            // a debug-only allocation or treat a result dispatch as receipt.
+            const auto storage = build.construction_storage.find(*initial_value);
+            const auto completed_address = !variable.constructor_dispatch.kind && storage!=build.construction_storage.end()
+                ? storage->second : Value::ID{};
             auto local = allocate_local(build, variable.name, type, *initial_value, span);
             if (!local) {
                 return std::unexpected(local.error());
             }
+            if (completed_address && *local==completed_address)
+                debug_binding(build, build.scopes.back().back(), 0, {}, true);
             return {};
         }
         return std::unexpected(core::Error{core::ErrorCode::SemanticError, span,

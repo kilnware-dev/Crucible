@@ -29,6 +29,9 @@ source = '''class observed_pair {
     i32 value;
 };
 using unsupported_callback = (fn(i32) -> i32)*;
+class implicit_record {
+    i32 number;
+};
 class unsupported_pair {
   public:
     fn unsupported_pair() : this.pointer = nullptr {}
@@ -40,6 +43,12 @@ fn main(i32 argc, char** argv) -> i32 {
     observed_pair* address = &escaped;
     discard address;
     unsupported_pair unsupported;
+    implicit_record generated;
+    generated.number = 11;
+    discard generated.number;
+    implicit_record moved;
+    moved.number = 17;
+    discard $moved;
     observed_pair replaced(5, 1);
     observed_pair replacement(6, 2);
     replaced = $replacement;
@@ -69,7 +78,13 @@ with tempfile.TemporaryDirectory(prefix="class-debug-") as work:
     assert re.search(r'#dbg_value\(ptr %[^,]+, !' + identity + r', !DIExpression\(DW_OP_deref\)', ir), ir
     assert len(re.findall(r'#dbg_value\(ptr undef, !' + identity + r',', ir)) >= 2, ir
     assert 'DILocalVariable(name: "escaped"' in ir, ir
-    for name in ("unsupported", "address", "replaced", "replacement"):
+    for visible in ("generated", "moved", "replacement"):
+        local = re.search(r'!(\d+) = distinct !DILocalVariable\(name: "' + visible + r'",', ir)
+        assert local, (visible, ir)
+        identity = local.group(1)
+        assert re.search(r'#dbg_value\(ptr %[^,]+, !' + identity + r', !DIExpression\(DW_OP_deref\)', ir), ir
+        assert re.search(r'#dbg_value\(ptr undef, !' + identity + r',', ir), ir
+    for name in ("unsupported", "address", "replaced"):
         assert f'DILocalVariable(name: "{name}"' not in ir, ir
     executable = root / ".build/debug" / ("app.exe" if sys.platform == "win32" else "app")
     assert subprocess.run([str(executable)], cwd=root, timeout=10).returncode == 0

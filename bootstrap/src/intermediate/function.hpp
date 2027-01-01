@@ -125,6 +125,7 @@ struct Function {
         BasicBlock::ID begin_block;
         std::vector<Position> ends;
         Function::ID direct_constructor; // actual successful ordinary local construction
+        bool generated_construction{}; // actual completed generated default storage
     };
     std::vector<DebugScope> debug_scopes;
     std::vector<DebugBinding> debug_bindings;

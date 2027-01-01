@@ -29,6 +29,10 @@ providers:
 source = '''include <std>;
 import <std::vector>;
 import <std::optional>;
+import <std::string>;
+class implicit_wrapper {
+    std::string value;
+};
 template<typename element_t>
 class slot_pool {
   public:
@@ -77,6 +81,10 @@ fn main(i32 argc, char** argv) -> i32 {
     @values.push_back(7) ?? { case void: yield; default: return 1; };
     @values.reserve(16) ?? { case void: yield; default: return 2; };
     std::vector<u08> bytes;
+    std::string direct_string;
+    @direct_string.append("hello", 5) ?? { case void: yield; default: return 3; };
+    implicit_wrapper implicit_string;
+    @implicit_string.value.append("world", 5) ?? { case void: yield; default: return 4; };
     slot_pool<i32> pool;
     registration owner;
     @owner.register_pool<i32>(@pool);
@@ -143,6 +151,12 @@ with tempfile.TemporaryDirectory(prefix='recursive-debug-types-') as work:
         u08_id,u08_fields=local('bytes','std::vector<u08>',24)
         outer_id,outer_fields=local('nested','outer_record',32)
         pointer_id,pointer_fields=local('forward','pointer_record',16)
+        string_id,string_fields=local('direct_string','std::basic_string<char>',24)
+        implicit_id,implicit_fields=local('implicit_string','implicit_wrapper',24)
+        assert complete(member(implicit_fields,'value',0)[0])==string_id
+        assert member(string_fields,'data',0)==(0x0670,'char*')
+        assert member(string_fields,'capacity',8)==(0x0023,'unsigned __int64')
+        assert member(string_fields,'length',16)==(0x0023,'unsigned __int64')
         pool_id,pool_fields=local('pool','slot_pool<i32>',48)
         slots_fields=record(complete(member(pool_fields,'slots',0)[0]),'std::vector<std::optional<i32>>',24)
         free_fields=record(complete(member(pool_fields,'free_slots',24)[0]),'std::vector<usize>',24)
