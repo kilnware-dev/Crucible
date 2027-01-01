@@ -68,7 +68,8 @@ with tempfile.TemporaryDirectory(prefix="class-debug-") as work:
     assert re.search(r'!DIDerivedType\(tag: DW_TAG_member, name: "value",[^\n]*scope: !' + record + r',[^\n]*size: 32,[^\n]*offset: 32', ir), ir
     assert re.search(r'#dbg_value\(ptr %[^,]+, !' + identity + r', !DIExpression\(DW_OP_deref\)', ir), ir
     assert len(re.findall(r'#dbg_value\(ptr undef, !' + identity + r',', ir)) >= 2, ir
-    for name in ("escaped", "unsupported", "address", "replaced", "replacement"):
+    assert 'DILocalVariable(name: "escaped"' in ir, ir
+    for name in ("unsupported", "address", "replaced", "replacement"):
         assert f'DILocalVariable(name: "{name}"' not in ir, ir
     executable = root / ".build/debug" / ("app.exe" if sys.platform == "win32" else "app")
     assert subprocess.run([str(executable)], cwd=root, timeout=10).returncode == 0

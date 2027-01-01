@@ -28,6 +28,25 @@ providers:
 '''
 source = '''include <std>;
 import <std::vector>;
+import <std::optional>;
+template<typename element_t>
+class slot_pool {
+  public:
+    fn slot_pool() {}
+    fn empty(this) -> bool { return this.slots.empty(); }
+  private:
+    std::vector<std::optional<element_t>> slots;
+    std::vector<usize> free_slots;
+};
+class registration {
+  public:
+    fn registration() : this.storage = nullptr {}
+    template<typename element_t>
+    fn register_pool(mut this, mut slot_pool<element_t>& pool) {
+        this.storage = (mut void*)&pool;
+    }
+    mut void* storage;
+};
 class inner_record {
   public:
     fn inner_record() : this.number = 5 {}
@@ -58,6 +77,10 @@ fn main(i32 argc, char** argv) -> i32 {
     @values.push_back(7) ?? { case void: yield; default: return 1; };
     @values.reserve(16) ?? { case void: yield; default: return 2; };
     std::vector<u08> bytes;
+    slot_pool<i32> pool;
+    registration owner;
+    @owner.register_pool<i32>(@pool);
+    if (!pool.empty()) { return 3; }
     outer_record nested;
     pointer_record forward;
     unsupported_record unsupported;
@@ -120,6 +143,11 @@ with tempfile.TemporaryDirectory(prefix='recursive-debug-types-') as work:
         u08_id,u08_fields=local('bytes','std::vector<u08>',24)
         outer_id,outer_fields=local('nested','outer_record',32)
         pointer_id,pointer_fields=local('forward','pointer_record',16)
+        pool_id,pool_fields=local('pool','slot_pool<i32>',48)
+        slots_fields=record(complete(member(pool_fields,'slots',0)[0]),'std::vector<std::optional<i32>>',24)
+        free_fields=record(complete(member(pool_fields,'free_slots',24)[0]),'std::vector<usize>',24)
+        assert member(slots_fields,'length',16)==(0x0023,'unsigned __int64')
+        assert member(free_fields,'length',16)==(0x0023,'unsigned __int64')
         assert i32_id!=u08_id
         for fields,code,spelling in ((i32_fields,0x0674,'int*'),(u08_fields,0x0620,'unsigned char*')):
             assert member(fields,'data',0)==(code,spelling)

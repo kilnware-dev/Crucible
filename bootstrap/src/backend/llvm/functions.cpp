@@ -380,8 +380,8 @@ core::Result<void> llvm_lowerer::lower_function(const intermediate::Function& fu
     // Root-scope class and multi-block scalar bindings use the concrete CFG
     // lifetime boundaries recorded by the frontend. A two-point must-live analysis
     // rejects ambiguous joins and checks every use before emitting locations.
-    // Nested/disconnected identities and address escapes retain their previous
-    // conservative omission until their full lexical lifetime is described.
+    // Nested/disconnected identities retain conservative omission until their
+    // full lexical lifetime is described; class aliases do not change storage.
     if (debug_function && program.optimization == "O0" && !function.blocks.empty() &&
         !function.debug_scopes.empty() && !function.debug_bindings.empty()) {
         using Term = Block::Terminator;
@@ -417,7 +417,8 @@ core::Result<void> llvm_lowerer::lower_function(const intermediate::Function& fu
                     constructor->blocks.empty() || constructor->parameters.empty() ||
                     constructor->parameters.front().type!=intermediate::Type{binding.type.class_type,1} ||
                     builtin_kind(constructor->return_type)!=frontend::Token::Kind::kw_void)) continue;
-                // Follow exact same-type snapshots and ordinary named member addresses.
+                // Follow exact same-type pointer snapshots, including readonly qualification,
+                // and ordinary named member addresses.
                 // No numerical-address inference or arbitrary pointer conversion.
                 struct Designation { intermediate::Type object; bool root; };
                 using Addresses=std::unordered_map<intermediate::Value::ID,Designation,intermediate::Value::ID::Hash>;
@@ -432,9 +433,10 @@ core::Result<void> llvm_lowerer::lower_function(const intermediate::Function& fu
                             const auto base=aliases.find(ins.arguments.front());
                             if (base==aliases.end()) continue;
                             const auto object=base->second.object;
-                            if (ins.kind==Instruction::Kind::Conversion && ins.conversion==Instruction::ConversionKind::Identity &&
+                            if (ins.kind==Instruction::Kind::Conversion &&
                                 ins.type.pointer_depth==object.pointer_depth+1 && ins.operand_type.pointer_depth==ins.type.pointer_depth &&
-                                ins.type.class_type==object.class_type && ins.operand_type.class_type==object.class_type && ins.type.reference_access!=3)
+                                ins.type.class_type==object.class_type && ins.operand_type.class_type==object.class_type &&
+                                ins.type.reference_access!=3 && ins.operand_type.reference_access!=3)
                                 changed|=aliases.emplace(ins.result,base->second).second;
                             else if (ins.kind==Instruction::Kind::FieldAddress && !object.pointer_depth && ins.operand_type==object) {
                                 const auto* owner=program.find(object.class_type);
@@ -548,26 +550,21 @@ core::Result<void> llvm_lowerer::lower_function(const intermediate::Function& fu
                             if (status==dead) continue;
                             if (!argument && (instruction.kind==Instruction::Kind::FieldAddress || instruction.kind==Instruction::Kind::Conversion) &&
                                 aliases.contains(instruction.result)) continue;
-                            if (!argument && !alias->second.root && (instruction.kind==Instruction::Kind::Load ||
-                                instruction.kind==Instruction::Kind::Store)) continue;
-                            // Existing source proof and lifetime endpoints certify
-                            // nonconsuming typed borrows. Taking a reference for an
-                            // actual source call does not relocate the stack slot.
+                            // Loads and ordinary stores do not move the lexical stack
+                            // allocation. A pointer copied into another slot likewise
+                            // does not by itself end the object lifetime.
+                            if (instruction.kind==Instruction::Kind::Load ||
+                                instruction.kind==Instruction::Kind::Store) continue;
+                            // The verified source body may borrow or retain a pointer
+                            // without changing the address of the caller's stack
+                            // object. Explicit consuming qualifications and actual
+                            // lifetime endpoints remain separate exclusions.
                             if (instruction.kind==Instruction::Kind::Call) {
                                 const auto* callee=program.find(instruction.callee);
-                                const auto object=alias->second.object;
                                 if (callee && !callee->external && !callee->native_extern && !callee->blocks.empty() &&
-                                    argument<callee->parameters.size()) {
-                                    const auto parameter=callee->parameters[argument].type;
-                                    const bool reference=(parameter.reference_access==1 || parameter.reference_access==2) &&
-                                        parameter.pointer_depth==object.pointer_depth+1 && parameter.class_type==object.class_type;
-                                    const auto* owner=!object.pointer_depth?program.find(object.class_type):nullptr;
-                                    const bool receiver=!argument && owner && parameter==intermediate::Type{object.class_type,1} &&
-                                        std::any_of(owner->methods.begin(),owner->methods.end(),[&](auto id) {
-                                            return callee->declaration.index && callee->declaration.index.index()==id.index();
-                                        });
-                                    if (reference || receiver) continue;
-                                }
+                                    argument<callee->parameters.size() &&
+                                    callee->parameters[argument].type.reference_access!=3 &&
+                                    callee->parameters[argument].type.pointer_depth) continue;
                             }
                             distinct=false; break;
                         }
