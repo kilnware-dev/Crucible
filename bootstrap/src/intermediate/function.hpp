@@ -121,6 +121,9 @@ struct Function {
         usize begin{};
         std::optional<usize> end;
         bool excluded{};
+        struct Position { BasicBlock::ID block; usize instruction{}; };
+        BasicBlock::ID begin_block;
+        std::vector<Position> ends;
     };
     std::vector<DebugScope> debug_scopes;
     std::vector<DebugBinding> debug_bindings;

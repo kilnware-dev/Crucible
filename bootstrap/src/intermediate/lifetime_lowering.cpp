@@ -1157,10 +1157,12 @@ core::Result<Value::ID> ast_lowerer::move_object_outcome(FunctionBuild& build, T
 
 core::Result<void> ast_lowerer::destroy_local_binding(FunctionBuild& build, const LocalBinding& binding, SourceSpan span) {
     if (!binding.address || binding.borrowed) return {};
-    if (!build.function.debug_bindings.empty() && build.function.blocks.size() == 1)
-        for (auto& debug : build.function.debug_bindings)
-            if (debug.address == binding.address && !debug.end)
-                debug.end = build.function.blocks.front().instructions.size();
+    for (auto& debug : build.function.debug_bindings) {
+        if (debug.address != binding.address) continue;
+        const auto position = build.function.blocks.at(build.current_block.index()).instructions.size();
+        debug.ends.push_back({build.current_block, position});
+        if (!debug.end && build.function.blocks.size() == 1) debug.end = position;
+    }
     const auto end_storage = [&] {
         if (!program.state_proofs) return;
         const auto position=build.function.blocks.at(build.current_block.index()).instructions.size();

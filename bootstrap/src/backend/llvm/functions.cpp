@@ -152,6 +152,12 @@ core::Result<void> llvm_lowerer::lower_function(const intermediate::Function& fu
     };
     std::vector<llvm::DILocalScope*> lexical_scopes;
     std::vector<VariableLocation> variable_locations;
+    struct CFGVariableLocation {
+        VariableLocation variable;
+        std::vector<unsigned> incoming;
+        std::vector<std::vector<usize>> ends;
+    };
+    std::vector<CFGVariableLocation> cfg_locations;
     if (debug_function && program.optimization == "O0" && function.blocks.size() == 1 &&
         !function.debug_scopes.empty() && !function.debug_bindings.empty()) {
         const auto& instructions = function.blocks.front().instructions;
@@ -249,6 +255,132 @@ core::Result<void> llvm_lowerer::lower_function(const intermediate::Function& fu
         }
     }
 
+    // Multi-block root-scope scalar bindings use the concrete CFG lifetime
+    // boundaries recorded by the frontend. A two-point must-live analysis
+    // rejects ambiguous joins and checks every use before emitting locations.
+    // Nested/disconnected identities and address escapes retain their previous
+    // conservative omission until their full lexical lifetime is described.
+    if (debug_function && program.optimization == "O0" && function.blocks.size() > 1 &&
+        !function.debug_scopes.empty() && !function.debug_bindings.empty()) {
+        using Term = Block::Terminator;
+        constexpr unsigned dead = 1, live = 2;
+        const auto count = function.blocks.size();
+        const auto source_id = function.span.file.index();
+        const auto& raw = *program.debug_sources.at(source_id).raw;
+        const auto& scope = function.debug_scopes.front().span;
+        const auto valid_span = [&](SourceSpan span) {
+            return span.file == function.span.file && span.length && span.offset < raw.size() &&
+                span.length <= raw.size() - span.offset;
+        };
+        if (valid_span(scope) && raw[scope.offset] == '{') {
+            for (const auto& binding : function.debug_bindings) {
+                if (binding.excluded || binding.scope != 0 || !binding.begin_block ||
+                    binding.begin_block.index() >= count || !binding.begin || binding.ends.empty() ||
+                    binding.parameter >= 65536 || !valid_span(binding.declaration)) continue;
+                const auto name = identifiers.find(binding.name);
+                if (raw.substr(binding.declaration.offset, binding.declaration.length) != name ||
+                    (!binding.parameter && !(scope.offset < binding.declaration.offset &&
+                    binding.declaration.offset < scope.offset + scope.length))) continue;
+                const auto begin = binding.begin_block.index();
+                const auto& begin_instructions = function.blocks.at(begin).instructions;
+                if (binding.begin > begin_instructions.size()) continue;
+                const auto& initial = begin_instructions[binding.begin - 1];
+                if (initial.kind != Instruction::Kind::Store || initial.arguments.size() != 2 ||
+                    initial.arguments.front() != binding.address) continue;
+                std::vector<std::vector<usize>> ends(count);
+                bool distinct = true;
+                for (const auto& end : binding.ends) {
+                    if (!end.block || end.block.index() >= count ||
+                        end.instruction > function.blocks.at(end.block.index()).instructions.size()) {
+                        distinct = false; break;
+                    }
+                    ends[end.block.index()].push_back(end.instruction);
+                }
+                if (!distinct) continue;
+                for (auto& positions : ends) {
+                    std::sort(positions.begin(), positions.end());
+                    if (std::adjacent_find(positions.begin(),positions.end())!=positions.end()) distinct=false;
+                }
+                if (!distinct) continue;
+                const auto changes = [&](usize block, unsigned status) {
+                    const auto end = ends[block];
+                    if (block != begin) return end.empty() ? status : dead;
+                    return end.empty() || end.back() < binding.begin ? live : dead;
+                };
+                std::vector<unsigned> incoming(count);
+                incoming.front() = dead;
+                std::vector<usize> pending{0};
+                for (usize index = 0; index < pending.size(); ++index) {
+                    const auto block = pending[index];
+                    const auto out = changes(block,incoming[block]);
+                    const auto& term = function.blocks.at(block).terminator;
+                    const auto forward = [&](Block::ID target) {
+                        if (!target || target.index() >= count) { distinct=false; return; }
+                        auto& next = incoming[target.index()];
+                        if ((next | out) != next) { next |= out; pending.push_back(target.index()); }
+                    };
+                    if (term.kind == Term::Kind::Branch || term.kind == Term::Kind::ConditionalBranch) forward(term.target);
+                    if (term.kind == Term::Kind::ConditionalBranch) forward(term.alternate_target);
+                }
+                if (!distinct || !incoming[begin]) continue;
+                bool allocated=false;
+                for (usize block=0; block<count && distinct; ++block) {
+                    const auto& item=function.blocks.at(block);
+                    const auto& instructions=item.instructions;
+                    auto status=incoming[block];
+                    if (status==(dead|live)) { distinct=false; break; }
+                    for (usize i=0; i<=instructions.size(); ++i) {
+                        if (status && block==begin && i==binding.begin) {
+                            if (status!=dead) { distinct=false; break; }
+                            status=live;
+                        }
+                        if (status && std::binary_search(ends[block].begin(),ends[block].end(),i)) {
+                            if (status!=live || (block==begin && i==binding.begin)) { distinct=false; break; }
+                            status=dead;
+                        }
+                        if (i==instructions.size()) break;
+                        const auto& instruction=instructions[i];
+                        if (instruction.result==binding.address) {
+                            if (allocated || block!=begin || i>=binding.begin-1 ||
+                                instruction.kind!=Instruction::Kind::Allocate || instruction.boolean) { distinct=false; break; }
+                            allocated=true;
+                        }
+                        for (usize argument=0; argument<instruction.arguments.size(); ++argument) {
+                            if (instruction.arguments[argument]!=binding.address) continue;
+                            const bool init=block==begin && i+1==binding.begin;
+                            if (!status || argument || (instruction.kind!=Instruction::Kind::Load &&
+                                instruction.kind!=Instruction::Kind::Store) || (!init && status!=live)) {
+                                distinct=false; break;
+                            }
+                        }
+                        if (!distinct) break;
+                    }
+                    if ((incoming[block] && item.terminator.kind==Term::Kind::Return && status!=dead) ||
+                        item.terminator.value==binding.address || item.terminator.condition==binding.address) distinct=false;
+                }
+                if (!distinct || !allocated) continue;
+                using K=frontend::Token::Kind;
+                const auto kind=builtin_kind(binding.type);
+                const auto* definition=program.find(binding.type.class_type);
+                const auto type_name=identifiers.find(definition->name);
+                unsigned encoding=llvm::dwarf::DW_ATE_unsigned;
+                if (kind==K::kw_bool) encoding=llvm::dwarf::DW_ATE_boolean;
+                else if (kind==K::kw_f32 || kind==K::kw_f64) encoding=llvm::dwarf::DW_ATE_float;
+                else if (kind==K::kw_i08 || kind==K::kw_i16 || kind==K::kw_i32 ||
+                         kind==K::kw_i64 || kind==K::kw_ptrdiff) encoding=llvm::dwarf::DW_ATE_signed;
+                const auto bits=module.getDataLayout().getTypeAllocSizeInBits(lower_type(binding.type)).getFixedValue();
+                auto* type=debug_builder->createBasicType(llvm::StringRef(type_name.data(),type_name.size()),bits,encoding);
+                const auto& lines=debug_lines.at(source_id);
+                const auto line=static_cast<unsigned>(std::upper_bound(lines.begin(),lines.end(),binding.declaration.offset)-lines.begin());
+                auto* variable=llvm::DILocalVariable::getDistinct(context,debug_function,
+                    llvm::StringRef(name.data(),name.size()),debug_files.at(source_id),line,type,
+                    static_cast<unsigned>(binding.parameter),llvm::DINode::FlagZero,0,nullptr);
+                cfg_locations.push_back({{&binding,variable,llvm::DILocation::get(context,line,0,debug_function)},
+                    std::move(incoming),std::move(ends)});
+            }
+        }
+    }
+
     for (const auto* block_pointer : order) {
         const auto& block = *block_pointer;
         llvm::IRBuilder<> builder {blocks.at(block.id)};
@@ -262,6 +394,16 @@ core::Result<void> llvm_lowerer::lower_function(const intermediate::Function& fu
                 if (variable.binding->begin == index) emit_location(variable, values.at(variable.binding->address));
                 if (*variable.binding->end == index)
                     emit_location(variable, llvm::UndefValue::get(builder.getPtrTy()));
+            }
+            for (const auto& cfg : cfg_locations) {
+                const auto block_index=block.id.index();
+                if (!cfg.incoming[block_index]) continue;
+                const auto& variable=cfg.variable;
+                if ((index==0 && cfg.incoming[block_index]==2) ||
+                    (variable.binding->begin_block==block.id && variable.binding->begin==index))
+                    emit_location(variable,values.at(variable.binding->address));
+                if (std::binary_search(cfg.ends[block_index].begin(),cfg.ends[block_index].end(),index))
+                    emit_location(variable,llvm::UndefValue::get(builder.getPtrTy()));
             }
         };
         usize instruction_index = 0;

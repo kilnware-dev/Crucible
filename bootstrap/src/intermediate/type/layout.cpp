@@ -123,7 +123,7 @@ void ast_lowerer::describe_local(LocalBinding& binding, SourceSpan span, core::S
 
 void ast_lowerer::debug_binding(FunctionBuild& build, const LocalBinding& binding, usize parameter) {
     if (build.debug_scope_stack.empty() || build.debug_scope_stack.back().second != build.scopes.size() ||
-        build.function.blocks.size() != 1 || !build.meta_expansion_path.empty() || !build.associated_scopes.empty() ||
+        !build.meta_expansion_path.empty() || !build.associated_scopes.empty() ||
         binding.borrowed || binding.relocated || binding.type.pointer_depth || binding.type.reference_access ||
         !binding.address || !binding.declaration.file || !binding.declaration.length) return;
     using K = frontend::Token::Kind;
@@ -138,7 +138,8 @@ void ast_lowerer::debug_binding(FunctionBuild& build, const LocalBinding& bindin
     auto& bindings = build.function.debug_bindings;
     bindings.push_back({binding.name, binding.type, binding.address, binding.declaration,
         build.debug_scope_stack.back().first, bindings.size(), parameter,
-        build.function.blocks.front().instructions.size(), std::nullopt, false});
+        build.function.blocks.at(build.current_block.index()).instructions.size(), std::nullopt, false,
+        build.current_block, {}});
 }
 
 void ast_lowerer::exclude_debug_binding(FunctionBuild& build, Value::ID address) {
