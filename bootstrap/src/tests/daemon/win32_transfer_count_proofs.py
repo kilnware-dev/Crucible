@@ -28,9 +28,10 @@ targets:
 # stubs. The check target intentionally does not link any Windows symbols.
 source=(repo/'libs/windows/io.cb').read_text()
 bindings=source[source.index('namespace win32 {'):]
+native_bindings = ('include <windows>; import <windows>;\n' if sys.platform=='win32' else
+                   'include "types.cb"; import "types.cb";\n'+bindings)
 base='''include <std>; import <std::memory>;
-include "types.cb"; import "types.cb";
-extern "intrinsic" { fn abstract_observe_synchronous_handle(mut void* handle); }
+'''+native_bindings+'''extern "intrinsic" { fn abstract_observe_synchronous_handle(mut void* handle); }
 extern "C" abstract fn observed_blocking_handle() -> mut void* {
     mut void* handle=observed_blocking_handle();
     if (handle == nullptr) { return handle; }
@@ -38,7 +39,7 @@ extern "C" abstract fn observed_blocking_handle() -> mut void* {
     return handle;
 }
 extern "C" abstract fn observed_unknown_handle() -> mut void* { return observed_unknown_handle(); }
-'''+bindings
+'''
 entry='''fn main(i32 argc, char** argv) -> i32 {
     mut void* handle=observed_blocking_handle();
     if (handle == nullptr) { return 0; }
