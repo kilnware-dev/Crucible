@@ -24,6 +24,13 @@ inline bool same_artifact(const std::filesystem::path& source, const std::filesy
     return a.eof() && b.eof() && !a.bad() && !b.bad();
 }
 
+// A busy canonical output is not a failed compilation. The workspace
+// coordinator still owns the validated private artifact for this revision.
+class PublicationBusy : public std::runtime_error {
+public:
+    using std::runtime_error::runtime_error;
+};
+
 // A canonical executable is immutable for the duration of a launch lease.
 // A durable directory reserves the canonical path across independent shells
 // and daemon loss. Never guess that an orphaned lease is safe to remove.
@@ -48,7 +55,7 @@ public:
         explicit Reservation(const Path& canonical) : lock(marker(canonical)) {
             std::filesystem::create_directories(lock.parent_path());
             if (!std::filesystem::create_directory(lock))
-                throw std::runtime_error("Executable is busy: close its running process or debugger and retry. If the previous daemon exited, verify no launch is pending before clearing " + path_text(lock));
+                throw PublicationBusy("Executable is busy; publication waits for its running process or debugger. If the previous daemon exited, verify no launch is pending before clearing " + path_text(lock));
         }
         Reservation(const Reservation&) = delete;
         ~Reservation() { if (!lock.empty()) { std::error_code ec; std::filesystem::remove(lock, ec); } }

@@ -336,8 +336,60 @@ targets:
         fresh_launch = response(1072)
         assert fresh_launch["success"] and fresh_launch["currentSource"] and fresh_launch["buildRevision"], fresh_launch
         assert pathlib.Path(fresh_launch["executable"]) == artifact
+        # A real debugger lease holds the current image. A saved edit still
+        # compiles privately, and a fresh Run waits for that exact revision.
+        import re
+        def console_until(predicate):
+            deadline = time.monotonic() + 30
+            while True:
+                line = console.get(timeout=max(0, deadline - time.monotonic()))
+                if predicate(line): return line
+        def native_requests():
+            process.stdin.write(b"stats app\n"); process.stdin.flush()
+            line = console_until(lambda value: "artifact_requests=" in value)
+            return int(re.search(r"artifact_requests=(\d+)", line).group(1))
+        previous_requests = native_requests()
+        original_image = artifact.read_bytes()
+        changed_text = text.replace("return helper(answer());", "return helper(answer()) + 1;", 1)
+        assert changed_text != text
+        main.write_text(changed_text)
+        send("workspace/didChangeWatchedFiles", {"changes": [{"uri": main.as_uri(), "type": 2}]})
+        console_until(lambda line: "[app] Build compiled; publication pending" in line)
+        assert native_requests() == previous_requests + 1
+        assert artifact.read_bytes() == original_image
+        send("cinnabar/launchArtifact", {"currentSource": True}, 1074)
+        time.sleep(.15)
+        while True:
+            try: queued = messages.get_nowait()
+            except queue.Empty: break
+            if isinstance(queued, Exception): raise queued
+            assert queued.get("id") != 1074, queued
         send("cinnabar/releaseLaunch", {"lease": fresh_launch["launchLease"]}, 1073)
-        assert response(1073)["released"]
+        replies = {}
+        deadline = time.monotonic() + 30
+        while len(replies) != 2:
+            item = next_message(deadline, "deferred publication and fresh launch")
+            if isinstance(item, Exception): raise item
+            if item.get("id") in (1073, 1074):
+                assert "error" not in item, item
+                replies[item["id"]] = item["result"]
+        assert replies[1073]["released"]
+        updated = replies[1074]
+        assert updated["success"] and updated["currentSource"] and pathlib.Path(updated["executable"]) == artifact, updated
+        assert updated["buildRevision"] != fresh_launch["buildRevision"]
+        assert subprocess.run([str(artifact)], cwd=root, capture_output=True, timeout=10).returncode == 43
+        assert native_requests() == previous_requests + 1, "lease release must publish without another native build"
+        send("cinnabar/releaseLaunch", {"lease": updated["launchLease"]}, 1075)
+        assert response(1075)["released"]
+        main.write_text(text)
+        send("workspace/didChangeWatchedFiles", {"changes": [{"uri": main.as_uri(), "type": 2}]})
+        console_until(lambda line: "[app] Build succeeded" in line)
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline:
+            if subprocess.run([str(artifact)], cwd=root, capture_output=True, timeout=10).returncode == 42: break
+            time.sleep(.025)
+        else: raise AssertionError("original source did not publish after lease regression")
+        print("PASS LSP lease defers publication and fresh Run without recompilation", flush=True)
 
         # The acknowledged destination is metadata; Run must still obtain
         # readiness from the authoritative passive launch request.

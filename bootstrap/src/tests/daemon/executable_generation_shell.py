@@ -159,3 +159,124 @@ with tempfile.TemporaryDirectory(prefix="crucible-generation-dependency-") as di
         assert b"Process exited with code 11" in shell.command("run --inline app")
         assert shell.finish().returncode == 0
 print("PASS prerequisite fence: changed library, failed library, rapid superseding library saves.")
+
+# Windows also has non-cooperating native file users which hold a no-delete
+# handle instead of a Crucible launch lease. Both variants must keep the
+# already compiled latest revision private until the lock disappears.
+if os.name == "nt":
+    import ctypes
+    import struct
+    import subprocess
+    from ctypes import wintypes
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD,
+        wintypes.LPVOID, wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
+    kernel.CreateFileW.restype = wintypes.HANDLE
+    kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+
+    def lock_file(path):
+        handle = kernel.CreateFileW(str(path), 0x80000000, 1, None, 3, 0x80, None)
+        assert handle not in (None, ctypes.c_void_p(-1).value)
+        return handle
+
+    def pdb_matches(executable, symbol):
+        raw = executable.read_bytes()
+        offset = raw.index(b"RSDS")
+        assert raw[offset+24:].split(b"\0", 1)[0] == b"app.pdb"
+        guid, age = raw[offset+4:offset+20], struct.unpack_from("<I", raw, offset+20)[0]
+        pdb = symbol.read_bytes()
+        assert pdb.startswith(b"Microsoft C/C++ MSF 7.00")
+        block, _, _, directory_size, _, map_block = struct.unpack_from("<6I", pdb, 32)
+        directory_blocks = struct.unpack_from("<" + "I" * ((directory_size + block - 1) // block), pdb, map_block * block)
+        directory = b"".join(pdb[i*block:(i+1)*block] for i in directory_blocks)[:directory_size]
+        count = struct.unpack_from("<I", directory)[0]
+        sizes = struct.unpack_from("<" + "I" * count, directory, 4)
+        cursor = 4 + 4 * count
+        for index, size in enumerate(sizes):
+            if size == 0xffffffff: continue
+            blocks = (size + block - 1) // block
+            indices = struct.unpack_from("<" + "I" * blocks, directory, cursor)
+            cursor += 4 * blocks
+            if index == 1:
+                info = b"".join(pdb[i*block:(i+1)*block] for i in indices)[:size]
+                assert info[12:28] == guid and struct.unpack_from("<I", info, 8)[0] == age
+                return
+        raise AssertionError("missing PDB info stream")
+
+    with tempfile.TemporaryDirectory(prefix="crucible-deferred-publication-") as directory:
+        root = pathlib.Path(directory)
+        source = root / "main.cb"
+        manifest = root / "cinnabar.yaml"
+        manifest.write_text('version: "2026.12"\nprofiles:\n  debug:\n    optimization: O0\n    debug: true\ntargets:\n  app:\n    type: executable\n    entry: main.cb\n')
+        source.write_text(contents(20))
+        public = root / ".build" / "debug"
+        canonical, symbol = public / "app.exe", public / "app.pdb"
+        with Shell([str(compiler), "--plain", "--no-lsp", str(manifest)], root, 40) as shell:
+            shell.wait_for(lambda data: b"[app] Build succeeded" in data)
+            pdb_matches(canonical, symbol)
+            prepared = requests(shell)
+            assert prepared == 1
+            def snapshot_pair():
+                assert sorted(p.name for p in public.iterdir() if p.is_file()) == ["app.exe", "app.pdb"]
+                return canonical.read_bytes(), symbol.read_bytes()
+            old = snapshot_pair()
+            def compile_while_locked(value):
+                before = len(shell.output())
+                source.write_text(contents(value))
+                shell.wait_for(lambda data: b"[app] Build compiled; publication pending" in data, start=before)
+                assert snapshot_pair() == old
+            handle = lock_file(canonical)
+            try:
+                compile_while_locked(21)
+                assert requests(shell) == prepared + 1
+                # A one-shot batch process cannot promise later publication
+                # after it exits. It reports the lock and leaves both files.
+                batch = subprocess.run([str(compiler), "--batch", "build", str(manifest), "app"],
+                    cwd=root, capture_output=True, timeout=30)
+                assert batch.returncode != 0 and (b"in use" in batch.stderr or b"busy" in batch.stderr), batch
+                assert snapshot_pair() == old
+                compile_while_locked(22)
+                assert requests(shell) == prepared + 2
+                before = len(shell.output())
+                source.write_text("fn main(i32 argc, char** argv) -> i32 { return +; }")
+                shell.wait_for(lambda data: b"[app] Build failed" in data, start=before)
+                assert snapshot_pair() == old
+                assert requests(shell) == prepared + 2
+            finally:
+                kernel.CloseHandle(handle)
+            time.sleep(.35)
+            assert snapshot_pair() == old, "failed current source must not publish the older staged revision"
+            assert b"Process exited with code" not in shell.command("run --inline app")
+            assert requests(shell) == prepared + 2
+
+            handle = lock_file(canonical)
+            try:
+                compile_while_locked(23)
+                assert requests(shell) == prepared + 3
+                compile_while_locked(24)
+                assert requests(shell) == prepared + 4
+                before = len(shell.output())
+            finally:
+                kernel.CloseHandle(handle)
+            shell.wait_for(lambda data: b"[app] Build succeeded" in data, start=before)
+            assert requests(shell) == prepared + 4, "publication must not compile again"
+            assert b"Process exited with code 24" in shell.command("run --inline app")
+            pdb_matches(canonical, symbol)
+            old = snapshot_pair()
+
+            # A debugger can lock the PDB independently. Neither half may
+            # be replaced while that matching symbol file is unavailable.
+            handle = lock_file(symbol)
+            try:
+                compile_while_locked(25)
+                assert requests(shell) == prepared + 5
+                before = len(shell.output())
+            finally:
+                kernel.CloseHandle(handle)
+            shell.wait_for(lambda data: b"[app] Build succeeded" in data, start=before)
+            assert requests(shell) == prepared + 5
+            assert b"Process exited with code 25" in shell.command("run --inline app")
+            pdb_matches(canonical, symbol)
+            assert snapshot_pair() != old
+            assert shell.finish().returncode == 0
+    print("PASS deferred canonical publication: independent EXE/PDB locks, latest saved revision, failed-source fence, exact PDB identity, no recompilation on release.")

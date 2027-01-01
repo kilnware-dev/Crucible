@@ -36,14 +36,18 @@ struct ShellDirectory {
     ~ShellDirectory() { std::error_code ec; std::filesystem::remove_all(path, ec); }
 };
 
-void publish_artifact(const std::filesystem::path& source, const std::filesystem::path& destination) {
+void publish_artifact(const std::filesystem::path& source, const std::filesystem::path& destination,
+    const std::function<void()>& final_fence = {}) {
     std::filesystem::create_directories(destination.parent_path());
     // Publishing an unchanged interface must not invalidate its consumers.
-    if (same_artifact(source, destination)) return;
+    if (same_artifact(source, destination)) { if (final_fence) final_fence(); return; }
     auto temp = destination;
     temp += ".tmp-"+std::to_string(random_id());
     try {
         std::filesystem::copy_file(source, temp);
+        // A staged copy can take time. Revalidate the actual source revision
+        // immediately before replacing the canonical path, not before copying.
+        if (final_fence) final_fence();
 #ifdef _WIN32
         if (!MoveFileExW(temp.c_str(), destination.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
             throw std::system_error(static_cast<int>(GetLastError()), std::system_category(),
@@ -53,6 +57,30 @@ void publish_artifact(const std::filesystem::path& source, const std::filesystem
 #endif
     } catch (...) { std::error_code ec; std::filesystem::remove(temp, ec); throw; }
 }
+#ifdef _WIN32
+bool native_publication_busy(const std::system_error& error) {
+    if (error.code().category() != std::system_category()) return false;
+    switch (error.code().value()) {
+    case ERROR_SHARING_VIOLATION: case ERROR_LOCK_VIOLATION:
+    case ERROR_USER_MAPPED_FILE: case ERROR_ACCESS_DENIED: return true;
+    default: return false;
+    }
+}
+void require_replaceable(const std::filesystem::path& path) {
+    if (!std::filesystem::exists(path)) return;
+    // Detect ordinary no-delete sharing before replacing either member of
+    // the EXE/PDB pair. The final MoveFileEx still checks the real lock.
+    const HANDLE handle = CreateFileW(path.c_str(), DELETE | FILE_READ_ATTRIBUTES,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+        FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (handle == INVALID_HANDLE_VALUE) {
+        std::system_error error(static_cast<int>(GetLastError()), std::system_category(), "could not reserve build output");
+        if (native_publication_busy(error)) throw PublicationBusy("Canonical output is in use or not replaceable: " + path_text(path));
+        throw error;
+    }
+    CloseHandle(handle);
+}
+#endif
 } // namespace
 
 int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std::filesystem::path& installed_provider,
@@ -166,6 +194,14 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
         if (configuration_changed) configuration_changed();
     };
     PublishedBuilds publications;
+    struct PendingPublication {
+        std::string revision, profile, platform, reason;
+        Clock::time_point retry;
+    };
+    // Only metadata is queued here. The coordinator keeps at most one
+    // successful private output directory per active target and replaces
+    // that directory when a newer native revision finishes.
+    std::map<std::string, PendingPublication> pending_publications;
 #ifdef _WIN32
     struct ConsoleLeases {
         std::map<std::string, HANDLE> processes;
@@ -191,6 +227,9 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
                 else if (reply.fields[0] != "0")
                     terminal.target_state(name, command == "status" && reply.fields[5].empty() &&
                         !automatic_builds ? "errors" : "failed");
+                else if (auto waiting = pending_publications.find(name); waiting != pending_publications.end() &&
+                    waiting->second.revision == reply.fields[1] && waiting->second.profile == profile && waiting->second.platform == platform)
+                    terminal.target_state(name, "publication pending");
                 else if (reply.fields[5].empty() || !publications.publication_present(name, reply.fields[1],
                     profile, platform, from_utf8(reply.fields[5]))) terminal.target_state(name, "not built");
                 else terminal.target_state(name, "ready");
@@ -200,6 +239,7 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
         }
         if (!closing.empty() && reply.fields[0] == "0") {
             publications.forget(closing);
+            pending_publications.erase(closing);
             persistent.forget(closing);
             test_verdict_caches.erase(closing);
             runtime_verdicts.erase(closing);
@@ -295,7 +335,8 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
     };
     std::function<LaunchObservation(const std::string&)> observe_dependencies;
     std::map<std::string, std::map<std::string, std::string>> published_dependency_fences;
-    const auto publish = [&](const std::string& target, const Message& result)->std::filesystem::path{
+    const auto publish_now = [&](const std::string& target, const Message& result,
+            const std::function<void()>& final_fence)->std::filesystem::path{
         if (result.fields[0] != "0" || result.fields[5].empty())return {};
         auto source = from_utf8(result.fields[5]);
         auto destination = artifact_destination(target);
@@ -327,31 +368,58 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
         std::optional<PublishedBuilds::Reservation> reservation;
         if (kind == backend::ArtifactKind::executable) reservation.emplace(destination);
         if (kind == backend::ArtifactKind::executable) {
+            auto published_pdb = destination; published_pdb.replace_extension(".pdb");
+            if (debug_pdb && private_pdb.filename() != published_pdb.filename())
+                throw std::runtime_error("mismatched debug PDB for artifact");
+#ifdef _WIN32
+            if (!same_artifact(source, destination)) require_replaceable(destination);
+            if (debug_pdb && !same_artifact(private_pdb, published_pdb)) require_replaceable(safe_output(published_pdb));
+#endif
+            const auto replace_file = [&](const std::filesystem::path& input, const std::filesystem::path& output) {
+                try {
+                    publish_artifact(input, output, final_fence);
+                    receipt.files.emplace_back(input, output);
+                }
+                catch (const std::system_error& error) {
+#ifdef _WIN32
+                    if (native_publication_busy(error)) throw PublicationBusy("Canonical output is in use or not replaceable: " + path_text(output));
+#endif
+                    throw;
+                }
+            };
             // Replace the executable first: a Windows image mapped by an
             // unmanaged process must not cause us to change its PDB. Keep
             // the prior image privately until the matching PDB is published.
-            std::filesystem::path prior;
-            const bool changed = !same_artifact(source, destination);
-            if (debug_pdb && changed && std::filesystem::exists(destination)) {
-                prior = destination;
-                prior += ".rollback-" + std::to_string(random_id());
-                std::filesystem::copy_file(destination, prior);
-            }
             struct PriorCleanup {
                 std::filesystem::path path;
                 ~PriorCleanup() { if (!path.empty()) { std::error_code ec; std::filesystem::remove(path, ec); } }
-            } prior_cleanup{prior};
-            publish_file(source, destination);
+            } prior_cleanup;
+            std::filesystem::path prior;
+            const bool changed = !same_artifact(source, destination);
+            if (debug_pdb && changed && std::filesystem::exists(destination)) {
+                prior = scratch.path / ("publication-rollback-" + std::to_string(random_id()));
+                prior_cleanup.path = prior;
+                try { std::filesystem::copy_file(destination, prior); }
+                catch (const std::system_error& error) {
+#ifdef _WIN32
+                    if (native_publication_busy(error)) throw PublicationBusy("Canonical executable is in use or not readable: " + path_text(destination));
+#endif
+                    throw;
+                }
+            }
+            replace_file(source, destination);
             if (debug_pdb) {
-                auto published_pdb = destination; published_pdb.replace_extension(".pdb");
                 try {
-                    if (private_pdb.filename() != published_pdb.filename())
-                        throw std::runtime_error("mismatched debug PDB for artifact");
-                    publish_file(private_pdb, safe_output(published_pdb));
+                    replace_file(private_pdb, safe_output(published_pdb));
                 } catch (...) {
-                    if (changed) {
+                    if (changed) try {
                         if (!prior.empty()) publish_artifact(prior, destination);
                         else std::filesystem::remove(destination);
+                    } catch (const std::exception& error) {
+                        // A failed rollback is not an ordinary deferred
+                        // publication; never hand out a lease for this pair.
+                        prior_cleanup.path.clear();
+                        throw std::runtime_error("Could not restore prior executable after symbol publication failed: " + std::string(error.what()));
                     }
                     throw;
                 }
@@ -394,6 +462,68 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
         terminal.target_state(target, "ready");
         return outcome;
     };
+    const auto publish = [&](const std::string& target, const Message& result)->std::filesystem::path {
+        const bool can_defer = workspace_builds && manifest.targets.at(target).kind == backend::ArtifactKind::executable;
+        auto waiting = pending_publications.find(target);
+        if (waiting != pending_publications.end() && (waiting->second.revision != result.fields[1] ||
+            waiting->second.profile != profile || waiting->second.platform != platform)) {
+            pending_publications.erase(waiting); waiting = pending_publications.end();
+        }
+        if (can_defer && waiting != pending_publications.end() && Clock::now() < waiting->second.retry)
+            throw PublicationBusy(waiting->second.reason);
+        const auto final_fence = [&] {
+            if (can_defer) {
+                if (pending_editor_inputs.load(std::memory_order_acquire) != 0)
+                    throw PublicationBusy("Editor input changed; waiting for the current compiled revision");
+                if (!manifest_snapshot || capture_manifest(manifest) != manifest_snapshot)
+                    throw PublicationBusy("Build configuration changed; waiting for current configuration before publication");
+                // Always reopen the coordinator's current revision, not a
+                // cached path stored by a prior failed publication attempt.
+                const auto current = request({"artifact", target});
+                if (current.fields[2] != "ready" || current.fields[0] != "0" ||
+                    current.fields[1] != result.fields[1] || current.fields[5] != result.fields[5])
+                    throw PublicationBusy("Build superseded; waiting for the current compiled revision");
+                if (waiting != pending_publications.end() && observe_dependencies &&
+                    coordinator.disk_build_revision(target, current.fields[1])) {
+                    const auto dependencies = observe_dependencies(target);
+                    if (dependencies.waiting_prerequisites || !dependencies.failure.empty())
+                        throw PublicationBusy("Waiting for current prerequisite builds before publication");
+                    // A prerequisite can have changed since that observation.
+                    // Revalidate its current source and published product.
+                    for (const auto& [name, revision] : dependencies.prerequisites) {
+                        const auto input = request({"artifact", name});
+                        if (input.fields[2] != "ready" || input.fields[0] != "0" || input.fields[1] != revision ||
+                            input.fields[5].empty() || !publications.publication_current(name, revision, profile, platform, from_utf8(input.fields[5])))
+                            throw PublicationBusy("Waiting for current prerequisite builds before publication");
+                    }
+                    const auto final = request({"artifact", target});
+                    if (final.fields[2] != "ready" || final.fields[0] != "0" ||
+                        final.fields[1] != result.fields[1] || final.fields[5] != result.fields[5])
+                        throw PublicationBusy("Build superseded; waiting for the current compiled revision");
+                }
+            }
+        };
+        try {
+            final_fence();
+            // Recheck after each staging copy, before either canonical rename.
+            // An obsolete second half triggers the existing exact EXE rollback.
+            auto output = publish_now(target, result, final_fence);
+            pending_publications.erase(target);
+            return output;
+        } catch (const PublicationBusy& error) {
+            if (can_defer) {
+                const bool first = waiting == pending_publications.end();
+                pending_publications.insert_or_assign(target, PendingPublication{result.fields[1], profile, platform,
+                    error.what(), Clock::now() + 100ms});
+                terminal.target_state(target, "publication pending");
+                if (first) {
+                    auto& out = inline_running ? static_cast<std::ostream&>(deferred) : std::cout;
+                    out << "[" << target << "] Build compiled; publication pending: " << error.what() << '\n' << std::flush;
+                }
+            }
+            throw;
+        }
+    };
     const auto published_output = [&](const std::string& target, const Message& state) {
         const auto* receipt = publications.find(target, state.fields[1], profile, platform);
         return receipt ? receipt->output : std::filesystem::path{};
@@ -402,7 +532,11 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
                                    const std::filesystem::path& artifact) {
         return publications.acquire(target, revision, profile, platform, artifact);
     };
-    const auto release_launch = [&](const std::string& lease) { return publications.release(lease); };
+    const auto release_launch = [&](const std::string& lease) {
+        const bool released = publications.release(lease);
+        if (released) wake_background();
+        return released;
+    };
     const auto publication_current = [&](const std::string& target, const Message& state) {
         return publications.publication_current(target, state.fields[1],
             profile, platform, from_utf8(state.fields[5]));
@@ -618,6 +752,10 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
                             }
                             if (pending_editor_inputs.load(std::memory_order_acquire) != 0) break;
                             auto state = request({"status", name});
+                            if (auto waiting = pending_publications.find(name); waiting != pending_publications.end() &&
+                                (waiting->second.revision != state.fields[1] || waiting->second.profile != profile ||
+                                 waiting->second.platform != platform || state.fields[2] != "ready" || state.fields[0] != "0"))
+                                pending_publications.erase(waiting);
                             if (!coordinator.disk_build_revision(name, state.fields[1])) continue;
                             if (state.fields[2] == "ready" && (state.fields[1] != announced ||
                                 (state.fields[0] == "0" && !state.fields[5].empty() && !publication_present(name, state)))) {
@@ -628,7 +766,14 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
                                     if (library_target(name) && state.fields[0] != "0") invalidate_foreign(name);
                                     if (state.fields[0] == "0" && !state.fields[5].empty() && !publication_present(name, state))
                                         publish(name, state);
+                                } catch (const PublicationBusy&) {
+                                    // Native compilation succeeded. Do not
+                                    // destroy its exact private revision or
+                                    // schedule another compilation merely to
+                                    // retry publication after the lease ends.
+                                    continue;
                                 } catch (const std::exception& error) {
+                                    pending_publications.erase(name);
                                     coordinator.publication_failed(name, error.what());
                                     state = request({"status", name});
                                 }
@@ -1040,7 +1185,8 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
                     } else print(result, command == "stats");
                 }
                 }
-            } catch (const std::exception& e) { std::cerr<<"Crucible: "<<e.what() << '\n'; }
+            } catch (const PublicationBusy& e) { std::cout << "Build compiled; publication pending: " << e.what() << '\n'; }
+              catch (const std::exception& e) { std::cerr<<"Crucible: "<<e.what() << '\n'; }
         }
         if (!run_path.empty()) {
 #ifdef _WIN32

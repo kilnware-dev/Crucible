@@ -157,25 +157,27 @@ def verify_save_build(root, manifest, process, console, send, response, opened, 
     assert snapshot(other_artifact)[0] != other_original[0]
     assert requests("ttt_other") == other_before + 1
     assert requests("ttt_leaf") == before and snapshot(artifact) == original
-    # A delayed launch protects the canonical executable. A new publication
-    # must report busy, and must not run stale bytes as the new revision.
+    # A delayed launch protects the canonical executable. Compilation may
+    # finish while busy, but publication waits for the lease to release.
     delayed, _ = acquire(205)
     assert pathlib.Path(delayed["executable"]) == first_generation
 
     # Saving the selected target likewise ignores unsaved edits elsewhere.
     other_saved = snapshot(other_artifact)
     edit(other, 3, source(72))
-    saved, incremental = save(leaf, "ttt_leaf", source(43))
-    assert not saved["success"] and not saved["executable"], saved
-    assert "busy" in saved["message"].lower(), saved
+    start = time.monotonic()
+    leaf.write_text(source(43))
+    send("textDocument/didSave", {"textDocument": {"uri": leaf.as_uri()}})
+    console_line(lambda line: "[ttt_leaf] Build compiled; publication pending" in line)
+    assert requests("ttt_leaf") == before + 1
     assert_value(artifact, 42, delayed["workingDirectory"])
     release(delayed)
-    send("cinnabar/build", {}, 2006)
-    retried = response(2006)
-    assert retried["success"], retried
+    saved = save_result("ttt_leaf")
+    incremental = (time.monotonic() - start) * 1000
+    assert saved["success"] and pathlib.Path(saved["executable"]) == artifact, saved
     current, changed_launch = launch(206, 43)
     prepared = requests("ttt_leaf")
-    assert prepared >= before + 1 and current == artifact, (before, prepared)
+    assert prepared == before + 1 and current == artifact, (before, prepared)
     assert_value(current, 43)
     assert_value(artifact, 43)
     assert snapshot(other_artifact) == other_saved and requests("ttt_other") == other_before + 1
@@ -312,14 +314,17 @@ def verify_save_build(root, manifest, process, console, send, response, opened, 
         assert handle not in (None, ctypes.c_void_p(-1).value)
         try:
             edit(leaf, 9, source(48))
-            saved, _ = save(leaf, "ttt_leaf", source(48))
-            assert not saved["success"] and not saved["executable"], saved
+            leaf.write_text(source(48))
+            send("textDocument/didSave", {"textDocument": {"uri": leaf.as_uri()}})
+            console_line(lambda line: "[ttt_leaf] Build compiled; publication pending" in line)
             assert snapshot(artifact) == old_canonical
+            compiled = requests("ttt_leaf")
         finally:
             kernel.CloseHandle(handle)
-        send("cinnabar/build", {}, 2021)
-        assert response(2021)["success"]
+        saved = save_result("ttt_leaf")
+        assert saved["success"] and pathlib.Path(saved["executable"]) == artifact, saved
         assert launch(221, 48)[0] == artifact
+        assert requests("ttt_leaf") == compiled
         assert not list(artifact.parent.glob(".crucible-exe-*"))
 
     print(f"TTT native workspace: startup {startup:.2f} ms, selected save {incremental:.2f} ms; "

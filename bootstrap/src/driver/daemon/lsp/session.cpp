@@ -6,6 +6,7 @@
 #include "driver/daemon/lsp/refactoring.hpp"
 #include "driver/daemon/lsp/current_build.hpp"
 #include "driver/daemon/shell_graph.hpp"
+#include "driver/daemon/shell_publication.hpp"
 #include <sstream>
 #include <mutex>
 #include <utility>
@@ -940,8 +941,12 @@ int run_language_server(const std::filesystem::path& file, Manifest& manifest,
                         save_result(target, true, state.fields[4], std::move(diagnostics), published_output(target, state));
                     } else if (state.fields[2] == "cancelled") {
                         save_result(target, false, "Saved build cancelled", {});
-                    } else if (now >= watch.deadline) {
-                        save_result(target, false, "Saved build did not settle or publish before the deadline", {});
+                    } else if (now >= watch.deadline && !(state.fields[2] == "ready" &&
+                               state.fields[0] == "0" && !state.fields[5].empty())) {
+                        // A ready private artifact can wait for an arbitrarily
+                        // long debug session. This is not a failed save/build;
+                        // notification resolves only when the exact pair is public.
+                        save_result(target, false, "Saved build did not settle before the deadline", {});
                     } else { ++it; continue; }
                 }
             } catch (const std::exception& e) {
@@ -1039,19 +1044,26 @@ int run_language_server(const std::filesystem::path& file, Manifest& manifest,
                     }
                     state = std::move(verified);
                 }
+                const bool success = state.fields[0] == "0" && !state.fields[5].empty();
+                if (strict_build_dependencies && (!manifest_current() || !prerequisites_current())) {
+                    cancel_build("Build prerequisite or manifest changed"); return;
+                }
+                const bool already_published = success && strict_build_dependencies && publication_current(target, state);
+                std::filesystem::path output;
+                if (success) try { output = publish(target, state); }
+                catch (const PublicationBusy&) {
+                    // Keep waiting on the already compiled exact revision.
+                    // No second queue-build and no duplicate diagnostics.
+                    build.waiting_revision = state.fields[1];
+                    return;
+                }
                 const auto structured = coordinator.build_diagnostics(target, state.fields[1]);
                 if (!structured.empty()) {
                     const auto parsed = Json::parse(structured);
                     for (const auto& item : parsed.at("diagnostics")) build.diagnostics.push_back(item);
                 }
-                const bool success = state.fields[0] == "0" && !state.fields[5].empty();
                 if (!success && structured.empty()) build.diagnostics.push_back({{"severity", "error"}, {"code", "CAT"},
                     {"message", state.fields[4].empty() ? "Build failed for " + target : state.fields[4]}});
-                if (strict_build_dependencies && (!manifest_current() || !prerequisites_current())) {
-                    cancel_build("Build prerequisite or manifest changed"); return;
-                }
-                const bool already_published = success && strict_build_dependencies && publication_current(target, state);
-                auto output = success ? publish(target, state) : std::filesystem::path{};
                 if (state.fields[2] == "ready" && success) active.at(target) = state.fields[1];
                 if (!success || target == build.target) {
                     Json response = {{"success", success}, {"executable", path_text(output)},
