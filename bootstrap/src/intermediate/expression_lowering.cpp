@@ -63,7 +63,10 @@ Value::ID ast_lowerer::snapshot_owned_local_address(FunctionBuild& build, Value:
 
 core::Result<Value::ID> ast_lowerer::qualify_reference(FunctionBuild& build, Value::ID value, Type target, SourceSpan span) {
     if (!value) return std::unexpected(core::Error{core::ErrorCode::SemanticError, span, "reference requires a designation"});
-    exclude_debug_binding(build, value);
+    // Nonconsuming class reference qualification preserves the allocation.
+    // The backend checks actual alias uses and lifetime changes before emitting
+    // a location. Scalar reference exclusions and all relocations stay intact.
+    exclude_debug_binding(build, value, target.reference_access != 3);
     Type source = build.value_types.at(value);
     if (source.class_type != target.class_type && source.pointer_depth == 1 && target.pointer_depth == 1 &&
         target.reference_access != 3 && !(target.reference_access == 2 && source.reference_access == 1)) {

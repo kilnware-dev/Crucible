@@ -124,6 +124,7 @@ struct Function {
         struct Position { BasicBlock::ID block; usize instruction{}; };
         BasicBlock::ID begin_block;
         std::vector<Position> ends;
+        Function::ID direct_constructor; // actual successful ordinary local construction
     };
     std::vector<DebugScope> debug_scopes;
     std::vector<DebugBinding> debug_bindings;

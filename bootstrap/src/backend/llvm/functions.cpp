@@ -60,6 +60,65 @@ void llvm_lowerer::initialize_debug() {
         program.optimization == "O0" ? llvm::DICompileUnit::FullDebug : llvm::DICompileUnit::LineTablesOnly);
 }
 
+llvm::DIType* llvm_lowerer::debug_record_type(intermediate::Type type) {
+    using K = frontend::Token::Kind;
+    if (const auto cached=debug_classes.find(type.class_type); cached!=debug_classes.end()) return cached->second;
+    const auto* definition=program.find(type.class_type);
+    if (!definition || type.pointer_depth || type.reference_access || !definition->span.file ||
+        definition->fields.empty() || !debug_files.contains(definition->span.file.index())) return nullptr;
+    auto* native=llvm::dyn_cast_or_null<llvm::StructType>(lower_type(type));
+    if (!native || native->isOpaque() || !native->isSized() || native->getNumElements()!=definition->fields.size()) return nullptr;
+    const auto& layout=module.getDataLayout();
+    const auto* record=layout.getStructLayout(native);
+    struct FieldInfo { const intermediate::ClassDefinition::Field* field; llvm::DIType* type; };
+    std::vector<FieldInfo> fields;
+    for (usize index=0; index<definition->fields.size(); ++index) {
+        const auto& field=definition->fields[index];
+        const auto name=identifiers.find(field.name);
+        if (field.base || field.type.pointer_depth || field.type.reference_access || name.empty() || name.front()=='$' ||
+            !field.span.file || !debug_files.contains(field.span.file.index())) return nullptr;
+        const auto* scalar=program.find(field.type.class_type);
+        if (!scalar || scalar->scoped_enum || scalar->unscoped_enum || scalar->builtin_type==K::none ||
+            lower_type(field.type)!=native->getElementType(index)) return nullptr;
+        unsigned encoding;
+        switch (scalar->builtin_type) {
+            case K::kw_bool: encoding=llvm::dwarf::DW_ATE_boolean; break;
+            case K::kw_f32: case K::kw_f64: encoding=llvm::dwarf::DW_ATE_float; break;
+            case K::kw_i08: case K::kw_i16: case K::kw_i32: case K::kw_i64: case K::kw_ptrdiff:
+                encoding=llvm::dwarf::DW_ATE_signed; break;
+            case K::kw_u08: case K::kw_u16: case K::kw_u32: case K::kw_u64: case K::kw_usize:
+                encoding=llvm::dwarf::DW_ATE_unsigned; break;
+            default: return nullptr;
+        }
+        const auto scalar_name=identifiers.find(scalar->name);
+        fields.push_back({&field,debug_builder->createBasicType(llvm::StringRef(scalar_name.data(),scalar_name.size()),
+            layout.getTypeAllocSizeInBits(native->getElementType(index)).getFixedValue(),encoding)});
+    }
+    const auto line=[&](SourceSpan span) {
+        const auto& lines=debug_lines.at(span.file.index());
+        return static_cast<unsigned>(std::upper_bound(lines.begin(),lines.end(),span.offset)-lines.begin());
+    };
+    auto* file=debug_files.at(definition->span.file.index());
+    const auto name=identifiers.find(definition->name);
+    if (name.empty() || name.front()=='$') return nullptr;
+    auto* composite=debug_builder->createClassType(file,llvm::StringRef(name.data(),name.size()),file,line(definition->span),
+        layout.getTypeAllocSizeInBits(native).getFixedValue(),static_cast<uint32_t>(layout.getABITypeAlign(native).value()*8),
+        0,llvm::DINode::FlagZero,nullptr,debug_builder->getOrCreateArray({}));
+    std::vector<llvm::Metadata*> members;
+    for (usize index=0; index<fields.size(); ++index) {
+        const auto& field=*fields[index].field;
+        const auto member_name=identifiers.find(field.name);
+        auto* member_type=native->getElementType(index);
+        members.push_back(debug_builder->createMemberType(composite,llvm::StringRef(member_name.data(),member_name.size()),
+            debug_files.at(field.span.file.index()),line(field.span),layout.getTypeAllocSizeInBits(member_type).getFixedValue(),
+            static_cast<uint32_t>(layout.getABITypeAlign(member_type).value()*8),record->getElementOffsetInBits(index),
+            field.private_member?llvm::DINode::FlagPrivate:llvm::DINode::FlagPublic,fields[index].type));
+    }
+    debug_builder->replaceArrays(composite,debug_builder->getOrCreateArray(members));
+    debug_classes.emplace(type.class_type,composite);
+    return composite;
+}
+
 void llvm_lowerer::begin_debug_function(const intermediate::Function& function, llvm::Function& generated) {
     debug_function = nullptr;
     if (!debug_builder || function.program_lifetime_helper || !function.span.file || !function.span.length) return;
@@ -193,7 +252,7 @@ core::Result<void> llvm_lowerer::lower_function(const intermediate::Function& fu
                 debug_files.at(id), line(scope.span.offset), 0));
         }
         for (const auto& binding : function.debug_bindings) {
-            if (binding.excluded || !binding.end || binding.begin >= *binding.end ||
+            if (binding.direct_constructor || binding.excluded || !binding.end || binding.begin >= *binding.end ||
                 *binding.end > instructions.size() || binding.parameter >= 65536 || !valid_span(binding.declaration) ||
                 binding.scope >= lexical_scopes.size() || !lexical_scopes[binding.scope]) continue;
             const auto& scope = function.debug_scopes[binding.scope];
@@ -255,12 +314,12 @@ core::Result<void> llvm_lowerer::lower_function(const intermediate::Function& fu
         }
     }
 
-    // Multi-block root-scope scalar bindings use the concrete CFG lifetime
-    // boundaries recorded by the frontend. A two-point must-live analysis
+    // Root-scope class and multi-block scalar bindings use the concrete CFG
+    // lifetime boundaries recorded by the frontend. A two-point must-live analysis
     // rejects ambiguous joins and checks every use before emitting locations.
     // Nested/disconnected identities and address escapes retain their previous
     // conservative omission until their full lexical lifetime is described.
-    if (debug_function && program.optimization == "O0" && function.blocks.size() > 1 &&
+    if (debug_function && program.optimization == "O0" && !function.blocks.empty() &&
         !function.debug_scopes.empty() && !function.debug_bindings.empty()) {
         using Term = Block::Terminator;
         constexpr unsigned dead = 1, live = 2;
@@ -274,7 +333,8 @@ core::Result<void> llvm_lowerer::lower_function(const intermediate::Function& fu
         };
         if (valid_span(scope) && raw[scope.offset] == '{') {
             for (const auto& binding : function.debug_bindings) {
-                if (binding.excluded || binding.scope != 0 || !binding.begin_block ||
+                const bool record=bool(binding.direct_constructor);
+                if ((!record && count==1) || binding.excluded || binding.scope != 0 || !binding.begin_block ||
                     binding.begin_block.index() >= count || !binding.begin || binding.ends.empty() ||
                     binding.parameter >= 65536 || !valid_span(binding.declaration)) continue;
                 const auto name = identifiers.find(binding.name);
@@ -285,10 +345,57 @@ core::Result<void> llvm_lowerer::lower_function(const intermediate::Function& fu
                 const auto& begin_instructions = function.blocks.at(begin).instructions;
                 if (binding.begin > begin_instructions.size()) continue;
                 const auto& initial = begin_instructions[binding.begin - 1];
-                if (initial.kind != Instruction::Kind::Store || initial.arguments.size() != 2 ||
-                    initial.arguments.front() != binding.address) continue;
-                std::vector<std::vector<usize>> ends(count);
+                const auto* cls=record?program.find(binding.type.class_type):nullptr;
+                const auto* constructor=record?program.find(binding.direct_constructor):nullptr;
+                if (!record && (initial.kind != Instruction::Kind::Store || initial.arguments.size() != 2 ||
+                    initial.arguments.front() != binding.address)) continue;
+                if (record && (!cls || !cls->layout_complete || cls->incomplete || cls->builtin_type!=frontend::Token::Kind::none ||
+                    cls->result_type || cls->untagged_union || cls->lambda_closure || cls->function_signature ||
+                    cls->array_element.class_type || cls->initializer_list_element.class_type || !cls->virtual_slots.empty() ||
+                    !cls->template_arguments.empty() || cls->fields.empty() ||
+                    !constructor || constructor->external || constructor->native_extern ||
+                    constructor->blocks.empty() || constructor->parameters.empty() ||
+                    constructor->parameters.front().type!=intermediate::Type{binding.type.class_type,1} ||
+                    builtin_kind(constructor->return_type)!=frontend::Token::Kind::kw_void)) continue;
+                // Follow exact same-type snapshots and ordinary named member addresses.
+                // No numerical-address inference or arbitrary pointer conversion.
+                using Addresses=std::unordered_map<intermediate::Value::ID,usize,intermediate::Value::ID::Hash>;
+                Addresses aliases;
+                const usize root_marker=record?cls->fields.size():0;
+                aliases.emplace(binding.address,root_marker);
+                if (record) {
+                    bool changed=true;
+                    while(changed) {
+                        changed=false;
+                        for (const auto& block:function.blocks) for (const auto& ins:block.instructions) {
+                            if (!ins.result || ins.arguments.size()!=1) continue;
+                            const auto base=aliases.find(ins.arguments.front());
+                            if (base==aliases.end()) continue;
+                            if (ins.kind==Instruction::Kind::Conversion && ins.conversion==Instruction::ConversionKind::Identity &&
+                                ins.type.pointer_depth==1 && ins.operand_type.pointer_depth==1 &&
+                                ins.type.class_type==ins.operand_type.class_type && ins.type.reference_access!=3)
+                                changed|=aliases.emplace(ins.result,base->second).second;
+                            else if (ins.kind==Instruction::Kind::FieldAddress && base->second==root_marker &&
+                                ins.operand_type==binding.type && ins.field_index<cls->fields.size() &&
+                                ins.type.pointer_depth==1 && ins.type.class_type==cls->fields[ins.field_index].type.class_type)
+                                changed|=aliases.emplace(ins.result,ins.field_index).second;
+                        }
+                    }
+                }
+                std::vector<std::vector<usize>> ends(count), changed_lifetimes(count);
                 bool distinct = true;
+                if (record) {
+                    const auto changed_lifetime=[&](Block::ID block,usize position,intermediate::Value::ID address) {
+                        if (!aliases.contains(address)) return;
+                        if (!block || block.index()>=count || position>function.blocks.at(block.index()).instructions.size()) {
+                            distinct=false; return;
+                        }
+                        changed_lifetimes[block.index()].push_back(position);
+                    };
+                    for (const auto& endpoint:function.lifetime_ends) changed_lifetime(endpoint.block,endpoint.before_instruction,endpoint.address);
+                    for (const auto& transition:function.lifetime_transitions) changed_lifetime(transition.block,transition.before_instruction,transition.address);
+                    for (auto& positions:changed_lifetimes) std::sort(positions.begin(),positions.end());
+                }
                 for (const auto& end : binding.ends) {
                     if (!end.block || end.block.index() >= count ||
                         end.instruction > function.blocks.at(end.block.index()).instructions.size()) {
@@ -323,7 +430,7 @@ core::Result<void> llvm_lowerer::lower_function(const intermediate::Function& fu
                     if (term.kind == Term::Kind::ConditionalBranch) forward(term.alternate_target);
                 }
                 if (!distinct || !incoming[begin]) continue;
-                bool allocated=false;
+                bool allocated=false, constructed=false;
                 for (usize block=0; block<count && distinct; ++block) {
                     const auto& item=function.blocks.at(block);
                     const auto& instructions=item.instructions;
@@ -338,27 +445,63 @@ core::Result<void> llvm_lowerer::lower_function(const intermediate::Function& fu
                             if (status!=live || (block==begin && i==binding.begin)) { distinct=false; break; }
                             status=dead;
                         }
+                        if (record && status==live && std::binary_search(changed_lifetimes[block].begin(),changed_lifetimes[block].end(),i)) {
+                            distinct=false; break;
+                        }
                         if (i==instructions.size()) break;
                         const auto& instruction=instructions[i];
                         if (instruction.result==binding.address) {
                             if (allocated || block!=begin || i>=binding.begin-1 ||
-                                instruction.kind!=Instruction::Kind::Allocate || instruction.boolean) { distinct=false; break; }
+                                instruction.kind!=Instruction::Kind::Allocate || instruction.boolean ||
+                                (record && instruction.operand_type!=binding.type)) { distinct=false; break; }
                             allocated=true;
                         }
                         for (usize argument=0; argument<instruction.arguments.size(); ++argument) {
-                            if (instruction.arguments[argument]!=binding.address) continue;
+                            const auto alias=aliases.find(instruction.arguments[argument]);
+                            if (alias==aliases.end()) continue;
                             const bool init=block==begin && i+1==binding.begin;
-                            if (!status || argument || (instruction.kind!=Instruction::Kind::Load &&
-                                instruction.kind!=Instruction::Kind::Store) || (!init && status!=live)) {
-                                distinct=false; break;
+                            if (!record) {
+                                if (!status || argument || (instruction.kind!=Instruction::Kind::Load &&
+                                    instruction.kind!=Instruction::Kind::Store) || (!init && status!=live)) {
+                                    distinct=false; break;
+                                }
+                                continue;
                             }
+                            if (!status || argument) { distinct=false; break; }
+                            if (block==begin && i<binding.begin) {
+                                if (!allocated || constructed || instruction.kind!=Instruction::Kind::Call ||
+                                    instruction.callee!=binding.direct_constructor || instruction.arguments.front()!=binding.address) {
+                                    distinct=false; break;
+                                }
+                                constructed=true;
+                                continue;
+                            }
+                            // Once the location has ended, generated cleanup may
+                            // use the actual storage; no location is emitted there.
+                            if (status==dead) continue;
+                            if ((instruction.kind==Instruction::Kind::FieldAddress || instruction.kind==Instruction::Kind::Conversion) &&
+                                aliases.contains(instruction.result)) continue;
+                            if (alias->second!=root_marker && (instruction.kind==Instruction::Kind::Load ||
+                                instruction.kind==Instruction::Kind::Store)) continue;
+                            // A genuine source method's nonconsuming receiver uses
+                            // the same stack object. Actual relocation/replacement
+                            // is checked via the source lifetime events below.
+                            if (alias->second==root_marker && instruction.kind==Instruction::Kind::Call) {
+                                const auto* method=program.find(instruction.callee);
+                                if (method && !method->external && !method->native_extern && !method->blocks.empty() &&
+                                    !method->parameters.empty() && method->parameters.front().type==intermediate::Type{binding.type.class_type,1} &&
+                                    std::any_of(cls->methods.begin(),cls->methods.end(),[&](auto id) {
+                                        return method->declaration.index && method->declaration.index.index()==id.index();
+                                    })) continue;
+                            }
+                            distinct=false; break;
                         }
                         if (!distinct) break;
                     }
                     if ((incoming[block] && item.terminator.kind==Term::Kind::Return && status!=dead) ||
-                        item.terminator.value==binding.address || item.terminator.condition==binding.address) distinct=false;
+                        aliases.contains(item.terminator.value) || aliases.contains(item.terminator.condition)) distinct=false;
                 }
-                if (!distinct || !allocated) continue;
+                if (!distinct || !allocated || (record && !constructed)) continue;
                 using K=frontend::Token::Kind;
                 const auto kind=builtin_kind(binding.type);
                 const auto* definition=program.find(binding.type.class_type);
@@ -369,7 +512,9 @@ core::Result<void> llvm_lowerer::lower_function(const intermediate::Function& fu
                 else if (kind==K::kw_i08 || kind==K::kw_i16 || kind==K::kw_i32 ||
                          kind==K::kw_i64 || kind==K::kw_ptrdiff) encoding=llvm::dwarf::DW_ATE_signed;
                 const auto bits=module.getDataLayout().getTypeAllocSizeInBits(lower_type(binding.type)).getFixedValue();
-                auto* type=debug_builder->createBasicType(llvm::StringRef(type_name.data(),type_name.size()),bits,encoding);
+                auto* type=record?debug_record_type(binding.type):debug_builder->createBasicType(
+                    llvm::StringRef(type_name.data(),type_name.size()),bits,encoding);
+                if (!type) continue;
                 const auto& lines=debug_lines.at(source_id);
                 const auto line=static_cast<unsigned>(std::upper_bound(lines.begin(),lines.end(),binding.declaration.offset)-lines.begin());
                 auto* variable=llvm::DILocalVariable::getDistinct(context,debug_function,

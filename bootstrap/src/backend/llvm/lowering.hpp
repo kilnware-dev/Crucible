@@ -71,6 +71,8 @@ private:
     std::unordered_map<usize, std::vector<usize>> debug_lines;
     llvm::DICompileUnit* debug_unit{};
     llvm::DISubprogram* debug_function{};
+    std::unordered_map<intermediate::Class::ID, llvm::DICompositeType*, intermediate::Class::ID::Hash> debug_classes;
+    llvm::DIType* debug_record_type(intermediate::Type type);
     void initialize_debug();
     void begin_debug_function(const intermediate::Function& function, llvm::Function& generated);
     void debug_location(llvm::IRBuilder<>& builder, SourceSpan span, SourceSpan owner);

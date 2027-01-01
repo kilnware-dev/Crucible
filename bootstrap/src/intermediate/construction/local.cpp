@@ -540,6 +540,8 @@ core::Result<void> ast_lowerer::lower_object_construction(FunctionBuild& build,
     build.scopes.back().push_back(LocalBinding{variable.name, {}, address, type});
     describe_local(build.scopes.back().back(), span, core::SemanticKind::variable);
     initialize_destruction_flag(build, build.scopes.back().back(), span);
+    if (!variable.constructor_dispatch.kind && !constructor.external && !constructor.native_extern)
+        debug_binding(build, build.scopes.back().back(), 0, callee);
     return {};
 }
 

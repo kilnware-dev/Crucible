@@ -121,7 +121,7 @@ void ast_lowerer::describe_local(LocalBinding& binding, SourceSpan span, core::S
     sources.mark_declared_type(binding.declaration, type_definition(binding.type));
 }
 
-void ast_lowerer::debug_binding(FunctionBuild& build, const LocalBinding& binding, usize parameter) {
+void ast_lowerer::debug_binding(FunctionBuild& build, const LocalBinding& binding, usize parameter, Function::ID direct_constructor) {
     if (build.debug_scope_stack.empty() || build.debug_scope_stack.back().second != build.scopes.size() ||
         !build.meta_expansion_path.empty() || !build.associated_scopes.empty() ||
         binding.borrowed || binding.relocated || binding.type.pointer_depth || binding.type.reference_access ||
@@ -131,7 +131,15 @@ void ast_lowerer::debug_binding(FunctionBuild& build, const LocalBinding& bindin
         case K::kw_bool: case K::kw_i08: case K::kw_i16: case K::kw_i32: case K::kw_i64:
         case K::kw_u08: case K::kw_u16: case K::kw_u32: case K::kw_u64:
         case K::kw_f32: case K::kw_f64: case K::kw_ptrdiff: case K::kw_usize: break;
-        default: return;
+        default: {
+            // Only a successful direct source construction may describe a class
+            // local. Inferred/relocated/dispatch storage is not a debug receipt.
+            const auto* cls = program.find(binding.type.class_type);
+            // The class layout may be completed only after this body is
+            // lowered. Validate the final class definition in the backend.
+            if (!direct_constructor || parameter || !program.state_proofs || !cls || cls->builtin_type != K::none) return;
+            break;
+        }
     }
     const auto name = sources.identifier_table().find(binding.name);
     if (name.empty() || name.front() == '$') return;
@@ -139,12 +147,12 @@ void ast_lowerer::debug_binding(FunctionBuild& build, const LocalBinding& bindin
     bindings.push_back({binding.name, binding.type, binding.address, binding.declaration,
         build.debug_scope_stack.back().first, bindings.size(), parameter,
         build.function.blocks.at(build.current_block.index()).instructions.size(), std::nullopt, false,
-        build.current_block, {}});
+        build.current_block, {}, direct_constructor});
 }
 
-void ast_lowerer::exclude_debug_binding(FunctionBuild& build, Value::ID address) {
+void ast_lowerer::exclude_debug_binding(FunctionBuild& build, Value::ID address, bool nonconsuming_reference) {
     for (auto& binding : build.function.debug_bindings)
-        if (binding.address == address) binding.excluded = true;
+        if (binding.address == address && !(binding.direct_constructor && nonconsuming_reference)) binding.excluded = true;
 }
 
 core::Result<Value::ID> ast_lowerer::allocate_local(FunctionBuild& build, IdentifierTable::Symbol name, Type type,
