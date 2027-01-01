@@ -10,6 +10,7 @@ namespace std {
     // Owns raw storage; exactly length elements are live.
     // Growth relocates elements and therefore requires infallible element moves.
     // Default construction used by resize/emplace_back must also be infallible.
+    #["debug_view": {"size": "length", "data": "data", "capacity": "capacity"}]
     export template<typename element_t>
     class vector {
       public:

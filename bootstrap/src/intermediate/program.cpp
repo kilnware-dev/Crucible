@@ -1,4 +1,5 @@
 #include "intermediate/ast_lowerer.hpp"
+#include "intermediate/debug_view.hpp"
 #include "intermediate/source_rebase.hpp"
 #include "intermediate/type/class_identity.hpp"
 #include "frontend/ast/decl/variable.hpp"
@@ -1188,6 +1189,18 @@ core::Result<Program> ast_lowerer::lower(std::stop_token stop, const RootFilter&
         }
     }
 
+    // Resolve debugger metadata only against concrete, completed class layouts.
+    // The declaration can be a template; no dependent field expression is run.
+    for (const auto& attribute:program.entity_attributes) {
+        if (!is_debug_view(program,attribute)) continue;
+        auto view=read_debug_view(program,attribute);
+        if (!view) return std::unexpected(view.error());
+        for (const auto& cls:program.classes) {
+            if (!cls.layout_complete || cls.incomplete || !debug_view_matches(attribute,cls)) continue;
+            if (auto checked=check_debug_view_fields(program,sources.identifier_table(),attribute,*view,cls);!checked)
+                return std::unexpected(checked.error());
+        }
+    }
     return std::move(program);
 }
 

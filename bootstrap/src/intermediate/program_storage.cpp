@@ -1,6 +1,7 @@
 #include "intermediate/ast_lowerer.hpp"
 #include "intermediate/source_global_projection.hpp"
 #include "intermediate/attribute_value.hpp"
+#include "intermediate/debug_view.hpp"
 #include "frontend/ast/decl/variable.hpp"
 #include "frontend/ast/expr/binary.hpp"
 #include "frontend/ast/expr/call.hpp"
@@ -208,6 +209,11 @@ core::Result<void> ast_lowerer::validate_attributes() {
         }
         auto registered = register_entity_attribute(occurrence.target, *key, value, occurrence.span);
         if (!registered) return registered;
+        const auto& attribute=program.entity_attributes.back();
+        if (is_debug_view(program,attribute)) {
+            auto view=read_debug_view(program,attribute);
+            if (!view) return std::unexpected(view.error());
+        }
     }
     return {};
 }

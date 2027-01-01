@@ -8,6 +8,7 @@
 #include "backend/llvm/native_ir.hpp"
 #include "backend/llvm/native_emit.hpp"
 #include "backend/llvm/integer_runtime.hpp"
+#include "backend/llvm/debug_view.hpp"
 #include "frontend/library/interface.hpp"
 #include "intermediate/native_symbol.hpp"
 #include "core/native_target.hpp"
@@ -310,6 +311,14 @@ static core::Result<void> compile_impl(const intermediate::Program& program, con
         if (invalid) return fail("LLVM rejected the generated module");
     }
 
+    std::string debugger_views;
+    if (program.debug && triple.isWindowsMSVCEnvironment() &&
+        (artifact==ArtifactKind::executable || artifact==ArtifactKind::shared_library)) {
+        auto views=native_debug_views(program,identifiers,*module);
+        if (!views) return std::unexpected(views.error());
+        debugger_views=std::move(*views);
+    }
+
     std::error_code filesystem_error{};
     if (!output.parent_path().empty()) {
         std::filesystem::create_directories(output.parent_path(), filesystem_error);
@@ -607,6 +616,20 @@ static core::Result<void> compile_impl(const intermediate::Program& program, con
         argument_storage.push_back("/DEBUG:FULL");
         argument_storage.push_back("/PDB:" + pdb.string());
         argument_storage.push_back("/PDBALTPATH:%_PDB%");
+        if (!debugger_views.empty()) {
+            // This is a private linker input, not a separately published
+            // artifact. The PDB carries the visualization with its type info.
+            llvm::SmallVector<char,128> temporary;
+            if (auto error=llvm::sys::fs::createTemporaryFile("crucible-debug-view","natvis",temporary))
+                return fail("could not create debugger view input: "+error.message());
+            const std::string filename{temporary.begin(),temporary.end()};
+            foreign_cleanup.paths.emplace_back(filename);
+            std::ofstream visualizer(filename,std::ios::binary);
+            visualizer.write(debugger_views.data(),static_cast<std::streamsize>(debugger_views.size()));
+            visualizer.close();
+            if (!visualizer) return fail("could not write debugger view input");
+            argument_storage.push_back("/NATVIS:"+filename);
+        }
     }
     if (artifact == ArtifactKind::shared_library) {
         argument_storage.push_back("/dll");
