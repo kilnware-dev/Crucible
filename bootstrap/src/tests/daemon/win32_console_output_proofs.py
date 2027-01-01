@@ -34,10 +34,10 @@ start=source.index('    fn native_output_failure_kind(')
 end=source.index('    export fn write_native_file(',start)
 caller=source[source.index('    export fn write_native_console('):source.index('    export fn seek_native_file(')]
 caller='namespace console_check {\n'+constants+'\n'+source[start:end].replace('export fn','fn')+caller.replace('export fn','fn')+'}\n'
+native_bindings = ('include <windows>; import <windows>;\n' if sys.platform=='win32' else
+                   'include "types.cb"; import "types.cb";\ninclude "error.cb"; import "error.cb";\n'+bindings)
 base='''include <std>; import <std::memory>; import <std::limits>; import <std::io>;
-include "types.cb"; import "types.cb";
-include "error.cb"; import "error.cb";
-'''+bindings+caller+'''
+'''+native_bindings+caller+'''
 extern "intrinsic" { template<typename T> fn abstract_observe_output(mut T* output, bool initialized); }
 extern "intrinsic" { fn abstract_require_scoped_synchronous_io(); }
 extern "system" abstract fn unrelated_native(mut void* handle, mut u32* output) -> i32 {

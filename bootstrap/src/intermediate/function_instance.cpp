@@ -425,6 +425,8 @@ core::Result<void> ast_lowerer::lower_instance(InstanceRequest::ID request, std:
                 } else if (operation==I::AbstractObserveSynchronousHandle || operation==I::AbstractObserveSynchronousInputHandle || operation==I::AbstractRequireSynchronousHandle) {
                     valid &= parameters.size()==1 && parameters[0].type.pointer_depth==1 && !parameters[0].type.reference_access &&
                         builtin_kind(parameters[0].type)==K::kw_void;
+                } else if (operation==I::AbstractRequireScopedSynchronousIo) {
+                    valid &= parameters.empty();
                 } else if (operation==I::AbstractRequireOutputCount || operation==I::AbstractObserveTransferCount) {
                     const bool observe=operation==I::AbstractObserveTransferCount;
                     valid &= parameters.size()==(observe?4:1);
